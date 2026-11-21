@@ -29,8 +29,10 @@ for t in web/src/*.test.mjs; do
     failed+=("$name (its module does not bundle)"); head -n 5 "$tmp/$name.build" | sed 's/^/     /'; continue
   fi
   if ! node "$t" "$tmp/$name.mjs" > "$tmp/$name.out" 2>&1; then
-    # its FAIL lines, else its last lines (a test that dies before its own FAIL lines prints none); never ends the run
-    failed+=("$name"); { grep -E '^FAIL' "$tmp/$name.out" || tail -n 5 "$tmp/$name.out"; } | head -n 8 | sed 's/^/     /' || true
+    # its FAIL lines; else (a test that dies before its own FAIL lines prints none) the first lines naming an error,
+    # which carry the thrown message, and its last line; never ends the run
+    failed+=("$name")
+    { grep -E '^FAIL' "$tmp/$name.out" || { grep -m 3 -E 'Error|error' "$tmp/$name.out"; tail -n 1 "$tmp/$name.out"; }; } | head -n 8 | sed 's/^/     /' || true
   fi
 done
 if [[ $n -eq 0 ]]; then
