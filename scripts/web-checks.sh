@@ -17,7 +17,7 @@ tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 if (cd web && node_modules/.bin/tsc --noEmit) > "$tmp/tsc.out" 2>&1; then
   echo "ok   tsc --noEmit"
 else
-  bad=$((bad + 1)); echo "FAIL tsc --noEmit:"; sed 's/^/     /' "$tmp/tsc.out" | head -20
+  bad=$((bad + 1)); echo "FAIL tsc --noEmit:"; head -n 20 "$tmp/tsc.out" | sed 's/^/     /'
 fi
 
 n=0; failed=()
@@ -26,10 +26,11 @@ for t in web/src/*.test.mjs; do
   if [[ ! -f "$src" ]]; then failed+=("$name (no $src)"); continue; fi
   if ! web/node_modules/.bin/esbuild "$src" --bundle --format=esm --platform=neutral --main-fields=module,main \
        --log-level=error --outfile="$tmp/$name.mjs" > "$tmp/$name.build" 2>&1; then
-    failed+=("$name (its module does not bundle)"); sed 's/^/     /' "$tmp/$name.build" | head -5; continue
+    failed+=("$name (its module does not bundle)"); head -n 5 "$tmp/$name.build" | sed 's/^/     /'; continue
   fi
   if ! node "$t" "$tmp/$name.mjs" > "$tmp/$name.out" 2>&1; then
-    failed+=("$name"); grep -E '^FAIL' "$tmp/$name.out" | head -5 | sed 's/^/     /'
+    # its FAIL lines, else its last lines (a test that dies before its own FAIL lines prints none); never ends the run
+    failed+=("$name"); { grep -E '^FAIL' "$tmp/$name.out" || tail -n 5 "$tmp/$name.out"; } | head -n 8 | sed 's/^/     /' || true
   fi
 done
 if [[ $n -eq 0 ]]; then
@@ -46,10 +47,10 @@ if (cd web && npm run --silent build) > "$tmp/build.out" 2>&1; then
     echo "ok   internal/web/dist equals a fresh build of web/ ($(find internal/web/dist -type f | wc -l) files)"
   else
     bad=$((bad + 1)); echo "FAIL internal/web/dist differs from a fresh build of web/ (rebuild with 'npm run build' in web/ and commit it):"
-    sed -e "s|$tmp/dist.committed|internal/web/dist (committed)|g" "$tmp/dist.diff" | head -10 | sed 's/^/     /'
+    head -n 10 "$tmp/dist.diff" | sed -e "s|$tmp/dist.committed|internal/web/dist (committed)|g" -e 's/^/     /'
   fi
 else
-  bad=$((bad + 1)); echo "FAIL 'npm run build' in web/:"; tail -10 "$tmp/build.out" | sed 's/^/     /'
+  bad=$((bad + 1)); echo "FAIL 'npm run build' in web/:"; tail -n 10 "$tmp/build.out" | sed 's/^/     /'
 fi
 rm -rf internal/web/dist && cp -a "$tmp/dist.committed" internal/web/dist
 
