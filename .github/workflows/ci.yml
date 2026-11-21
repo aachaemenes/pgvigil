@@ -153,10 +153,17 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0   # the version run locally on 2026-11-09; bump on purpose
-      - run: govulncheck ./...
-      - name: the app module (app/, its own go.mod, never reached by the root's scan)
+      - name: the root module on both targets (its *_windows.go files are read only under GOOS=windows)
+        run: |
+          set -euo pipefail
+          govulncheck ./...
+          GOOS=windows govulncheck ./...
+      - name: the app module (app/, its own go.mod, never reached by the root's scan) on both targets - most of it is Windows code
         working-directory: app
-        run: govulncheck ./...
+        run: |
+          set -euo pipefail
+          govulncheck ./...
+          GOOS=windows govulncheck ./...
   web:
     # the web page's gates (scripts/web-checks.sh): tsc --noEmit, every web/src/*.test.mjs on its module bundled by web's
     # own esbuild, and internal/web/dist - the page the binary embeds - equal to a fresh build of web/
