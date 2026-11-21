@@ -114,10 +114,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: app/go.mod
-      - uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0
-          install-only: true
+      # golangci-lint pinned and installed here: the action of that name has no install-only input and runs its own
+      # lint at the repository's root, so this job runs only its own lines below
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0   # the local version; bump on purpose
       - name: the app module's gates on both targets
         working-directory: app
         run: |
@@ -135,10 +134,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0 # pinned to the local golangci-lint; bump on purpose
-          install-only: true
+      # golangci-lint pinned and installed here: the action of that name has no install-only input and runs its own
+      # lint at the repository's root, so this job runs only its own lines below
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0   # the local version; bump on purpose
       - name: the root module's lint on both targets
         run: |
           set -euo pipefail
