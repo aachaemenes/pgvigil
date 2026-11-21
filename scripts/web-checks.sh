@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# web-checks.sh - the web page's gates, in one place for CI's web job and a local run (after 'npm ci' in web/):
+#   1. tsc --noEmit over web/ (web's own TypeScript);
+#   2. every web/src/<name>.test.mjs run by node on web/src/<name>.ts, bundled by web's own esbuild (each test's
+#      header names this form; a module with no imports bundles to itself);
+#   3. internal/web/dist - the page the binary embeds - equal to a fresh 'npm run build' of web/: the committed bundle
+#      is the source's, byte for byte (a dist left stale or edited by hand fails, naming the files that differ). The
+#      build writes internal/web/dist in place; the committed copy is kept and put back, so a failed check leaves the
+#      tree as it was.
+# Exit 0 when all three hold; 1 naming each that does not. Needs node, and web/node_modules from 'npm ci'.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ -x web/node_modules/.bin/esbuild && -x web/node_modules/.bin/tsc ]] || { echo "web-checks: web/node_modules is missing: run 'npm ci' in web/ first" >&2; exit 2; }
+bad=0
+tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
+
+if (cd web && node_modules/.bin/tsc --noEmit) > "$tmp/tsc.out" 2>&1; then
+  echo "ok   tsc --noEmit"
+else
+  bad=$((bad + 1)); echo "FAIL tsc --noEmit:"; sed 's/^/     /' "$tmp/tsc.out" | head -20
+fi
+
+n=0; failed=()
+for t in web/src/*.test.mjs; do
+  name=$(basename "$t" .test.mjs); src="web/src/$name.ts"; n=$((n + 1))
+  if [[ ! -f "$src" ]]; then failed+=("$name (no $src)"); continue; fi
+  if ! web/node_modules/.bin/esbuild "$src" --bundle --format=esm --platform=neutral --main-fields=module,main \
+       --log-level=error --outfile="$tmp/$name.mjs" > "$tmp/$name.build" 2>&1; then
+    failed+=("$name (its module does not bundle)"); sed 's/^/     /' "$tmp/$name.build" | head -5; continue
+  fi
+  if ! node "$t" "$tmp/$name.mjs" > "$tmp/$name.out" 2>&1; then
+    failed+=("$name"); grep -E '^FAIL' "$tmp/$name.out" | head -5 | sed 's/^/     /'
+  fi
+done
+if [[ $n -eq 0 ]]; then
+  bad=$((bad + 1)); echo "FAIL no web/src/*.test.mjs found"
+elif [[ ${#failed[@]} -eq 0 ]]; then
+  echo "ok   $n web test file(s), each on its own bundled module"
+else
+  bad=$((bad + 1)); echo "FAIL ${#failed[@]} of $n web test file(s): ${failed[*]}"
+fi
+
+cp -a internal/web/dist "$tmp/dist.committed"
+if (cd web && npm run --silent build) > "$tmp/build.out" 2>&1; then
+  if diff -rq "$tmp/dist.committed" internal/web/dist > "$tmp/dist.diff" 2>&1; then
+    echo "ok   internal/web/dist equals a fresh build of web/ ($(find internal/web/dist -type f | wc -l) files)"
+  else
+    bad=$((bad + 1)); echo "FAIL internal/web/dist differs from a fresh build of web/ (rebuild with 'npm run build' in web/ and commit it):"
+    sed -e "s|$tmp/dist.committed|internal/web/dist (committed)|g" "$tmp/dist.diff" | head -10 | sed 's/^/     /'
+  fi
+else
+  bad=$((bad + 1)); echo "FAIL 'npm run build' in web/:"; tail -10 "$tmp/build.out" | sed 's/^/     /'
+fi
+rm -rf internal/web/dist && cp -a "$tmp/dist.committed" internal/web/dist
+
+if [[ $bad -gt 0 ]]; then echo "web-checks: $bad of 3 checks failed"; exit 1; fi
+echo "web-checks: tsc, the web tests and the committed dist all hold"
