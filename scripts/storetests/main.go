@@ -2,10 +2,13 @@
 //
 //	go test -json -timeout 45m ./... | go run ./scripts/storetests -floor 'internal/repo=97 internal/web=88'
 //
-// It prints one line per package with a floor (its top-level tests that ran), every skip that names the store tests'
-// variable PGVIGIL_REPO_TEST_DSN or a login that may not create a database (CREATEDB), every failed test with its own
-// output, a failed build's words and a package cut by -timeout, then 'storetests: PASS' or 'storetests: FAIL', with
-// exit 0 or 1. A plain 'go test ./...' prints no SKIP line at all, which is why the step reads the events instead.
+// Its first rule is the one the step exists for: a skip whose words name the store tests' variable
+// PGVIGIL_REPO_TEST_DSN or a login that may not create a database (CREATEDB) fails the step by itself, with the
+// package and the test's name. The floor is the second net: go test -json does not mark a store test, so a package's
+// floor counts every top-level test that ran there, and a store test that skips for other words only lowers it.
+// It prints those skips, one line per package with a floor, every failed test with its own output, a failed build's
+// words and a package cut by -timeout, then 'storetests: PASS' or 'storetests: FAIL', with exit 0 or 1. A plain
+// 'go test ./...' prints no SKIP line at all, which is why the step reads the events instead.
 package main
 
 import (
