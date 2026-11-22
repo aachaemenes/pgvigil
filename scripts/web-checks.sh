@@ -5,14 +5,17 @@
 #      header names this form; a module with no imports bundles to itself);
 #   3. internal/web/dist - the page the binary embeds - equal to a fresh 'npm run build' of web/: the committed bundle
 #      is the source's, byte for byte (a dist left stale or edited by hand fails, naming the files that differ). The
-#      build writes internal/web/dist in place; the committed copy is kept and put back, so a failed check leaves the
-#      tree as it was.
+#      build writes internal/web/dist in place; the committed copy is kept and put back on every way out - a failed
+#      check, an error, an interrupt (Ctrl-C, a cancelled job) - so the run leaves the tree as it was.
 # Exit 0 when all three hold; 1 naming each that does not. Needs node, and web/node_modules from 'npm ci'.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -x web/node_modules/.bin/esbuild && -x web/node_modules/.bin/tsc ]] || { echo "web-checks: web/node_modules is missing: run 'npm ci' in web/ first" >&2; exit 2; }
 bad=0
-tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
+tmp=$(mktemp -d)
+# the committed dist, once saved, goes back on every exit; INT and TERM end the run through that same exit
+restore() { if [[ -d "$tmp/dist.committed" ]]; then rm -rf internal/web/dist && cp -a "$tmp/dist.committed" internal/web/dist; fi; rm -rf -- "$tmp"; }
+trap restore EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 
 if (cd web && node_modules/.bin/tsc --noEmit) > "$tmp/tsc.out" 2>&1; then
   echo "ok   tsc --noEmit"
@@ -20,7 +23,7 @@ else
   bad=$((bad + 1)); echo "FAIL tsc --noEmit:"; head -n 20 "$tmp/tsc.out" | sed 's/^/     /'
 fi
 
-n=0; failed=()
+n=0; failed=(); shopt -s nullglob   # no test file: the loop runs zero times and the count below says so
 for t in web/src/*.test.mjs; do
   name=$(basename "$t" .test.mjs); src="web/src/$name.ts"; n=$((n + 1))
   if [[ ! -f "$src" ]]; then failed+=("$name (no $src)"); continue; fi
