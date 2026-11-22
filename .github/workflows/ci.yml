@@ -185,14 +185,27 @@ jobs:
           CGO_ENABLED=0 govulncheck ./...
           CGO_ENABLED=0 GOOS=windows govulncheck ./...
   web:
-    # the web page's gates (scripts/web-checks.sh): tsc --noEmit, every web/src/*.test.mjs on its module bundled by web's
-    # own esbuild, and internal/web/dist - the page the binary embeds - equal to a fresh build of web/
-    runs-on: ubuntu-latest
+    # the web page's gates (scripts/web-checks.sh) on Linux, Windows and macOS - the binary embeds the same page on
+    # every platform it is built for: npm run check, every web/src/*.test.mjs on its module bundled by web's own esbuild,
+    # and internal/web/dist equal to a fresh npm run build of web/
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: the checkout keeps git's own line ends (the dist compare reads bytes)
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: npm runs web's scripts in this bash on Windows (npm's default there is cmd.exe; the build's cp lines are POSIX)
+        if: runner.os == 'Windows'
+        run: npm config set script-shell "$(cygpath -w "${BASH%.exe}.exe")"
       - name: web's own tools, from its lock file
         working-directory: web
         run: npm ci --no-audit --no-fund
