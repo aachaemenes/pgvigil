@@ -18,14 +18,27 @@ func TestCIVulnScansWhatTheReleaseShips(t *testing.T) {
 	if vuln == "" {
 		t.Fatal(`ci.yml has no job "vuln"`)
 	}
-	for _, l := range cgoScanFaults(ci) {
-		t.Errorf("ci.yml: %q scans with cgo as the runner has it, not with CGO_ENABLED=0 as the release builds", l)
+	for _, f := range scanLineFaults(vuln) {
+		if l, ok := strings.CutPrefix(f, "unread: "); ok {
+			t.Errorf("ci.yml's vuln job: %q is a scan line this rule cannot read: write it as one command that starts with CGO_ENABLED=0", l)
+			continue
+		}
+		t.Errorf("ci.yml: %q scans with cgo as the runner has it, not with CGO_ENABLED=0 as the release builds", strings.TrimPrefix(f, "cgo: "))
 	}
-	// the rule held to a fixture: a bare line beside the CGO_ENABLED=0 ones is named, a comment line is not read
-	fixture := "        run: |\n          set -euo pipefail\n          govulncheck ./...\n          CGO_ENABLED=0 GOOS=windows govulncheck ./...\n" +
-		"      # a comment may name govulncheck ./...\n          GOOS=darwin govulncheck ./...\n"
-	if got := cgoScanFaults(fixture); strings.Join(got, "|") != "govulncheck ./...|GOOS=darwin govulncheck ./..." {
-		t.Errorf("the cgo rule on its fixture named %q; want the bare line and the GOOS=darwin line, not the comment", got)
+	// the rule held to a fixture: a bare line, a GOOS=darwin one and one called by its path are named for cgo; a line it
+	// cannot read as one scan command ('&&', a continued line) is named as unread; a step's name, a whole-line comment
+	// and the 'go install' line are not read
+	fixture := "      - name: a step's name may name govulncheck ./...\n        run: |\n          set -euo pipefail\n" +
+		"          govulncheck ./...\n          CGO_ENABLED=0 GOOS=windows govulncheck ./...\n" +
+		"      # a comment may name govulncheck ./...\n          GOOS=darwin govulncheck ./...\n" +
+		"          $(go env GOPATH)/bin/govulncheck ./...\n" +
+		"          CGO_ENABLED=0 go vet ./... && govulncheck ./...\n" +
+		"          CGO_ENABLED=0 govulncheck \\\n            ./...\n" +
+		"      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0   # pinned\n"
+	want := []string{"cgo: govulncheck ./...", "cgo: GOOS=darwin govulncheck ./...", "cgo: $(go env GOPATH)/bin/govulncheck ./...",
+		"unread: CGO_ENABLED=0 go vet ./... && govulncheck ./...", "unread: CGO_ENABLED=0 govulncheck \\"}
+	if got := scanLineFaults(fixture); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("the scan rule on its fixture named %q; want %q", got, want)
 	}
 	oses := map[string]bool{}
 	for _, m := range regexp.MustCompile(`for t in ((?:[a-z0-9]+/[a-z0-9]+ ?)+); do`).FindAllStringSubmatch(rel, -1) {
@@ -75,13 +88,13 @@ func TestCIVulnScansWhatTheReleaseShips(t *testing.T) {
 	}
 }
 
-// cgoScanFaults: each govulncheck line of a workflow text that does not start with CGO_ENABLED=0 - a bare one too; a
-// comment line is not read
-func cgoScanFaults(text string) []string {
+// scanLineFaults: the cgo rule's faults in a workflow text, each 'cgo: <line>' (b98039481's rule, unchanged here: the
+// red row's commit)
+func scanLineFaults(text string) []string {
 	var faults []string
 	for _, m := range regexp.MustCompile(`(?m)^[ \t]*((?:[^#\s][^\n]*?[ \t])?govulncheck \./\.\.\.)[ \t]*$`).FindAllStringSubmatch(text, -1) {
 		if !strings.HasPrefix(m[1], "CGO_ENABLED=0 ") {
-			faults = append(faults, m[1])
+			faults = append(faults, "cgo: "+m[1])
 		}
 	}
 	return faults
