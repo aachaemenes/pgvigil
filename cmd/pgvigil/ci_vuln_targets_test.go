@@ -88,13 +88,28 @@ func TestCIVulnScansWhatTheReleaseShips(t *testing.T) {
 	}
 }
 
-// scanLineFaults: the cgo rule's faults in a workflow text, each 'cgo: <line>' (b98039481's rule, unchanged here: the
-// red row's commit)
+// scanLineFaults reads every line of a workflow job's text that holds the word govulncheck, except a step's name, a
+// whole-line comment and the 'go install ...govulncheck@<version>' line, as ONE scan command of the form
+// '[VAR=value ...] [<path>/]govulncheck ./...' (the path may be '$(go env GOPATH)/bin/'). It names 'cgo: <line>' for such
+// a command that does not start with CGO_ENABLED=0, and 'unread: <line>' for a line not of that form - flags in between,
+// a pipe or a trailing comment, 'go run', a continued line, '&&', a one-line '- run:' - so the row fails closed on a
+// shape it cannot read rather than passing it.
 func scanLineFaults(text string) []string {
+	form := regexp.MustCompile(`^((?:[A-Z_][A-Z0-9_]*=\S+ )*)(?:\$\(go env GOPATH\)/bin/|[^\s$]*/)?govulncheck \./\.\.\.$`)
+	install := regexp.MustCompile(`^(?:- )?run: go install \S*govulncheck@\S+(?:\s+#.*)?$`)
 	var faults []string
-	for _, m := range regexp.MustCompile(`(?m)^[ \t]*((?:[^#\s][^\n]*?[ \t])?govulncheck \./\.\.\.)[ \t]*$`).FindAllStringSubmatch(text, -1) {
-		if !strings.HasPrefix(m[1], "CGO_ENABLED=0 ") {
-			faults = append(faults, "cgo: "+m[1])
+	for _, raw := range strings.Split(text, "\n") {
+		l := strings.TrimSpace(raw)
+		if !strings.Contains(l, "govulncheck") || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "- name:") ||
+			strings.HasPrefix(l, "name:") || install.MatchString(l) {
+			continue
+		}
+		m := form.FindStringSubmatch(l)
+		switch {
+		case m == nil:
+			faults = append(faults, "unread: "+l)
+		case !strings.HasPrefix(m[1], "CGO_ENABLED=0 "):
+			faults = append(faults, "cgo: "+l)
 		}
 	}
 	return faults
