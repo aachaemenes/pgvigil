@@ -44,11 +44,13 @@ func TestQueueOnAStore(t *testing.T) {
 	login := func(tag, roles string) string {
 		t.Helper()
 		name := fmt.Sprintf("t487%s_%d", tag, sfx)
-		if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN IN ROLE %s`, name, roles)); err != nil {
+		// a password the connection carries: a store that asks one of every TCP sign-in admits the role as it is
+		pw := testPassword(t)
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE %s`, name, pw, roles)); err != nil {
 			t.Skipf("this store's login may not make login roles: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS %s`, name)) })
-		return fmt.Sprintf("host=%s port=%d user=%s dbname=%s", pc.Host, pc.Port, name, pc.Database)
+		return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s", pc.Host, pc.Port, name, pw, pc.Database)
 	}
 	inst, w := fmt.Sprintf("cq-q-%d", sfx), fmt.Sprintf("cq-qw-%d", sfx)
 	t.Cleanup(func() {
