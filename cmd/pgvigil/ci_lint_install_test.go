@@ -7,20 +7,19 @@ import (
 )
 
 // TestCILintRunsOnlyItsOwnLines: ci.yml's lint and app jobs run golangci-lint only in their own run lines (the root
-// module on both targets; app/ on both targets). golangci/golangci-lint-action@v8 has no input that installs without
-// running - its README's inputs are version, install-mode (binary, goinstall or none), working-directory, args and the
-// cache ones - so a 'uses:' of it with 'install-only: true' ran its own 'golangci-lint run' at the repository's root in
-// both jobs (run 44948461529: "Unexpected input(s) 'install-only'", and the app job went red on a cmd/pgvigil file). The
-// jobs install the pinned golangci-lint themselves, as the vuln job installs govulncheck.
+// module on both targets; app/ on both targets), with the pinned golangci-lint they install themselves, as the vuln
+// job installs govulncheck. golangci/golangci-lint-action runs its own 'golangci-lint run' at the repository's root
+// whatever its inputs (its README), so it is refused anywhere in ci.yml; and the two jobs' only actions are
+// actions/checkout@v4 and actions/setup-go@v5, so it cannot come back under another name (a local composite action,
+// a reusable workflow, a fork).
 func TestCILintRunsOnlyItsOwnLines(t *testing.T) {
 	ci := readRepoFile(t, ".github/workflows/ci.yml")
 	if strings.Contains(ci, "golangci/golangci-lint-action") {
 		t.Errorf("ci.yml uses golangci/golangci-lint-action, which runs its own lint at the repository's root before the job's own lines")
 	}
-	if strings.Contains(ci, "install-only") {
-		t.Errorf("ci.yml passes 'install-only', an input golangci/golangci-lint-action@v8 does not have")
-	}
 	pin := regexp.MustCompile(`go install github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.15\.0\b`)
+	uses := regexp.MustCompile(`(?m)^\s*(?:-\s+)?uses:\s*['"]?([^'"\s#]+)`)
+	allowed := map[string]bool{"actions/checkout@v4": true, "actions/setup-go@v5": true}
 	for _, job := range []string{"lint", "app"} {
 		body := ciJob(ci, job)
 		if body == "" {
@@ -31,6 +30,11 @@ func TestCILintRunsOnlyItsOwnLines(t *testing.T) {
 		}
 		if strings.Count(body, "golangci-lint run ./...") != 2 {
 			t.Errorf("ci.yml's %s job: %d 'golangci-lint run ./...' lines, want 2 (both targets)", job, strings.Count(body, "golangci-lint run ./..."))
+		}
+		for _, m := range uses.FindAllStringSubmatch(body, -1) {
+			if !allowed[m[1]] {
+				t.Errorf("ci.yml's %s job uses %q: its only actions are actions/checkout@v4 and actions/setup-go@v5", job, m[1])
+			}
 		}
 	}
 }
