@@ -52,7 +52,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 		}
 	}
 	// no SQL Server password written in the public file: only the step's own $pw
-	if m := regexp.MustCompile(`(MSSQL_SA_PASSWORD[:=]\s*[^\s$]|sqlserver://sa:[^$])`).FindString(readRepoFile(t, ".github/workflows/ci.yml")); m != "" {
+	if m := regexp.MustCompile(`(MSSQL_SA_PASSWORD[:=]\s*"?[^\s$"]|sqlserver://sa:[^$])`).FindString(readRepoFile(t, ".github/workflows/ci.yml")); m != "" {
 		t.Errorf("ci.yml writes a SQL Server password as a literal (%q): it is made in the step and masked", m)
 	}
 	if i, j := strings.Index(step, "pgvigil migrate"), strings.Index(step, "go test -json"); i >= 0 && j >= 0 && i > j {

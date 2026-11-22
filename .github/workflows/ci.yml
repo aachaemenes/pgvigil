@@ -49,13 +49,24 @@ jobs:
           psql "$ADMIN_DSN" -XAtq -c 'CREATE DATABASE pgvigil_test'
           printf 'repository:\n  dsn: env:PGVIGIL_REPO_TEST_DSN\n' > "$RUNNER_TEMP/store-tests.yaml"
           go run ./cmd/pgvigil migrate -config "$RUNNER_TEMP/store-tests.yaml"
+          # SQL Server 2022 for the SQL Server live tests: its image pinned by digest (2022-CU27-GDR2-ubuntu-22.04), its
+          # licence accepted as the lab's containers do, its sa password made here, masked in the log and passed from
+          # the environment, never written in this file
+          pw="Aa1$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          MSSQL_SA_PASSWORD="$pw" docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server@sha256:ea23d20f3e6130217a2e6228930dab47d061774b116d9ddda4a524d6b6085df1
+          for i in $(seq 1 90); do SQLCMDPASSWORD="$pw" docker exec -e SQLCMDPASSWORD mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -Q 'SELECT 1' > /dev/null 2>&1 && break; [ "$i" = 90 ] && { echo "SQL Server did not answer in 180 s"; docker logs mssql | tail -20; exit 1; }; sleep 2; done
+          export PGVIGIL_MSSQL_TEST_DSN="sqlserver://sa:$pw@localhost:1433?database=master&encrypt=true&TrustServerCertificate=true"
+          export PGVIGIL_SCALE_TEST=1
+          go run ./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN ./internal/mssql > "$RUNNER_TEMP/sqlserver-tests.txt"
+          echo "tests that reach SQL Server: $(wc -l < "$RUNNER_TEMP/sqlserver-tests.txt")"
           case "${{ matrix.pg }}" in
             13) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             16) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             18) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
           esac
-          go test -json -timeout 45m ./... | go run ./scripts/storetests -floor "$F"
+          go test -json -timeout 45m ./... | go run ./scripts/storetests -floor "$F" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 1
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)
         env:

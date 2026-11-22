@@ -16,23 +16,59 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 func main() {
+	// storetests -find <word> <package folder>...: one '<package> <Test>' line per test that reaches word
+	if len(os.Args) > 1 && os.Args[1] == "-find" {
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, "storetests: -find <word> <package folder>...")
+			os.Exit(2)
+		}
+		found, err := findUsers(os.Args[2], os.Args[3:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "storetests:", err)
+			os.Exit(2)
+		}
+		for _, f := range found {
+			fmt.Println(f)
+		}
+		return
+	}
 	floor := flag.String("floor", "", "package=count ... : the fewest top-level tests each package must run")
 	module := flag.String("module", "github.com/aachaemenes/pgvigil/", "the module path the package names are given under")
+	sqlList := flag.String("sqlserver", "", "a file of '<package> <Test>' lines (from -find): the tests that reach SQL Server")
+	sqlFloor := flag.Int("sqlserver-floor", 0, "the fewest of those tests that must run")
 	flag.Parse()
 	floors, err := parseFloors(*floor)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "storetests:", err)
 		os.Exit(2)
 	}
-	lines, ok := check(os.Stdin, floors, *module)
+	var live *liveTests
+	if *sqlList != "" {
+		b, err := os.ReadFile(*sqlList)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "storetests:", err)
+			os.Exit(2)
+		}
+		live = &liveTests{names: map[string]bool{}, floor: *sqlFloor}
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				live.names[l] = true
+			}
+		}
+	}
+	lines, ok := checkLive(os.Stdin, floors, *module, live)
 	for _, l := range lines {
 		fmt.Println(l)
 	}
@@ -49,11 +85,19 @@ type event struct {
 	ImportPath string
 }
 
-// the skip words that say a store test did not run for want of its database
-var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)"}
+// the skip words that say a test did not run for want of what the step sets for it: the store tests' database, a
+// login that may create databases, SQL Server, the scale test's switch
+var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)", "PGVIGIL_MSSQL_TEST_DSN", "PGVIGIL_SCALE_TEST"}
 
 // check reads the event stream and gives the report's lines and whether the step passes.
 func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
+	return checkLive(r, floors, module, nil)
+}
+
+// checkLive: check, and with live the count of the listed tests (those that reach SQL Server) that ran, held to its
+// floor; an empty list FAILS (a list that found nothing proves nothing).
+func checkLive(r io.Reader, floors map[string]int, module string, live *liveTests) ([]string, bool) {
+	liveRan := 0
 	var out []string
 	ok := true
 	short := func(p string) string {
@@ -110,13 +154,16 @@ func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
 				continue
 			}
 			if o, found := storeSkipLine(said[key]); found {
-				out = append(out, fmt.Sprintf("SKIP %s %s: %s - a store test that did not run: FAIL", pkg, e.Test, skipWords(o)))
+				out = append(out, fmt.Sprintf("SKIP %s %s: %s - a test this step sets the variables for did not run: FAIL", pkg, e.Test, skipWords(o)))
 				ok = false
 			}
 		case "pass", "fail":
 			// a top-level test that ran to its end; the one the limit cut (its output holds the timeout's panic) is not
 			if e.Test != "" && !strings.Contains(e.Test, "/") && !holds(said[key], "panic: test timed out after") {
 				ranTop[pkg]++
+				if live != nil && live.names[pkg+" "+e.Test] {
+					liveRan++
+				}
 			}
 			if e.Action == "fail" && e.Test != "" {
 				out = append(out, "FAIL "+pkg+" "+e.Test)
@@ -157,6 +204,18 @@ func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
 			ok = false
 		} else {
 			out = append(out, fmt.Sprintf("%s: %d top-level tests ran (floor %d)", p, n, f))
+		}
+	}
+	if live != nil {
+		switch {
+		case len(live.names) == 0:
+			out = append(out, "storetests: no test reaches SQL Server by the list: FAIL")
+			ok = false
+		case liveRan < live.floor:
+			out = append(out, fmt.Sprintf("tests that ran against SQL Server: %d of the %d that reach it, under its floor %d: FAIL", liveRan, len(live.names), live.floor))
+			ok = false
+		default:
+			out = append(out, fmt.Sprintf("tests that ran against SQL Server: %d of the %d that reach it (floor %d)", liveRan, len(live.names), live.floor))
 		}
 	}
 	if ok {
@@ -223,12 +282,89 @@ type liveTests struct {
 	floor int
 }
 
-// checkLive: check, and with live the count of the listed tests that ran.
-func checkLive(r io.Reader, floors map[string]int, module string, live *liveTests) ([]string, bool) {
-	return check(r, floors, module)
-}
-
-// findUsers: the tests of each package folder that reach word.
+// findUsers: the tests of each package folder that reach word, as '<folder> <Test>' lines in name order. A function
+// reaches it when its body holds word as a string literal, reads a package-level constant or variable whose value
+// is that literal, or calls (by name, at any depth, a closure's calls included) a function of the same folder that
+// reaches it. Methods are not followed: a test that reaches word only through a method is not listed, which can only
+// lower the count the step holds to its floor, never raise it. A comment that names word reaches nothing.
 func findUsers(word string, dirs []string) ([]string, error) {
-	return nil, nil
+	lit := strconv.Quote(word)
+	var found []string
+	for _, dir := range dirs {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		fset := token.NewFileSet()
+		funcs := map[string]*ast.FuncDecl{}
+		inTest := map[string]bool{}
+		named := map[string]bool{} // constants and variables whose value is the literal
+		for _, en := range ents {
+			if en.IsDir() || !strings.HasSuffix(en.Name(), ".go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, filepath.Join(dir, en.Name()), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil && d.Body != nil {
+						funcs[d.Name.Name] = d
+						inTest[d.Name.Name] = strings.HasSuffix(en.Name(), "_test.go")
+					}
+				case *ast.GenDecl:
+					for _, s := range d.Specs {
+						if vs, isVal := s.(*ast.ValueSpec); isVal {
+							for i, v := range vs.Values {
+								if b, isLit := v.(*ast.BasicLit); isLit && b.Kind == token.STRING && b.Value == lit && i < len(vs.Names) {
+									named[vs.Names[i].Name] = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		reach := map[string]bool{}
+		calls := map[string][]string{}
+		for name, fd := range funcs {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.BasicLit:
+					if n.Kind == token.STRING && n.Value == lit {
+						reach[name] = true
+					}
+				case *ast.Ident:
+					if named[n.Name] {
+						reach[name] = true
+					}
+				case *ast.CallExpr:
+					if id, isIdent := n.Fun.(*ast.Ident); isIdent && funcs[id.Name] != nil && id.Name != name {
+						calls[name] = append(calls[name], id.Name)
+					}
+				}
+				return true
+			})
+		}
+		for grew := true; grew; { // to a fixpoint: a caller of a function that reaches word reaches it
+			grew = false
+			for name, cs := range calls {
+				for _, c := range cs {
+					if reach[c] && !reach[name] {
+						reach[name], grew = true, true
+					}
+				}
+			}
+		}
+		pkg := filepath.ToSlash(filepath.Clean(dir))
+		for name := range funcs {
+			if reach[name] && inTest[name] && strings.HasPrefix(name, "Test") {
+				found = append(found, pkg+" "+name)
+			}
+		}
+	}
+	sort.Strings(found)
+	return found, nil
 }
