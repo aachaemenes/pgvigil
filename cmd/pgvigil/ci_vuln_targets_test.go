@@ -75,10 +75,11 @@ func TestCIVulnScansWhatTheReleaseShips(t *testing.T) {
 	}
 }
 
-// cgoScanFaults: each govulncheck line of a workflow text that does not start with CGO_ENABLED=0
+// cgoScanFaults: each govulncheck line of a workflow text that does not start with CGO_ENABLED=0 - a bare one too; a
+// comment line is not read
 func cgoScanFaults(text string) []string {
 	var faults []string
-	for _, m := range regexp.MustCompile(`(?m)^\s*(\S.*\bgovulncheck \./\.\.\.)\s*$`).FindAllStringSubmatch(text, -1) {
+	for _, m := range regexp.MustCompile(`(?m)^[ \t]*((?:[^#\s][^\n]*?[ \t])?govulncheck \./\.\.\.)[ \t]*$`).FindAllStringSubmatch(text, -1) {
 		if !strings.HasPrefix(m[1], "CGO_ENABLED=0 ") {
 			faults = append(faults, m[1])
 		}
