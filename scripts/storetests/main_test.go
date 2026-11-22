@@ -1,0 +1,108 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const mod = "github.com/aachaemenes/pgvigil/"
+
+// ev is one 'go test -json' event, written as the test2json form gives it.
+func ev(action, pkg, test, output string) string {
+	b, _ := json.Marshal(map[string]any{"Action": action, "Package": mod + pkg, "Test": test, "Output": output})
+	return string(b)
+}
+
+// ran is a test's events from its start to its pass: what a test that ran writes.
+func ran(pkg, test string) []string {
+	return []string{ev("run", pkg, test, ""), ev("output", pkg, test, "=== RUN   "+test+"\n"), ev("output", pkg, test, "--- PASS: "+test+" (0.01s)\n"), ev("pass", pkg, test, "")}
+}
+
+func skipped(pkg, test, why string) []string {
+	return []string{ev("run", pkg, test, ""), ev("output", pkg, test, "=== RUN   "+test+"\n"), ev("output", pkg, test, "    x_test.go:29: "+why+"\n"),
+		ev("output", pkg, test, "--- SKIP: "+test+" (0.00s)\n"), ev("skip", pkg, test, "")}
+}
+
+func stream(parts ...[]string) string {
+	var all []string
+	for _, p := range parts {
+		all = append(all, p...)
+	}
+	return strings.Join(all, "\n") + "\n"
+}
+
+func pkgOK(pkg string) []string {
+	return []string{ev("output", pkg, "", "ok  \t"+mod+pkg+"\t1.0s\n"), ev("pass", pkg, "", "")}
+}
+
+// TestStoreTests: the CI step's read of 'go test -json'. It FAILS on a skip that names the store tests' variable
+// (PGVIGIL_REPO_TEST_DSN) or a login that may not create a database (CREATEDB), at any depth; on a package whose
+// top-level tests that ran are fewer than its floor, or a floor's package that never ran; on a package cut by
+// -timeout, in those words; on a failed test or a failed build. A skip for another reason lowers the count and no more.
+func TestStoreTests(t *testing.T) {
+	repo3 := stream(ran("internal/repo", "TestA"), ran("internal/repo", "TestB"), ran("internal/repo", "TestC"), pkgOK("internal/repo"))
+	for _, c := range []struct {
+		name   string
+		in     string
+		floors map[string]int
+		ok     bool
+		words  []string
+	}{
+		{"every test ran, at the floor", repo3, map[string]int{"internal/repo": 3}, true,
+			[]string{"internal/repo: 3 top-level tests ran (floor 3)"}},
+		{"above the floor", repo3, map[string]int{"internal/repo": 2}, true, []string{"3 top-level tests ran (floor 2)"}},
+		{"a skip that names the variable", stream(ran("internal/repo", "TestA"), skipped("internal/repo", "TestB", "PGVIGIL_REPO_TEST_DSN is not set"), pkgOK("internal/repo")),
+			map[string]int{"internal/repo": 1}, false, []string{"SKIP internal/repo TestB: PGVIGIL_REPO_TEST_DSN is not set", "FAIL"}},
+		{"the other spelling of that skip", stream(skipped("cmd/pgvigil", "TestI", "PGVIGIL_REPO_TEST_DSN not set"), pkgOK("cmd/pgvigil")), nil, false,
+			[]string{"SKIP cmd/pgvigil TestI"}},
+		{"a subtest's skip that names the variable", stream(ran("internal/web", "TestW"), skipped("internal/web", "TestW/one", "PGVIGIL_REPO_TEST_DSN is not set"), pkgOK("internal/web")),
+			map[string]int{"internal/web": 1}, false, []string{"SKIP internal/web TestW/one"}},
+		{"a login that may not create a database", stream(skipped("internal/repo", "TestR", "the test login may not create a database (CREATEDB): these tests need a database of their own"), pkgOK("internal/repo")),
+			nil, false, []string{"SKIP internal/repo TestR", "CREATEDB"}},
+		{"a skip for another reason, the floor held", stream(ran("internal/repo", "TestA"), skipped("internal/repo", "TestV", "pg_stat_io needs PostgreSQL 16"), pkgOK("internal/repo")),
+			map[string]int{"internal/repo": 1}, true, []string{"1 top-level tests ran (floor 1)"}},
+		{"under the floor", stream(ran("internal/repo", "TestA"), skipped("internal/repo", "TestV", "pg_stat_io needs PostgreSQL 16"), pkgOK("internal/repo")),
+			map[string]int{"internal/repo": 2}, false, []string{"internal/repo: 1 top-level tests ran, under its floor 2", "FAIL"}},
+		{"a floor's package that never ran", repo3, map[string]int{"internal/repo": 3, "internal/cq": 5}, false,
+			[]string{"internal/cq: 0 top-level tests ran, under its floor 5"}},
+		{"a package cut by -timeout", stream(ran("internal/repo", "TestA"), ran("internal/repo", "TestB"), []string{ev("run", "internal/repo", "TestSlow", ""),
+			ev("output", "internal/repo", "TestSlow", "panic: test timed out after 30m0s\n"), ev("output", "internal/repo", "", "FAIL\t"+mod+"internal/repo\t1800.1s\n"),
+			ev("fail", "internal/repo", "TestSlow", ""), ev("fail", "internal/repo", "", "")}), map[string]int{"internal/repo": 2}, false,
+			[]string{"internal/repo was cut by -timeout (panic: test timed out after 30m0s) after 2 top-level tests had run: FAIL, not a pass of what ran before the cut"}},
+		{"a failed test", stream(ran("internal/repo", "TestA"), []string{ev("run", "internal/repo", "TestF", ""), ev("output", "internal/repo", "TestF", "    f_test.go:12: got 2, want 3\n"),
+			ev("output", "internal/repo", "TestF", "--- FAIL: TestF (0.02s)\n"), ev("fail", "internal/repo", "TestF", ""), ev("fail", "internal/repo", "", "")}), nil, false,
+			[]string{"FAIL internal/repo TestF", "f_test.go:12: got 2, want 3"}},
+		{"a failed build", `{"ImportPath":"` + mod + `internal/web [` + mod + `internal/web.test]","Action":"build-output","Output":"internal/web/x_test.go:3:1: syntax error\n"}` + "\n" +
+			`{"ImportPath":"` + mod + `internal/web [` + mod + `internal/web.test]","Action":"build-fail"}` + "\n" + ev("fail", "internal/web", "", "") + "\n", nil, false,
+			[]string{"syntax error", "FAIL internal/web"}},
+		{"a line that is not JSON", "go: downloading example.com/x v1.0.0\n" + repo3, map[string]int{"internal/repo": 3}, true, []string{"go: downloading example.com/x v1.0.0"}},
+		{"no test at all", "", nil, false, []string{"no test ran"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, ok := check(strings.NewReader(c.in), c.floors, mod)
+			out := strings.Join(lines, "\n")
+			if ok != c.ok {
+				t.Errorf("ok %v, want %v; the report:\n%s", ok, c.ok, out)
+			}
+			for _, w := range c.words {
+				if !strings.Contains(out, w) {
+					t.Errorf("the report does not say %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}
+
+// TestParseFloors: the step's floor list, 'package=count' separated by spaces; anything else is refused by name.
+func TestParseFloors(t *testing.T) {
+	f, err := parseFloors("internal/repo=97  internal/web=88\ncmd/pgvigil=2")
+	if err != nil || len(f) != 3 || f["internal/repo"] != 97 || f["internal/web"] != 88 || f["cmd/pgvigil"] != 2 {
+		t.Errorf("parseFloors: %v %v", f, err)
+	}
+	for _, bad := range []string{"internal/repo", "internal/repo=x", "internal/repo=-1", "=3", "internal/repo=1 internal/repo=2"} {
+		if _, err := parseFloors(bad); err == nil || !strings.Contains(err.Error(), "floor") {
+			t.Errorf("parseFloors(%q): %v, want an error that names the floor", bad, err)
+		}
+	}
+}
