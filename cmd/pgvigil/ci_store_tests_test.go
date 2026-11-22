@@ -24,6 +24,9 @@ func TestCIStoreTestsRun(t *testing.T) {
 	}
 	for _, c := range []struct{ re, says string }{
 		{`(?m)^\s+PGVIGIL_REPO_TEST_DSN:\s*\S`, "sets PGVIGIL_REPO_TEST_DSN"},
+		// the store tests build their own databases' DSNs on the keyword form ('... dbname=<theirs>' appended, or
+		// refused when it is a URL), so a URL here fails or skips them for the variable's form, not their code
+		{`(?m)^\s+PGVIGIL_REPO_TEST_DSN:\s*host=\S+( \S+=\S+)* dbname=pgvigil_test( \S+=\S+)*\s*$`, "sets PGVIGIL_REPO_TEST_DSN in the keyword form the store tests build on (host=... dbname=pgvigil_test ...)"},
 		{`(?m)^\s+shell:\s*bash\s*$`, "runs in 'shell: bash' (bash -eo pipefail: the pipeline fails when go test or the read fails)"},
 		{`pgvigil migrate`, "migrates the store tests' database before the tests"},
 		{`go test -json -timeout (\d+)m \./\.\.\.`, "runs 'go test -json -timeout <n>m ./...'"},
