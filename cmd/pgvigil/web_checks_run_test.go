@@ -25,14 +25,17 @@ func TestWebChecksLeavesTheTreeAsItWas(t *testing.T) {
 	tree := func(t *testing.T, tests bool) string {
 		dir := t.TempDir()
 		files := map[string]string{
-			"scripts/web-checks.sh":         script,
-			"web/node_modules/.bin/tsc":     "#!/bin/sh\nexit 0\n",
-			"web/node_modules/.bin/esbuild": "#!/bin/sh\nexit 0\n",
+			"scripts/web-checks.sh":     script,
+			"web/node_modules/.bin/tsc": "#!/bin/sh\nexit 0\n",
+			// a stand-in bundler: it writes the file its --outfile names
+			"web/node_modules/.bin/esbuild": "#!/bin/sh\nfor a; do case $a in --outfile=*) echo bundled > \"${a#--outfile=}\";; esac; done\n",
 			"internal/web/dist/index.html":  "committed\n",
 			"internal/web/dist/pev2/a.js":   "committed pev2\n",
-			"bin/node":                      "#!/bin/sh\nexit 0\n",
-			// a stand-in build: the dist rewritten in place (pev2/ gone, index.html new), then a wait
-			"bin/npm": "#!/bin/sh\nrm -rf ../internal/web/dist/pev2\necho rebuilt > ../internal/web/dist/index.html\ntouch \"$BUILD_MARK\"\nsleep \"${BUILD_WAIT:-0}\"\n",
+			// a stand-in node: its folder, the test file and the module it was given, and whether that module is there
+			"bin/node": "#!/bin/sh\n[ -f \"$2\" ] && m=found || m=missing\necho \"$PWD|$1|$2|$m\" >> \"$NODE_LOG\"\n",
+			// a stand-in npm: each call's words; 'run --silent build' rewrites the dist in place (pev2/ gone, index.html
+			// new), then waits
+			"bin/npm": "#!/bin/sh\necho \"$*\" >> \"$NPM_LOG\"\ncase \"$*\" in *build*) ;; *) exit 0;; esac\nrm -rf ../internal/web/dist/pev2\necho rebuilt > ../internal/web/dist/index.html\ntouch \"$BUILD_MARK\"\nsleep \"${BUILD_WAIT:-0}\"\n",
 		}
 		if tests {
 			files["web/src/x.ts"] = "export const x = 1\n"
@@ -52,7 +55,8 @@ func TestWebChecksLeavesTheTreeAsItWas(t *testing.T) {
 	run := func(dir string, wait string) *exec.Cmd {
 		cmd := exec.Command(bash, filepath.Join(dir, "scripts", "web-checks.sh"))
 		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"BUILD_MARK="+filepath.Join(dir, "build.mark"), "BUILD_WAIT="+wait)
+			"BUILD_MARK="+filepath.Join(dir, "build.mark"), "BUILD_WAIT="+wait,
+			"NODE_LOG="+filepath.Join(dir, "node.log"), "NPM_LOG="+filepath.Join(dir, "npm.log"))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		return cmd
 	}
@@ -91,6 +95,27 @@ func TestWebChecksLeavesTheTreeAsItWas(t *testing.T) {
 		_, pevErr := os.Stat(filepath.Join(dir, "internal", "web", "dist", "pev2", "a.js"))
 		if string(idx) != "committed\n" || pevErr != nil {
 			t.Errorf("after the interrupt internal/web/dist is not the committed one: index.html %q, pev2/a.js present %v: %s", idx, pevErr == nil, out.String())
+		}
+	})
+	// the type check and the build go through npm, and a test file is run from its bundle's own folder with that
+	// bundle as './<name>.mjs': a test turns its argument into a file URL against node's folder, and an absolute path
+	// with a drive letter (C:/...) would read as a URL scheme there - so the same form works on Windows, Linux and macOS
+	t.Run("checks through npm, a test's module from its own folder", func(t *testing.T) {
+		dir := tree(t, true)
+		out, _ := run(dir, "0").CombinedOutput()
+		npm, _ := os.ReadFile(filepath.Join(dir, "npm.log"))
+		if got, want := string(npm), "run --silent check\nrun --silent build\n"; got != want {
+			t.Errorf("npm was called with %q, want %q (the type check and the build through npm, in that order): %s", got, want, out)
+		}
+		node, _ := os.ReadFile(filepath.Join(dir, "node.log"))
+		f := strings.Split(strings.TrimSpace(string(node)), "|")
+		switch {
+		case len(f) != 4:
+			t.Errorf("node was not run once for the one test file: %q: %s", node, out)
+		case f[2] != "./x.mjs" || f[3] != "found":
+			t.Errorf("node was given the module %q (%s in %s), want './x.mjs' found in node's own folder: %s", f[2], f[3], f[0], out)
+		case !filepath.IsAbs(f[1]) || !strings.HasSuffix(f[1], "/web/src/x.test.mjs"):
+			t.Errorf("node was given the test file %q, want its absolute path ending /web/src/x.test.mjs: %s", f[1], out)
 		}
 	})
 	t.Run("no test files", func(t *testing.T) {
