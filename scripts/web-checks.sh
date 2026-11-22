@@ -57,7 +57,6 @@ if (cd web && npm run --silent build) > "$tmp/build.out" 2>&1; then
 else
   bad=$((bad + 1)); echo "FAIL 'npm run build' in web/:"; tail -n 10 "$tmp/build.out" | sed 's/^/     /'
 fi
-rm -rf internal/web/dist && cp -a "$tmp/dist.committed" internal/web/dist
 
 if [[ $bad -gt 0 ]]; then echo "web-checks: $bad of 3 checks failed"; exit 1; fi
 echo "web-checks: tsc, the web tests and the committed dist all hold"
