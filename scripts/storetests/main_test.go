@@ -106,3 +106,53 @@ func TestParseFloors(t *testing.T) {
 		}
 	}
 }
+
+// TestFindUsers: '-find <word> <dir>' lists the tests of a package that reach the word: a test whose body holds it
+// as a string, calls a function of the package that does (at any depth, a closure's calls too), or reads a constant
+// that holds it. A comment that names it reaches nothing.
+func TestFindUsers(t *testing.T) {
+	got, err := findUsers("PGVIGIL_X", []string{"testdata/find"})
+	want := "testdata/find TestDirect,testdata/find TestViaClosure,testdata/find TestViaConst,testdata/find TestViaHelper"
+	if err != nil || strings.Join(got, ",") != want {
+		t.Errorf("findUsers: %q %v, want %s", got, err, want)
+	}
+	if _, err := findUsers("PGVIGIL_X", []string{"testdata/no-such-dir"}); err == nil {
+		t.Error("findUsers on a folder that does not exist: no error")
+	}
+}
+
+// TestLiveCount: with a list of the tests that reach SQL Server, the report counts those that ran and FAILS under its
+// floor, on a skip that names PGVIGIL_MSSQL_TEST_DSN, and on an empty list (a list that found nothing proves nothing).
+func TestLiveCount(t *testing.T) {
+	list := map[string]bool{"internal/mssql TestL1": true, "internal/mssql TestL2": true}
+	both := stream(ran("internal/mssql", "TestL1"), ran("internal/mssql", "TestL2"), ran("internal/mssql", "TestOther"), pkgOK("internal/mssql"))
+	for _, c := range []struct {
+		name  string
+		in    string
+		live  *liveTests
+		ok    bool
+		words []string
+	}{
+		{"both ran, at the floor", both, &liveTests{names: list, floor: 2}, true,
+			[]string{"tests that ran against SQL Server: 2 of the 2 that reach it (floor 2)"}},
+		{"one skipped for another reason, under the floor", stream(ran("internal/mssql", "TestL1"), skipped("internal/mssql", "TestL2", "no availability group on this server"), pkgOK("internal/mssql")),
+			&liveTests{names: list, floor: 2}, false, []string{"tests that ran against SQL Server: 1 of the 2 that reach it, under its floor 2: FAIL"}},
+		{"a skip that names the SQL Server variable", stream(ran("internal/mssql", "TestL1"), skipped("internal/mssql", "TestL2", "PGVIGIL_MSSQL_TEST_DSN is not set"), pkgOK("internal/mssql")),
+			&liveTests{names: list, floor: 1}, false, []string{"SKIP internal/mssql TestL2: PGVIGIL_MSSQL_TEST_DSN is not set", "FAIL"}},
+		{"an empty list", both, &liveTests{names: map[string]bool{}, floor: 0}, false,
+			[]string{"no test reaches SQL Server by the list: FAIL"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, ok := checkLive(strings.NewReader(c.in), nil, mod, c.live)
+			out := strings.Join(lines, "\n")
+			if ok != c.ok {
+				t.Errorf("ok %v, want %v; the report:\n%s", ok, c.ok, out)
+			}
+			for _, w := range c.words {
+				if !strings.Contains(out, w) {
+					t.Errorf("the report does not say %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}

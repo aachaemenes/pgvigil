@@ -216,3 +216,19 @@ func parseFloors(s string) (map[string]int, error) {
 	}
 	return f, nil
 }
+
+// liveTests: the tests that reach a live server the step starts (by '-find'), and the fewest of them that must run.
+type liveTests struct {
+	names map[string]bool // '<package> <Test>'
+	floor int
+}
+
+// checkLive: check, and with live the count of the listed tests that ran.
+func checkLive(r io.Reader, floors map[string]int, module string, live *liveTests) ([]string, bool) {
+	return check(r, floors, module)
+}
+
+// findUsers: the tests of each package folder that reach word.
+func findUsers(word string, dirs []string) ([]string, error) {
+	return nil, nil
+}
