@@ -37,11 +37,12 @@ jobs:
       - name: go test, with the repository-backed tests (fixture imports on this PostgreSQL; the store tests on a migrated database of their own)
         env:
           PGVIGIL_REPO_DSN: postgres://postgres:pgvigil@localhost:5432/pgvigil?sslmode=disable
-          PGVIGIL_REPO_TEST_DSN: postgres://postgres:pgvigil@localhost:5432/pgvigil_test?sslmode=disable
+          PGVIGIL_REPO_TEST_DSN: host=localhost port=5432 user=postgres password=pgvigil dbname=pgvigil_test sslmode=disable
           ADMIN_DSN: postgres://postgres:pgvigil@localhost:5432/postgres?sslmode=disable
         shell: bash
         run: |
-          # The store tests skip without PGVIGIL_REPO_TEST_DSN: they make databases of their own from it and read its
+          # The store tests skip without PGVIGIL_REPO_TEST_DSN, given in the keyword form they build their own databases' DSNs
+          # on (a URL fails or skips them for its form): they make databases of their own from it and read its
           # database as a migrated repository. storetests reads the events and fails the step on a skip that names the
           # variable, a package under its floor of top-level tests that ran on this PostgreSQL, a package cut by the
           # limit, or a failed test (bash -eo pipefail: go test's own failure fails it too).
@@ -49,9 +50,9 @@ jobs:
           printf 'repository:\n  dsn: env:PGVIGIL_REPO_TEST_DSN\n' > "$RUNNER_TEMP/store-tests.yaml"
           go run ./cmd/pgvigil migrate -config "$RUNNER_TEMP/store-tests.yaml"
           case "${{ matrix.pg }}" in
-            13) F='internal/repo=97 internal/web=88 internal/cq=5 internal/dbadash=4 cmd/pgvigil=2 internal/collect=2 internal/mssql=2 internal/actions=1 internal/sched=1' ;;
-            16) F='internal/repo=97 internal/web=88 internal/cq=5 internal/dbadash=4 cmd/pgvigil=2 internal/collect=2 internal/mssql=2 internal/actions=1 internal/sched=1' ;;
-            18) F='internal/repo=97 internal/web=88 internal/cq=5 internal/dbadash=4 cmd/pgvigil=2 internal/collect=2 internal/mssql=2 internal/actions=1 internal/sched=1' ;;
+            13) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
+            16) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
+            18) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
           esac
           go test -json -timeout 45m ./... | go run ./scripts/storetests -floor "$F"
