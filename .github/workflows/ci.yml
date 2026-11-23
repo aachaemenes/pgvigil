@@ -44,8 +44,8 @@ jobs:
           # The store tests skip without PGVIGIL_REPO_TEST_DSN, given in the keyword form they build their own databases' DSNs
           # on (a URL fails or skips them for its form): they make databases of their own from it and read its
           # database as a migrated repository. storetests reads the events and fails the step on a skip that names the
-          # variable, a package under its floor of top-level tests that ran on this PostgreSQL, a package cut by the
-          # limit, or a failed test (bash -eo pipefail: go test's own failure fails it too).
+          # variable, a package under its floor of store tests (by name) that ran on this PostgreSQL, a package cut by
+          # the limit, or a failed test (bash -eo pipefail: go test's own failure fails it too).
           psql "$ADMIN_DSN" -XAtq -c 'CREATE DATABASE pgvigil_test'
           printf 'repository:\n  dsn: env:PGVIGIL_REPO_TEST_DSN\n' > "$RUNNER_TEMP/store-tests.yaml"
           go run ./cmd/pgvigil migrate -config "$RUNNER_TEMP/store-tests.yaml"
@@ -69,13 +69,21 @@ jobs:
           done
           [ -n "$bindir" ] || { echo "no initdb under /usr/lib/postgresql on this runner: the agent door's guard row cannot make its cluster"; exit 1; }
           export PGVIGIL_TEST_PG_BINDIR="$bindir"; echo "the guard row's PostgreSQL binaries: $bindir"
+          # the store tests by name, found in their source (each test that reads PGVIGIL_REPO_TEST_DSN, itself or through
+          # a helper of its package): a package's floor counts those that ran, so a plain test added to the package never
+          # stands in for a store test that skipped (app/ is a module of its own, web/ holds no Go, testdata no test)
+          find . -name '*_test.go' -not -path './app/*' -not -path './web/*' -not -path '*/testdata/*' -exec dirname {} \; | sort -u > "$RUNNER_TEMP/test-dirs.txt"
+          go run ./scripts/storetests -find PGVIGIL_REPO_TEST_DSN $(cat "$RUNNER_TEMP/test-dirs.txt") > "$RUNNER_TEMP/store-tests.txt"
+          echo "store tests by name: $(wc -l < "$RUNNER_TEMP/store-tests.txt")"
+          # the floors: the store tests a full run of this step ran on each PostgreSQL of the matrix, by name (internal/web's
+          # one short of its list is the fleet scale test, which the next step runs alone)
           case "${{ matrix.pg }}" in
-            13) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
-            16) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
-            18) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
+            13) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
+            16) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
+            18) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
             *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
           esac
-          go test -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
+          go test -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -store "$RUNNER_TEMP/store-tests.txt" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
       - name: the fleet scale test (1819 Azure SQL databases' minutes seeded into the store tests' database, alone)
         env:
           PGVIGIL_REPO_TEST_DSN: host=localhost port=5432 user=postgres password=pgvigil dbname=pgvigil_test sslmode=disable
