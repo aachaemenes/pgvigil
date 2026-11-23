@@ -50,7 +50,7 @@ jobs:
           printf 'repository:\n  dsn: env:PGVIGIL_REPO_TEST_DSN\n' > "$RUNNER_TEMP/store-tests.yaml"
           go run ./cmd/pgvigil migrate -config "$RUNNER_TEMP/store-tests.yaml"
           # SQL Server 2022 for the SQL Server live tests: its image pinned by the OCI manifest digest of 2022-CU27-GDR2-ubuntu-22.04 (the
-          # form the registry serves by digest), its licence accepted as the lab's containers do, its sa password made here, masked in the log
+          # form the registry serves by digest), its licence accepted by the image's own ACCEPT_EULA switch, its sa password made here, masked in the log
           # and passed from the environment, never written in this file
           pw="Aa1$(openssl rand -hex 16)"
           echo "::add-mask::$pw"
@@ -60,9 +60,14 @@ jobs:
           go run ./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN ./internal/mssql > "$RUNNER_TEMP/sqlserver-tests.txt"
           echo "tests that reach SQL Server: $(wc -l < "$RUNNER_TEMP/sqlserver-tests.txt")"
           # the agent door's guard row makes a PostgreSQL cluster of its own: the runner's own binaries, the newest
-          # under /usr/lib/postgresql, named here - none there stops the step in words, never a silent skip
-          bindir=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
-          [ -n "$bindir" ] && [ -x "$bindir/initdb" ] || { echo "no initdb under /usr/lib/postgresql on this runner: the agent door's guard row cannot make its cluster"; exit 1; }
+          # folder under /usr/lib/postgresql that holds an initdb (a client-only folder holds none), named here - none
+          # there stops the step in words, never a silent skip (no ls here: under -eo pipefail its failure on an empty
+          # folder would end the step before the words)
+          bindir=
+          for d in $(printf '%s\n' /usr/lib/postgresql/*/bin | sort -rV); do
+            if [ -x "$d/initdb" ]; then bindir=$d; break; fi
+          done
+          [ -n "$bindir" ] || { echo "no initdb under /usr/lib/postgresql on this runner: the agent door's guard row cannot make its cluster"; exit 1; }
           export PGVIGIL_TEST_PG_BINDIR="$bindir"; echo "the guard row's PostgreSQL binaries: $bindir"
           case "${{ matrix.pg }}" in
             13) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
@@ -70,7 +75,7 @@ jobs:
             18) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
           esac
-          go test -json -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 1
+          go test -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
       - name: the fleet scale test (1819 Azure SQL databases' minutes seeded into the store tests' database, alone)
         env:
           PGVIGIL_REPO_TEST_DSN: host=localhost port=5432 user=postgres password=pgvigil dbname=pgvigil_test sslmode=disable
@@ -78,7 +83,7 @@ jobs:
         shell: bash
         run: |
           # alone after the store step: its seed of millions of rows never meets the other packages' migrations
-          go test -json -timeout 30m -run '^TestAzureDBFleetScaleOnAStore$' ./internal/web | go run ./scripts/storetests -floor 'internal/web=1'
+          go test -json -count=1 -timeout 30m -run '^TestAzureDBFleetScaleOnAStore$' ./internal/web | go run ./scripts/storetests -floor 'internal/web=1'
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)
         env:

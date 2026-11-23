@@ -59,7 +59,7 @@ func TestInstanceRightsOnAStore(t *testing.T) {
 		}
 	}()
 	if c, err := pgx.Connect(ctx, roleDSN); err != nil {
-		t.Skipf("the store does not let a role without a password connect (trust authentication is needed for this test): %v", err)
+		t.Skipf("the test role, made with its own password, could not sign in to the store (its pg_hba must let a password login connect from here): %v", err)
 	} else {
 		_ = c.Close(ctx)
 	}

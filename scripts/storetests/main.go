@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,7 +90,7 @@ type event struct {
 // login that may create databases, SQL Server, the scale test's switch
 var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)", "PGVIGIL_MSSQL_TEST_DSN", "PGVIGIL_SCALE_TEST",
 	// three store tests that skip in words of their own when the step did not give them what they need
-	"NOT PROVEN", "PGVIGIL_TEST_PG_BINDIR", "trust authentication"}
+	"NOT PROVEN", "PGVIGIL_TEST_PG_BINDIR", "could not sign in to the store"}
 
 // check reads the event stream and gives the report's lines and whether the step passes.
 func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
@@ -153,7 +154,7 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 			if e.Test == "" {
 				continue
 			}
-			if o, found := storeSkipLine(said[key]); found {
+			if o, found := storeSkipLine(skipMessage(said[key])); found {
 				out = append(out, fmt.Sprintf("SKIP %s %s: %s - a test this step sets the variables for did not run: FAIL", pkg, e.Test, skipWords(o)))
 				ok = false
 			}
@@ -161,7 +162,7 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 			// a top-level test that ran to its end; the one the limit cut (its output holds the timeout's panic) is not
 			if e.Test != "" && !strings.Contains(e.Test, "/") && !holds(said[key], "panic: test timed out after") {
 				ranTop[pkg]++
-				if live != nil && live.names[pkg+" "+e.Test] {
+				if live != nil && e.Action == "pass" && live.names[pkg+" "+e.Test] { // passed against SQL Server: a failed one is not counted
 					liveRan++
 				}
 			}
@@ -212,10 +213,10 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 			out = append(out, "storetests: no test reaches SQL Server by the list: FAIL")
 			ok = false
 		case liveRan < live.floor:
-			out = append(out, fmt.Sprintf("tests that ran against SQL Server: %d of the %d that reach it, under its floor %d: FAIL", liveRan, len(live.names), live.floor))
+			out = append(out, fmt.Sprintf("tests that passed against SQL Server: %d of the %d that reach it, under its floor %d: FAIL", liveRan, len(live.names), live.floor))
 			ok = false
 		default:
-			out = append(out, fmt.Sprintf("tests that ran against SQL Server: %d of the %d that reach it (floor %d)", liveRan, len(live.names), live.floor))
+			out = append(out, fmt.Sprintf("tests that passed against SQL Server: %d of the %d that reach it (floor %d)", liveRan, len(live.names), live.floor))
 		}
 	}
 	if ok {
@@ -226,7 +227,27 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 	return out, ok
 }
 
-// storeSkipLine: the first of a test's output lines that names a store test's missing database
+// goLine: a line a test's t.Log, t.Skip or t.Error wrote, opened by its 'file.go:N: ' place
+var goLine = regexp.MustCompile(`^\s*\S+\.go:\d+: `)
+
+// skipMessage: the skip's own lines - the last 'file.go:N: ' line before the test's '--- SKIP' line, with the lines
+// that continue it. A word the test logged earlier (a generated script saying NOT PROVEN) is not its skip's reason.
+func skipMessage(lines []string) []string {
+	end := len(lines)
+	for i, o := range lines {
+		if strings.HasPrefix(strings.TrimSpace(o), "--- SKIP") {
+			end = i
+		}
+	}
+	for i := end - 1; i >= 0; i-- {
+		if goLine.MatchString(lines[i]) {
+			return lines[i:end]
+		}
+	}
+	return nil
+}
+
+// storeSkipLine: the first of the given lines (a skip's own) that names what this step sets for a store test
 func storeSkipLine(lines []string) (string, bool) {
 	for _, o := range lines {
 		for _, w := range storeSkip {
@@ -288,8 +309,12 @@ type liveTests struct {
 // findUsers: the tests of each package folder that reach word, as '<folder> <Test>' lines in name order. A function
 // reaches it when its body holds word as a string literal, reads a package-level constant or variable whose value
 // is that literal, or calls (by name, at any depth, a closure's calls included) a function of the same folder that
-// reaches it. Methods are not followed: a test that reaches word only through a method is not listed, which can only
-// lower the count the step holds to its floor, never raise it. A comment that names word reaches nothing.
+// reaches it. A comment that names word reaches nothing. Methods are not followed: a test that reaches word only
+// through a method is not listed, which can only lower the count the step holds to its floor. Two things can raise
+// it: a test that names word without connecting (t.Setenv(word, "") on a path that then skips or passes alone) is
+// listed and, when it passes, counted; and a call is matched by name alone, so a local, a field or a function of the
+// same name in another file of the folder (an external _test package, a build-tagged file) counts as the one that
+// reaches word. Neither is in the tree at this writing; a floor met by such a test proves less than it says.
 func findUsers(word string, dirs []string) ([]string, error) {
 	lit := strconv.Quote(word)
 	var found []string
