@@ -42,6 +42,10 @@ func TestCIStoreTestsRun(t *testing.T) {
 		// meets the other packages' migrations in the same PostgreSQL; this step leaves it out by name
 		{`go test -json -timeout \d+m \./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`, "leaves the fleet scale test out by name (it has a step of its own)"},
 		{`go run \./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN \./internal/mssql > "\$RUNNER_TEMP/sqlserver-tests\.txt"`, "lists the tests that reach SQL Server from their source"},
+		// the agent door's guard row makes a cluster of its own: the runner's own PostgreSQL binaries, found and named,
+		// or the step stops in words
+		{`export PGVIGIL_TEST_PG_BINDIR=`, "gives the guard row a PostgreSQL bin folder of the runner's (PGVIGIL_TEST_PG_BINDIR)"},
+		{`no initdb under /usr/lib/postgresql`, "stops in words when the runner has no initdb"},
 		{`-sqlserver "\$RUNNER_TEMP/sqlserver-tests\.txt" -sqlserver-floor \d+`, "holds the tests that ran against SQL Server to a floor"},
 	} {
 		if !regexp.MustCompile(c.re).MatchString(step) {
@@ -50,7 +54,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 	}
 	if m := regexp.MustCompile(`go test -json -timeout (\d+)m`).FindStringSubmatch(step); m != nil {
 		if n, _ := strconv.Atoi(m[1]); n < 30 {
-			t.Errorf("the go test step's -timeout %sm is under 30 minutes: internal/repo whole took 655 to 779 s on the lab box's 16 cores, and a runner's 4 are slower", m[1])
+			t.Errorf("the go test step's -timeout %sm is under 30 minutes: internal/repo whole took 655 to 779 s on a 16-core machine, and a runner's 4 cores are slower", m[1])
 		}
 	}
 	// no SQL Server password written in the public file: only the step's own $pw

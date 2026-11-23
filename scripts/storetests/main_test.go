@@ -78,6 +78,14 @@ func TestStoreTests(t *testing.T) {
 			[]string{"syntax error", "FAIL internal/web"}},
 		{"a line that is not JSON", "go: downloading example.com/x v1.0.0\n" + repo3, map[string]int{"internal/repo": 3}, true, []string{"go: downloading example.com/x v1.0.0"}},
 		{"no test at all", "", nil, false, []string{"no test ran"}},
+		// the store tests that skip in words of their own when the step did not give them what they need: each is a
+		// store test that did not run, and fails the step by name
+		{"a race the rig could not hold", stream(skipped("internal/web", "TestApproveRaceL237", "NOT PROVEN: N3 - only 1 of the two approves waited on the proposal's row at once here (instances made: 1)"), pkgOK("internal/web")),
+			nil, false, []string{"SKIP internal/web TestApproveRaceL237", "FAIL"}},
+		{"no initdb for a cluster of its own", stream(skipped("internal/repo", "TestAgentDoorRoleGuard", "no initdb on PATH (and PGVIGIL_TEST_PG_BINDIR unset): the guard row runs only in a cluster of its own, never on a shared server"), pkgOK("internal/repo")),
+			nil, false, []string{"SKIP internal/repo TestAgentDoorRoleGuard", "FAIL"}},
+		{"a role the store would not let in without a password", stream(skipped("internal/web", "TestInstanceRightsOnAStore", "the store does not let a role without a password connect (trust authentication is needed for this test): x"), pkgOK("internal/web")),
+			nil, false, []string{"SKIP internal/web TestInstanceRightsOnAStore", "FAIL"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lines, ok := check(strings.NewReader(c.in), c.floors, mod)
@@ -100,7 +108,7 @@ func TestParseFloors(t *testing.T) {
 	if err != nil || len(f) != 3 || f["internal/repo"] != 97 || f["internal/web"] != 88 || f["cmd/pgvigil"] != 2 {
 		t.Errorf("parseFloors: %v %v", f, err)
 	}
-	for _, bad := range []string{"internal/repo", "internal/repo=x", "internal/repo=-1", "=3", "internal/repo=1 internal/repo=2"} {
+	for _, bad := range []string{"", "   ", "internal/repo", "internal/repo=x", "internal/repo=-1", "=3", "internal/repo=1 internal/repo=2"} {
 		if _, err := parseFloors(bad); err == nil || !strings.Contains(err.Error(), "floor") {
 			t.Errorf("parseFloors(%q): %v, want an error that names the floor", bad, err)
 		}

@@ -29,6 +29,8 @@ func TestCIWebGateOnEveryPlatform(t *testing.T) {
 		{`(?ms)^\s+defaults:\s*\n\s+run:\s*\n\s+shell:\s*bash\s*$`, "runs its steps in bash ('defaults: run: shell: bash')"},
 		{`(?m)^\s+if:\s*runner\.os\s*==\s*'Windows'\s*$`, "has a step for Windows alone ('if: runner.os == 'Windows'')"},
 		{`npm config set script-shell "\$\(cygpath -w "\$\{BASH%\.exe\}\.exe"\)"`, "sets npm's script-shell on Windows to the bash the step runs in"},
+		{`npm config get script-shell`, "reads npm's script-shell back and names it"},
+		{`test -x "\$\(cygpath -u "\$\(npm config get script-shell\)"\)"`, "stops in words when the script-shell it set is not a program there"},
 		{`(?m)^\s+(- )?run:\s*bash scripts/web-checks\.sh\s*$`, "runs 'bash scripts/web-checks.sh'"},
 	} {
 		if !regexp.MustCompile(c.re).MatchString(web) {
@@ -59,8 +61,13 @@ func TestCIWebGateOnEveryPlatform(t *testing.T) {
 		}
 	}
 	checker := regexp.MustCompile(`\b(tsc|tsrs)\b`)
+	comment := regexp.MustCompile(`(^|\s)#`) // a '#' that starts a comment - never the one in ${#name[@]}
 	for i, l := range strings.Split(script, "\n") {
-		if code, _, _ := strings.Cut(l, "#"); checker.MatchString(code) {
+		code := l
+		if m := comment.FindStringIndex(l); m != nil {
+			code = l[:m[0]]
+		}
+		if checker.MatchString(code) {
 			t.Errorf("scripts/web-checks.sh:%d calls a type checker by its name or its path (npm run check runs the one web/package.json names): %s", i+1, strings.TrimSpace(l))
 		}
 	}
