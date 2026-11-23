@@ -84,7 +84,7 @@ func TestStoreTests(t *testing.T) {
 			nil, false, []string{"SKIP internal/web TestApproveRaceL237", "FAIL"}},
 		{"no initdb for a cluster of its own", stream(skipped("internal/repo", "TestAgentDoorRoleGuard", "no initdb on PATH (and PGVIGIL_TEST_PG_BINDIR unset): the guard row runs only in a cluster of its own, never on a shared server"), pkgOK("internal/repo")),
 			nil, false, []string{"SKIP internal/repo TestAgentDoorRoleGuard", "FAIL"}},
-		{"a role the store would not let in without a password", stream(skipped("internal/web", "TestInstanceRightsOnAStore", "the store does not let a role without a password connect (trust authentication is needed for this test): x"), pkgOK("internal/web")),
+		{"a test role the store would not let sign in", stream(skipped("internal/web", "TestInstanceRightsOnAStore", "the test role, made with its own password, could not sign in to the store (its pg_hba must let a password login connect from here): x"), pkgOK("internal/web")),
 			nil, false, []string{"SKIP internal/web TestInstanceRightsOnAStore", "FAIL"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -142,9 +142,9 @@ func TestLiveCount(t *testing.T) {
 		words []string
 	}{
 		{"both ran, at the floor", both, &liveTests{names: list, floor: 2}, true,
-			[]string{"tests that ran against SQL Server: 2 of the 2 that reach it (floor 2)"}},
+			[]string{"tests that passed against SQL Server: 2 of the 2 that reach it (floor 2)"}},
 		{"one skipped for another reason, under the floor", stream(ran("internal/mssql", "TestL1"), skipped("internal/mssql", "TestL2", "no availability group on this server"), pkgOK("internal/mssql")),
-			&liveTests{names: list, floor: 2}, false, []string{"tests that ran against SQL Server: 1 of the 2 that reach it, under its floor 2: FAIL"}},
+			&liveTests{names: list, floor: 2}, false, []string{"tests that passed against SQL Server: 1 of the 2 that reach it, under its floor 2: FAIL"}},
 		{"a skip that names the SQL Server variable", stream(ran("internal/mssql", "TestL1"), skipped("internal/mssql", "TestL2", "PGVIGIL_MSSQL_TEST_DSN is not set"), pkgOK("internal/mssql")),
 			&liveTests{names: list, floor: 1}, false, []string{"SKIP internal/mssql TestL2: PGVIGIL_MSSQL_TEST_DSN is not set", "FAIL"}},
 		{"an empty list", both, &liveTests{names: map[string]bool{}, floor: 0}, false,
@@ -160,6 +160,55 @@ func TestLiveCount(t *testing.T) {
 				if !strings.Contains(out, w) {
 					t.Errorf("the report does not say %q:\n%s", w, out)
 				}
+			}
+		})
+	}
+}
+
+// failedRun is a test's events from its start to its failure.
+func failedRun(pkg, test string) []string {
+	return []string{ev("run", pkg, test, ""), ev("output", pkg, test, "=== RUN   "+test+"\n"), ev("output", pkg, test, "    x_test.go:40: the answer was wrong\n"),
+		ev("output", pkg, test, "--- FAIL: "+test+" (0.01s)\n"), ev("fail", pkg, test, "")}
+}
+
+// loggedThenSkipped is a test that logs a line and then skips for its own reason.
+func loggedThenSkipped(pkg, test, logged, why string) []string {
+	return []string{ev("run", pkg, test, ""), ev("output", pkg, test, "=== RUN   "+test+"\n"), ev("output", pkg, test, "    x_test.go:12: "+logged+"\n"),
+		ev("output", pkg, test, "    x_test.go:29: "+why+"\n"), ev("output", pkg, test, "--- SKIP: "+test+" (0.00s)\n"), ev("skip", pkg, test, "")}
+}
+
+// TestLiveCountPassesOnly: a test that reaches SQL Server and FAILED against it is not counted toward the floor.
+func TestLiveCountPassesOnly(t *testing.T) {
+	list := map[string]bool{"internal/mssql TestL1": true, "internal/mssql TestL2": true}
+	in := stream(ran("internal/mssql", "TestL1"), failedRun("internal/mssql", "TestL2"), pkgOK("internal/mssql"))
+	lines, ok := checkLive(strings.NewReader(in), nil, mod, &liveTests{names: list, floor: 2})
+	out := strings.Join(lines, "\n")
+	if ok || !strings.Contains(out, "tests that passed against SQL Server: 1 of the 2 that reach it, under its floor 2: FAIL") {
+		t.Errorf("one passed and one failed against SQL Server: ok %v, want the count 1 under the floor 2; the report:\n%s", ok, out)
+	}
+}
+
+// TestSkipReadsItsOwnLine: a skip fails the step only by its own reason - the t.Skip line and the lines that continue
+// it - never by a word the test logged before it (a generated script that says NOT PROVEN).
+func TestSkipReadsItsOwnLine(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   string
+		ok   bool
+	}{
+		{"an earlier log line holds a skip word; the skip's own reason does not",
+			stream(loggedThenSkipped("internal/web", "TestA", "-- the script: NOT PROVEN on this edition", "no SQL Server Agent on this server"), pkgOK("internal/web")), true},
+		{"the skip's own reason names the store tests' variable",
+			stream(loggedThenSkipped("internal/web", "TestB", "a plain line", "PGVIGIL_REPO_TEST_DSN is not set"), pkgOK("internal/web")), false},
+		{"the skip's reason continues on a line of its own",
+			stream([]string{ev("run", "internal/web", "TestC", ""), ev("output", "internal/web", "TestC", "    x_test.go:29: the store tests' database is missing:\n"),
+				ev("output", "internal/web", "TestC", "        PGVIGIL_REPO_TEST_DSN is not set\n"), ev("output", "internal/web", "TestC", "--- SKIP: TestC (0.00s)\n"),
+				ev("skip", "internal/web", "TestC", "")}, pkgOK("internal/web")), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, ok := check(strings.NewReader(c.in), nil, mod)
+			if ok != c.ok {
+				t.Errorf("ok %v, want %v; the report:\n%s", ok, c.ok, strings.Join(lines, "\n"))
 			}
 		})
 	}
