@@ -160,6 +160,20 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 		t.Fatalf("the first build: %v, %d failed", err, failed)
 	}
 	t.Logf("the first build of %d databases' day (purge): %d instances, %d hour rows in %v", fleet, built, hourRows, time.Since(start).Round(time.Millisecond))
+	// the hours' statistics as the build left them: the minutes were analyzed after their seed, and a site's hours are
+	// analyzed by autovacuum after a build; the reads below are graded on the same footing for both
+	var hourLive int64
+	var hourAnalyzed int
+	if err := pool.QueryRow(ctx, `SELECT coalesce(sum(s.n_live_tup), 0), count(*) FILTER (WHERE coalesce(s.last_analyze, s.last_autoanalyze) IS NOT NULL)
+	  FROM pg_inherits i JOIN pg_stat_user_tables s ON s.relid = i.inhrelid WHERE i.inhparent = 'pgvigil.mssql_azuredb_hour'::regclass`).Scan(&hourLive, &hourAnalyzed); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the hours after the build: %d live rows counted, %d of its partitions analyzed", hourLive, hourAnalyzed)
+	// the plan before the ANALYZE, estimated only (nothing executed: the graded reads below meet no cache this warmed)
+	logPlan(ctx, t, pool, "the 24-hour Azure Summary through the hours, before their ANALYZE (estimated)", "EXPLAIN ", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
+	if _, err := pool.Exec(ctx, `ANALYZE pgvigil.mssql_azuredb_hour`); err != nil {
+		t.Fatal(err)
+	}
 	payload2, _ := json.Marshal([]map[string]any{{"kind": "minute", "minute": now.Add(time.Minute).Format(time.RFC3339), "samples": 4, "avg_cpu_percent": 12.5,
 		"max_cpu_percent": 40.0, "dtu_limit": 50.0, "avg_dtu_percent": 12.5, "max_dtu_percent": 40.0, "avg_dtu": 6.25, "max_dtu": 20.0,
 		"dtu_buckets": []int{2, 1, 0, 0, 1, 0, 0, 0, 0, 0}, "cpu_buckets": []int{2, 1, 0, 0, 1, 0, 0, 0, 0, 0},
@@ -236,6 +250,9 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 	if took["summary 24 hours"]*3 > minutesTook {
 		t.Errorf("the 24-hour Azure Summary through the hours took %v, over a third of the minutes-only read's %v: the hours are not what it reads",
 			took["summary 24 hours"], minutesTook)
+		// both plans as they ran, so the red names where the time went
+		logPlan(ctx, t, pool, "the 24-hour Azure Summary through the hours", "EXPLAIN (ANALYZE, BUFFERS) ", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
+		logPlan(ctx, t, pool, "the 24-hour Azure Summary on the minutes alone", "EXPLAIN (ANALYZE, BUFFERS) ", minutesFleet, from24, now.Add(time.Minute), "sqlserver", nil)
 	}
 	start = time.Now()
 	var samples *int64
@@ -283,4 +300,28 @@ func scaleSamples(p *int64) any {
 		return nil
 	}
 	return *p
+}
+
+// logPlan writes the plan of q (with its arguments) to the test's log, one line a plan line; a plan it cannot get is
+// said, never a failure of its own.
+func logPlan(ctx context.Context, t *testing.T, pool *pgxpool.Pool, name, explain, q string, args ...any) {
+	t.Helper()
+	rows, err := pool.Query(ctx, explain+q, args...)
+	if err != nil {
+		t.Logf("%s: no plan: %v", name, err)
+		return
+	}
+	defer rows.Close()
+	t.Logf("%s: the plan (%s):", name, strings.TrimSpace(explain))
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Logf("%s: the plan's line: %v", name, err)
+			return
+		}
+		t.Logf("  %s", line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Logf("%s: the plan: %v", name, err)
+	}
 }
