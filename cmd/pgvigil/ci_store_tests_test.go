@@ -164,8 +164,8 @@ func TestCIGuardBinsFound(t *testing.T) {
 		code  int
 		words string
 	}{
-		{"no folder at all", nil, 1, "no initdb under /usr/lib/postgresql on this runner"},
-		{"folders without an initdb", map[string]bool{"17": false, "16": false}, 1, "no initdb under /usr/lib/postgresql on this runner"},
+		{"no folder at all", nil, 1, "no initdb under <the folder> on this runner"},
+		{"folders without an initdb", map[string]bool{"17": false, "16": false}, 1, "no initdb under <the folder> on this runner"},
 		{"a client-only 17 beside a server 16", map[string]bool{"17": false, "16": true}, 0, "/16/bin"},
 		{"9.6 and 13 by version, not by text", map[string]bool{"9.6": true, "13": true}, 0, "/13/bin"},
 	} {
@@ -193,8 +193,9 @@ func TestCIGuardBinsFound(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if code != c.code || !strings.Contains(string(out), c.words) {
-				t.Errorf("the step's lines: exit %d with %q, want exit %d with %q", code, out, c.code, c.words)
+			words := strings.ReplaceAll(c.words, "<the folder>", root) // the lines name the folder they were given
+			if code != c.code || !strings.Contains(string(out), words) {
+				t.Errorf("the step's lines: exit %d with %q, want exit %d with %q", code, out, c.code, words)
 			}
 			if c.code == 0 && !strings.Contains(string(out), "BINDIR="+filepath.Join(root, strings.TrimPrefix(strings.TrimSuffix(c.words, "/bin"), "/"), "bin")) {
 				t.Errorf("the step's lines exported %q, want the folder %s", out, c.words)
