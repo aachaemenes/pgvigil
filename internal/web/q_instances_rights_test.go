@@ -42,8 +42,10 @@ func TestInstanceRightsOnAStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleDSN := fmt.Sprintf("host=%s port=%d user='%s' dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, cfg.Database)
-	if _, err := pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN`); err != nil {
+	// a password the connection carries: a store that asks one of every TCP sign-in admits the role as it is
+	pw := testPassword(t)
+	roleDSN := fmt.Sprintf("host=%s port=%d user='%s' password=%s dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, pw, cfg.Database)
+	if _, err := pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN PASSWORD '`+pw+`'`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {

@@ -59,6 +59,11 @@ jobs:
           export PGVIGIL_MSSQL_TEST_DSN="sqlserver://sa:$pw@localhost:1433?database=master&encrypt=true&TrustServerCertificate=true"
           go run ./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN ./internal/mssql > "$RUNNER_TEMP/sqlserver-tests.txt"
           echo "tests that reach SQL Server: $(wc -l < "$RUNNER_TEMP/sqlserver-tests.txt")"
+          # the agent door's guard row makes a PostgreSQL cluster of its own: the runner's own binaries, the newest
+          # under /usr/lib/postgresql, named here - none there stops the step in words, never a silent skip
+          bindir=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
+          [ -n "$bindir" ] && [ -x "$bindir/initdb" ] || { echo "no initdb under /usr/lib/postgresql on this runner: the agent door's guard row cannot make its cluster"; exit 1; }
+          export PGVIGIL_TEST_PG_BINDIR="$bindir"; echo "the guard row's PostgreSQL binaries: $bindir"
           case "${{ matrix.pg }}" in
             13) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
             16) F='cmd/pgvigil=159 internal/actions=5 internal/collect=221 internal/cq=9 internal/dbadash=23 internal/mssql=330 internal/repo=123 internal/sched=12 internal/web=237' ;;
@@ -224,7 +229,10 @@ jobs:
           node-version: "22"
       - name: npm runs web's scripts in this bash on Windows (npm's default there is cmd.exe; the build's cp lines are POSIX)
         if: runner.os == 'Windows'
-        run: npm config set script-shell "$(cygpath -w "${BASH%.exe}.exe")"
+        run: |
+          npm config set script-shell "$(cygpath -w "${BASH%.exe}.exe")"
+          echo "npm's script-shell: $(npm config get script-shell)"
+          test -x "$(cygpath -u "$(npm config get script-shell)")" || { echo "npm's script-shell is not a program on this runner"; exit 1; }
       - name: web's own tools, from its lock file
         working-directory: web
         run: npm ci --no-audit --no-fund

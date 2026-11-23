@@ -87,7 +87,9 @@ type event struct {
 
 // the skip words that say a test did not run for want of what the step sets for it: the store tests' database, a
 // login that may create databases, SQL Server, the scale test's switch
-var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)", "PGVIGIL_MSSQL_TEST_DSN", "PGVIGIL_SCALE_TEST"}
+var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)", "PGVIGIL_MSSQL_TEST_DSN", "PGVIGIL_SCALE_TEST",
+	// three store tests that skip in words of their own when the step did not give them what they need
+	"NOT PROVEN", "PGVIGIL_TEST_PG_BINDIR", "trust authentication"}
 
 // check reads the event stream and gives the report's lines and whether the step passes.
 func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
@@ -106,8 +108,7 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 	}
 	said := map[[2]string][]string{} // a test's own output lines
 	ranTop := map[string]int{}       // top-level tests that ran (passed or failed), by package
-	seen := map[string]bool{}
-	cut := map[string]string{} // a package's timeout line
+	cut := map[string]string{}       // a package's timeout line
 	built := map[string][]string{}
 	events := 0
 	sc := bufio.NewScanner(r)
@@ -138,7 +139,6 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 		if pkg == "" {
 			continue
 		}
-		seen[pkg] = true
 		key := [2]string{pkg, e.Test}
 		switch e.Action {
 		case "output":
@@ -272,6 +272,9 @@ func parseFloors(s string) (map[string]int, error) {
 			return nil, fmt.Errorf("the floor for %s is given twice", p)
 		}
 		f[p] = c
+	}
+	if len(f) == 0 {
+		return nil, fmt.Errorf("no floor given: the step names at least one package=count")
 	}
 	return f, nil
 }
