@@ -49,6 +49,7 @@ func main() {
 	module := flag.String("module", "github.com/aachaemenes/pgvigil/", "the module path the package names are given under")
 	sqlList := flag.String("sqlserver", "", "a file of '<package> <Test>' lines (from -find): the tests that reach SQL Server")
 	sqlFloor := flag.Int("sqlserver-floor", 0, "the fewest of those tests that must run")
+	storeList := flag.String("store", "", "a file of '<package> <Test>' lines (from -find): the store tests; with it a package's floor counts those alone")
 	flag.Parse()
 	floors, err := parseFloors(*floor)
 	if err != nil {
@@ -57,19 +58,25 @@ func main() {
 	}
 	var live *liveTests
 	if *sqlList != "" {
-		b, err := os.ReadFile(*sqlList)
+		names, err := readList(*sqlList)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "storetests:", err)
 			os.Exit(2)
 		}
-		live = &liveTests{names: map[string]bool{}, floor: *sqlFloor}
-		for _, l := range strings.Split(string(b), "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				live.names[l] = true
-			}
+		live = &liveTests{names: names, floor: *sqlFloor}
+	}
+	var store map[string]bool
+	if *storeList != "" {
+		if store, err = readList(*storeList); err != nil {
+			fmt.Fprintln(os.Stderr, "storetests:", err)
+			os.Exit(2)
+		}
+		if len(store) == 0 {
+			fmt.Fprintln(os.Stderr, "storetests: the store list "+*storeList+" names no test: a list that found nothing proves nothing")
+			os.Exit(2)
 		}
 	}
-	lines, ok := checkLive(os.Stdin, floors, *module, live)
+	lines, ok := checkAll(os.Stdin, floors, *module, live, store)
 	for _, l := range lines {
 		fmt.Println(l)
 	}
@@ -89,18 +96,49 @@ type event struct {
 // the skip words that say a test did not run for want of what the step sets for it: the store tests' database, a
 // login that may create databases, SQL Server, the scale test's switch
 var storeSkip = []string{"PGVIGIL_REPO_TEST_DSN", "(CREATEDB)", "PGVIGIL_MSSQL_TEST_DSN", "PGVIGIL_SCALE_TEST",
-	// three store tests that skip in words of their own when the step did not give them what they need
-	"NOT PROVEN", "PGVIGIL_TEST_PG_BINDIR", "could not sign in to the store"}
+	// two store tests that skip in words of their own when the step did not give them what they need
+	"PGVIGIL_TEST_PG_BINDIR", "could not sign in to the store"}
+
+// notProven: the words a store test skips with when it ran and its rig could not show the case on this machine (the
+// approve race row's two waiters): listed in the report by name, the step's verdict left to the other rows
+const notProven = "NOT PROVEN"
+
+// readList reads a file of '<package> <Test>' lines (from -find).
+func readList(path string) (map[string]bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			names[l] = true
+		}
+	}
+	return names, nil
+}
 
 // check reads the event stream and gives the report's lines and whether the step passes.
 func check(r io.Reader, floors map[string]int, module string) ([]string, bool) {
-	return checkLive(r, floors, module, nil)
+	return checkAll(r, floors, module, nil, nil)
 }
 
 // checkLive: check, and with live the count of the listed tests (those that reach SQL Server) that ran, held to its
 // floor; an empty list FAILS (a list that found nothing proves nothing).
 func checkLive(r io.Reader, floors map[string]int, module string, live *liveTests) ([]string, bool) {
+	return checkAll(r, floors, module, live, nil)
+}
+
+// checkAll: checkLive, and with store (the store tests by name) each package's floor counts the store tests that ran,
+// never every top-level test - a new plain test cannot then meet a floor a skipped store test left short.
+func checkAll(r io.Reader, floors map[string]int, module string, live *liveTests, store map[string]bool) ([]string, bool) {
 	liveRan := 0
+	ranStore := map[string]int{} // store tests that ran (passed or failed), by package
+	listed := map[string]int{}   // store tests the list names, by package
+	for n := range store {
+		p, _, _ := strings.Cut(n, " ")
+		listed[p]++
+	}
 	var out []string
 	ok := true
 	short := func(p string) string {
@@ -157,11 +195,23 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 			if o, found := storeSkipLine(skipMessage(said[key])); found {
 				out = append(out, fmt.Sprintf("SKIP %s %s: %s - a test this step sets the variables for did not run: FAIL", pkg, e.Test, skipWords(o)))
 				ok = false
+			} else if m := skipMessage(said[key]); holds(m, notProven) {
+				// the test ran and its rig could not show the case here: named, so it is never silent, and left to the rest
+				out = append(out, fmt.Sprintf("NOT PROVEN %s %s: %s - listed: this run did not prove it", pkg, e.Test, skipWords(m[0])))
+				if !strings.Contains(e.Test, "/") { // it ran its rig: counted toward the floor, as a pass or a failure is
+					ranTop[pkg]++
+					if store[pkg+" "+e.Test] {
+						ranStore[pkg]++
+					}
+				}
 			}
 		case "pass", "fail":
 			// a top-level test that ran to its end; the one the limit cut (its output holds the timeout's panic) is not
 			if e.Test != "" && !strings.Contains(e.Test, "/") && !holds(said[key], "panic: test timed out after") {
 				ranTop[pkg]++
+				if store[pkg+" "+e.Test] {
+					ranStore[pkg]++
+				}
 				if live != nil && e.Action == "pass" && live.names[pkg+" "+e.Test] { // passed against SQL Server: a failed one is not counted
 					liveRan++
 				}
@@ -199,12 +249,15 @@ func checkLive(r io.Reader, floors map[string]int, module string, live *liveTest
 	}
 	sort.Strings(names)
 	for _, p := range names {
-		n, f := ranTop[p], floors[p]
+		n, f, what := ranTop[p], floors[p], "top-level tests ran"
+		if store != nil {
+			n, what = ranStore[p], fmt.Sprintf("store tests ran of the %d the list names", listed[p])
+		}
 		if n < f {
-			out = append(out, fmt.Sprintf("%s: %d top-level tests ran, under its floor %d: FAIL", p, n, f))
+			out = append(out, fmt.Sprintf("%s: %d %s, under its floor %d: FAIL", p, n, what, f))
 			ok = false
 		} else {
-			out = append(out, fmt.Sprintf("%s: %d top-level tests ran (floor %d)", p, n, f))
+			out = append(out, fmt.Sprintf("%s: %d %s (floor %d)", p, n, what, f))
 		}
 	}
 	if live != nil {

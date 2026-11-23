@@ -215,3 +215,33 @@ func TestSkipReadsItsOwnLine(t *testing.T) {
 		})
 	}
 }
+
+// TestStoreFloorByName: with the store tests' list, a package's floor counts the store tests that ran, by name - a new
+// plain test that passes cannot make up for a store test that skipped - and the report says how many the list names.
+func TestStoreFloorByName(t *testing.T) {
+	store := map[string]bool{"internal/repo TestS1": true, "internal/repo TestS2": true}
+	for _, c := range []struct {
+		name  string
+		in    string
+		ok    bool
+		words string
+	}{
+		{"both store tests ran", stream(ran("internal/repo", "TestS1"), ran("internal/repo", "TestS2"), ran("internal/repo", "TestPlain"), pkgOK("internal/repo")),
+			true, "internal/repo: 2 store tests ran of the 2 the list names (floor 2)"},
+		{"a store test skipped for another reason, a plain test beside it", stream(ran("internal/repo", "TestS1"), skipped("internal/repo", "TestS2", "this server has no such feature"),
+			ran("internal/repo", "TestPlain"), pkgOK("internal/repo")), false, "internal/repo: 1 store tests ran of the 2 the list names, under its floor 2: FAIL"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, ok := checkAll(strings.NewReader(c.in), map[string]int{"internal/repo": 2}, mod, nil, store)
+			out := strings.Join(lines, "\n")
+			if ok != c.ok || !strings.Contains(out, c.words) {
+				t.Errorf("ok %v, want %v with %q; the report:\n%s", ok, c.ok, c.words, out)
+			}
+		})
+	}
+	// without the list the floor counts every top-level test that ran: the same stream meets the floor by its plain test
+	in := stream(ran("internal/repo", "TestS1"), skipped("internal/repo", "TestS2", "this server has no such feature"), ran("internal/repo", "TestPlain"), pkgOK("internal/repo"))
+	if lines, ok := check(strings.NewReader(in), map[string]int{"internal/repo": 2}, mod); !ok {
+		t.Errorf("without the list the plain test counts toward the floor; the report:\n%s", strings.Join(lines, "\n"))
+	}
+}
