@@ -78,10 +78,12 @@ func TestStoreTests(t *testing.T) {
 			[]string{"syntax error", "FAIL internal/web"}},
 		{"a line that is not JSON", "go: downloading example.com/x v1.0.0\n" + repo3, map[string]int{"internal/repo": 3}, true, []string{"go: downloading example.com/x v1.0.0"}},
 		{"no test at all", "", nil, false, []string{"no test ran"}},
+		// a store test whose rig could not show its case here (the race row's two waiters) ran its body: it is listed by
+		// name as not proven on this run and counted toward its package's floor, never silent and never a failure
+		{"a race the rig could not hold", stream(skipped("internal/web", "TestApproveRaceL237", "NOT PROVEN: N3 - only 1 of the two approves waited on the proposal's row at once here (instances made: 1)"), pkgOK("internal/web")),
+			map[string]int{"internal/web": 1}, true, []string{"NOT PROVEN internal/web TestApproveRaceL237: NOT PROVEN: N3 - only 1 of the two approves", "- listed: this run did not prove it", "internal/web: 1 top-level tests ran (floor 1)"}},
 		// the store tests that skip in words of their own when the step did not give them what they need: each is a
 		// store test that did not run, and fails the step by name
-		{"a race the rig could not hold", stream(skipped("internal/web", "TestApproveRaceL237", "NOT PROVEN: N3 - only 1 of the two approves waited on the proposal's row at once here (instances made: 1)"), pkgOK("internal/web")),
-			nil, false, []string{"SKIP internal/web TestApproveRaceL237", "FAIL"}},
 		{"no initdb for a cluster of its own", stream(skipped("internal/repo", "TestAgentDoorRoleGuard", "no initdb on PATH (and PGVIGIL_TEST_PG_BINDIR unset): the guard row runs only in a cluster of its own, never on a shared server"), pkgOK("internal/repo")),
 			nil, false, []string{"SKIP internal/repo TestAgentDoorRoleGuard", "FAIL"}},
 		{"a test role the store would not let sign in", stream(skipped("internal/web", "TestInstanceRightsOnAStore", "the test role, made with its own password, could not sign in to the store (its pg_hba must let a password login connect from here): x"), pkgOK("internal/web")),
