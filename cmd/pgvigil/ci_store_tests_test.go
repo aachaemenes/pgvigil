@@ -13,9 +13,9 @@ import (
 // TestCIStoreTestsRun: ci.yml's build job runs the repository-backed tests on each PostgreSQL of its matrix. Its go
 // test step sets PGVIGIL_REPO_TEST_DSN (the store tests skip without it, so a green job said nothing of them), migrates
 // that database first, runs 'go test -json' under a -timeout long enough for internal/repo whole, and pipes it to
-// scripts/storetests with a floor for every PostgreSQL version of the matrix, in a bash shell that fails on a
-// pipeline's first failure - so a skip that names the variable, a count under its floor or a package cut by the limit
-// fails the job instead of thinning it.
+// scripts/storetests with a floor for every PostgreSQL version of the matrix, counted in the store tests by name, in a
+// bash shell that fails on a pipeline's first failure - so a skip that names the variable, a count under its floor or
+// a package cut by the limit fails the job instead of thinning it.
 func TestCIStoreTestsRun(t *testing.T) {
 	build := ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "build")
 	if build == "" {
@@ -34,6 +34,11 @@ func TestCIStoreTestsRun(t *testing.T) {
 		{`pgvigil migrate`, "migrates the store tests' database before the tests"},
 		{`go test -json -count=1 -timeout (\d+)m \./\.\.\.`, "runs 'go test -json -count=1 -timeout <n>m ./...' (-count=1: a result go test replays from its cache is not a test that ran on this PostgreSQL)"},
 		{`\| go run \./scripts/storetests -floor `, "pipes the events to scripts/storetests with its floors"},
+		// the floors count the store tests by name (the list the step's find makes from their source), never every
+		// top-level test of a package: a plain test added to a package would otherwise stand in for a store test that
+		// skipped
+		{`go run \./scripts/storetests -find PGVIGIL_REPO_TEST_DSN \$\(cat "\$RUNNER_TEMP/test-dirs\.txt"\) > "\$RUNNER_TEMP/store-tests\.txt"`, "lists the store tests by name from their source (-find PGVIGIL_REPO_TEST_DSN)"},
+		{`-floor "\$F" -store "\$RUNNER_TEMP/store-tests\.txt"`, "counts each package's floor in the store tests that ran, by name (-store)"},
 		// the SQL Server live tests run too: SQL Server 2022 started in the step from its image by digest, its sa
 		// password made there and masked (never a literal in this public file), the scale test switched on, and the
 		// count of the tests that reach SQL Server (found in their source) held to a floor
