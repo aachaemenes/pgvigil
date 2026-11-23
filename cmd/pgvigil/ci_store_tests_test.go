@@ -38,7 +38,9 @@ func TestCIStoreTestsRun(t *testing.T) {
 		{`pw="[^"]*\$\(openssl rand -hex \d+\)[^"]*"`, "makes the sa password in the step"},
 		{`echo "::add-mask::\$pw"`, "masks the sa password in the job's log"},
 		{`export PGVIGIL_MSSQL_TEST_DSN="sqlserver://sa:\$pw@localhost:1433\?`, "gives the SQL Server live tests their DSN"},
-		{`export PGVIGIL_SCALE_TEST=1`, "switches the fleet scale test on"},
+		// the fleet scale test seeds millions of rows: it runs in a step of its own after this one, so its load never
+		// meets the other packages' migrations in the same PostgreSQL; this step leaves it out by name
+		{`go test -json -timeout \d+m \./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`, "leaves the fleet scale test out by name (it has a step of its own)"},
 		{`go run \./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN \./internal/mssql > "\$RUNNER_TEMP/sqlserver-tests\.txt"`, "lists the tests that reach SQL Server from their source"},
 		{`-sqlserver "\$RUNNER_TEMP/sqlserver-tests\.txt" -sqlserver-floor \d+`, "holds the tests that ran against SQL Server to a floor"},
 	} {
@@ -62,6 +64,30 @@ func TestCIStoreTestsRun(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^\s+` + pg[1] + `\)\s*F=`).MatchString(step) {
 			t.Errorf("the go test step pins no floor for PostgreSQL %s (a '%s) F=...' line)", pg[1], pg[1])
 		}
+	}
+}
+
+// TestCIScaleTestRuns: the fleet scale test runs in the build job's own step after the store step - switched on,
+// on the store tests' database, read by storetests with a floor of one test in internal/web, so a skip or a cut of it
+// fails the job as the store step's do.
+func TestCIScaleTestRuns(t *testing.T) {
+	build := ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "build")
+	step := ciStep(build, "the fleet scale test")
+	if step == "" {
+		t.Fatal("ci.yml's build job has no step 'the fleet scale test'")
+	}
+	for _, c := range []struct{ re, says string }{
+		{`(?m)^\s+PGVIGIL_SCALE_TEST:\s*"?1"?\s*$`, "switches the scale test on (PGVIGIL_SCALE_TEST: 1)"},
+		{`(?m)^\s+PGVIGIL_REPO_TEST_DSN:\s*host=\S+( \S+=\S+)* dbname=pgvigil_test( \S+=\S+)*\s*$`, "reads the store tests' database in the keyword form"},
+		{`(?m)^\s+shell:\s*bash\s*$`, "runs in 'shell: bash'"},
+		{`go test -json -timeout \d+m -run '\^TestAzureDBFleetScaleOnAStore\$' \./internal/web \| go run \./scripts/storetests -floor 'internal/web=1'`, "runs the one test and reads it with a floor of one"},
+	} {
+		if !regexp.MustCompile(c.re).MatchString(step) {
+			t.Errorf("the fleet scale test step %s - it does not:\n%s", c.says, step)
+		}
+	}
+	if s, sc := strings.Index(build, "- name: go test, with the repository-backed tests"), strings.Index(build, "- name: the fleet scale test"); s < 0 || sc < s {
+		t.Error("the fleet scale test step does not come after the store step (it reads the database that step made and migrated)")
 	}
 }
 
