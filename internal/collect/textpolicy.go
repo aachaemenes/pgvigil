@@ -25,8 +25,9 @@ var textPolicyKeys = []string{"query", "statement", "detail"}
 // credentialKeys are the row columns the credential mask runs over under every mode: the statement text keys, the
 // slow capture's statement shape, a message (a log line or a read's error can quote a connection string), the
 // Extended Events reports (a deadlock's graph and a blocked process report hold each process's input buffer) and a
-// plan (its text, and every string of its JSON form). A new text path puts its text under one of these keys (task 415).
-var credentialKeys = []string{"query", "statement", "detail", "shape", "message", "graph", "report", "plan_text", "plan"}
+// plan (its text, and every string of its JSON form), and pgaudit's bound parameters. A new text path puts its text under
+// one of these keys.
+var credentialKeys = []string{"query", "statement", "detail", "shape", "message", "graph", "report", "plan_text", "plan", "parameters"}
 
 // The credential mask (task 415). Every form below is replaced by <masked> in the text of every row, under every
 // text policy, on both engines, before the row leaves the collector:
@@ -779,7 +780,9 @@ func maskPairs(s string) string {
 				}
 			}
 		}
-		if end <= at || strings.Contains(s[at:end], masked) {
+		// a value already masked STARTS with the mark (after its opening quotes): a mark further on belongs to a parameter
+		// after this one (a URI's &sslkey=<masked>), so this value is masked too
+		if end <= at || strings.HasPrefix(strings.TrimLeft(s[at:end], `'"`), masked) {
 			continue
 		}
 		eds = append(eds, edit{at, end, with})

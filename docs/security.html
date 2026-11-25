@@ -99,7 +99,7 @@
   <ul class="list">
     <li>A PASSWORD, SECRET, KEY_SOURCE, IDENTITY_VALUE or IDENTIFIED BY value.</li>
     <li>A password parameter by name, and every value of a call of sp_addlogin, sp_password, sp_addlinkedsrvlogin or the application-role procedures by position.</li>
-    <li>A connection string's or a URL's password, and the -P of a sqlcmd, bcp, osql or isql command line.</li>
+    <li>A connection string's or a URL's password or SCRAM key, and the -P of a sqlcmd, bcp, osql or isql command line.</li>
     <li>A key, passphrase or password given to pgcrypto or to SQL Server's passphrase, certificate and asymmetric-key functions, and a private key block.</li>
     <li>In a plan, a password parameter's value. Also every constant and auto-parameter value of a plan statement whose text holds the word password, passwd, pwd or secret in any name, a parameter's or a column's. <code>OPTION (RECOMPILE)</code> and a local variable compile a value into the plan, and simple and forced parameterization list a literal as <code>@1</code>, where nothing else names it.</li>
     <li>A plan statement whose text the plan cuts off and that lists no parameter. A plan keeps 3,999 characters of a statement, so the word can stand past the cut: such a statement's constants are masked in its stored plan whether or not it holds a password.</li>
