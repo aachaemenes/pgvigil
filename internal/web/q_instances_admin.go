@@ -926,6 +926,7 @@ func testConnectionList(ctx context.Context, engine, dsn string, sec *secrets.Re
 		if err := secrets.FillPG(cctx, pcfg, dsn, sec); err != nil {
 			return testResult{detail: err.Error()}
 		}
+		pcfg.RuntimeParams["standard_conforming_strings"] = "on" // the platform's fingerprint (platform.go) reads its LIKE patterns as written
 		conn, err := pgx.ConnectConfig(cctx, pcfg)
 		if err != nil {
 			return testResult{detail: err.Error()}
