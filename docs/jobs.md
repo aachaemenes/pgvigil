@@ -169,7 +169,8 @@ from where it stands - inside another string or not, comments and bracketed name
 never hides the text after it, and a value the text never closes (a step's command cut by the read, a run's output cut
 by msdb) is masked to the end of the text. Only these names: a parameter that names a key or a certificate
 (`@ServerCertificate`, `@KeyColumns`, `KEYSIZE`) stays readable. Also a `key = value` whose key holds password, passwd,
-pwd or secret (connection strings, libpq keywords; quoted or not, spaces or not); the `user:password@` of a URI;
+pwd or secret, or that is libpq's `scram_client_key` or `scram_server_key` (connection strings, libpq keywords; quoted
+or not, spaces or not); the `user:password@` of a URI;
 `-Password`, `-pw`, `-pwd`, and `-P` on a line naming bcp, sqlcmd, osql or isql (a PowerShell `-Path` stays readable; the
 line is the logical one - a line ending in cmd's `^`, PowerShell's backtick or a shell's `\` goes on - and the tool may
 be named through a variable: `$sqlcmd`, `${sqlcmd}`, `%SQLCMD%`);

@@ -40,8 +40,10 @@ var credentialKeys = []string{"query", "statement", "detail", "shape", "message"
 //   - the value after PASSWORD =, SECRET =, KEY_SOURCE =, IDENTITY_VALUE =, IDENTIFIED BY, a password-named T-SQL
 //     parameter (@rmtpassword = N'...') and PostgreSQL's PASSWORD '...' after ROLE / USER / GROUP / WITH /
 //     ENCRYPTED / UNENCRYPTED, when it is a literal or a 0x value;
-//   - key = value, key: value or key => value where the key holds password, passwd, pwd, secret, passfile or sslkey
-//     (a connection string, libpq's keywords, SQLCMDPASSWORD with or without spaces, a named argument p_password =>);
+//   - key = value, key: value or key => value where the key holds password, passwd, pwd, secret, passfile or sslkey,
+//     or is libpq's scram_client_key or scram_server_key (PostgreSQL 18's pass-through SCRAM keys; its oauth_client_secret
+//     holds secret) - a connection string, libpq's keywords, SQLCMDPASSWORD with or without spaces, a named argument
+//     p_password =>;
 //   - the password of a URI's user:password@;
 //   - a command line's -P inside a sqlcmd, bcp, osql or isql command (the value bare, quoted or in T-SQL's doubled
 //     quotes), -Password, -pw and -pwd; ConvertTo-SecureString's string; net use's password; dtexec's /DE and /Decrypt.
@@ -62,7 +64,7 @@ var (
 	maskProcRE     = regexp.MustCompile(`(?i)\b(?:sp_addlogin|sp_password|sp_addlinkedsrvlogin|sp_addapprole|sp_approlepassword|sp_setapprole)\b`)
 	maskKeywordRE  = regexp.MustCompile(`(?i)(?:\bPASSWORD\b\s*(=\s*)?|\bSECRET\s*=\s*|\bKEY_SOURCE\s*=\s*|\bIDENTITY_VALUE\s*=\s*|\bIDENTIFIED\s+BY\s+|@\w*(?:password|passwd|pwd|secret)\w*\s*=\s*)`)
 	maskRoleCtxRE  = regexp.MustCompile(`(?i)\b(?:ROLE|USER|GROUP|WITH|ENCRYPTED|UNENCRYPTED)\s+(?:(?:"[^"]*"|[^\s'"]+)\s+)?$`)
-	maskPairRE     = regexp.MustCompile(`(?i)\b\w*(?:password|passwd|pwd|secret|passfile|sslkey)\w*\s*(=>|=|:)\s*`)
+	maskPairRE     = regexp.MustCompile(`(?i)\b\w*(?:password|passwd|pwd|secret|passfile|sslkey|scram_client_key|scram_server_key)\w*\s*(=>|=|:)\s*`)
 	maskURIRE2     = regexp.MustCompile(`(://[^:/@\s'"]+:)([^@\s/'"]+)(@)`)
 	maskArgRE2     = regexp.MustCompile(`(?:^|[\s'"])((?i:-Password|-pwd|-pw)\b|-P)\s*`)
 	maskCmdRE      = regexp.MustCompile(`(?i)\b(?:sqlcmd|bcp|osql|isql)\b`)
