@@ -146,6 +146,17 @@ SET statement_timeout = '30s';
 SET lock_timeout = '2s';
 SET application_name = 'pgvigil';`
 
+// holdStandardStrings sends standard_conforming_strings = on as a startup parameter, so the collector's statements
+// read their literals as written whatever a role, a database or the server sets (a role's ALTER ROLE ... SET is a
+// default a startup parameter overrides; PgBouncer keeps a startup parameter consistent for its client, where it keeps
+// no SET in transaction pooling). From PostgreSQL 19 the setting is always on.
+func holdStandardStrings(cfg *pgx.ConnConfig) {
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	cfg.RuntimeParams["standard_conforming_strings"] = "on"
+}
+
 // Connect opens one connection to an instance with the safety settings applied.
 func Connect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
 	dsn := in.DSN()
@@ -159,6 +170,7 @@ func Connect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
 	var took time.Duration
 	if err == nil {
 		withConnectTimeout(cfg)
+		holdStandardStrings(cfg)
 		t0 := time.Now()
 		// the password from AWS Secrets Manager first (B24e): the target is recorded right before the dial, and a
 		// secret that cannot be read is not the server's failure, so it is not reported as a connect
