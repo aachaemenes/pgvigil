@@ -165,3 +165,56 @@ func TestMaskSQLFormsAlsoMaskedInGo(t *testing.T) {
 		}
 	}
 }
+
+// The per-database dials (connectCounted: indexes, extensions, functions, amcheck, tables, schema, roles, vacuum) hold
+// standard_conforming_strings on in a database set to off - their own patterns (indexes.go's 'CREATE \1INDEX ...' undo,
+// extensions.go's library name) read their backslashes as written. A box row: PGVIGIL_REPO_TEST_DSN, a database of
+// this run set to off, made and dropped by its own name.
+func TestPerDatabaseDialsHoldStandardConformingStrings(t *testing.T) {
+	dsn := os.Getenv("PGVIGIL_REPO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("PGVIGIL_REPO_TEST_DSN is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	skipFrom19(ctx, t, admin)
+	db := fmt.Sprintf("scs_db_%d", time.Now().UnixNano()%1_000_000_000)
+	id := pgx.Identifier{db}.Sanitize()
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+id+" WITH (FORCE)") }()
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "ALTER DATABASE "+id+" SET standard_conforming_strings = off"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database = db
+	c, err := connectCounted(ctx, config.Instance{Name: "scs-db", DSNRaw: dsn}, cfg)
+	if err != nil {
+		t.Fatalf("connectCounted: the row's own database could not be reached (not a red of the setting): %v", err)
+	}
+	defer c.Close(context.Background())
+	var v string
+	if err := c.QueryRow(ctx, "SHOW standard_conforming_strings").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v != "on" {
+		t.Errorf("a per-database dial: standard_conforming_strings is %s in a database set to off - want on", v)
+	}
+	var undo string
+	if err := c.QueryRow(ctx, `SELECT regexp_replace('CREATE UNIQUE INDEX i ON t (a)', '^CREATE (UNIQUE )?INDEX', 'CREATE \1INDEX CONCURRENTLY')`,
+		pgx.QueryExecModeExec).Scan(&undo); err != nil {
+		t.Fatal(err)
+	}
+	if undo != "CREATE UNIQUE INDEX CONCURRENTLY i ON t (a)" {
+		t.Errorf("indexes.go's undo pattern on a per-database dial reads %q - want the UNIQUE kept", undo)
+	}
+}
