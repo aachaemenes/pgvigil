@@ -2,6 +2,8 @@ package collect
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -13,20 +15,41 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// scsTexts are the forms maskSQL's two rules mask (plainly fake values): a role's password, an escape-string one, a
-// bound parameter, and a connection string's keyword.
-var scsTexts = []struct{ name, text, secret string }{
-	{"ALTER ROLE ... PASSWORD", "ALTER ROLE app PASSWORD 'FAKEscsA1'", "FAKEscsA1"},
-	{"an E'' password", "CREATE ROLE app PASSWORD E'FAKEscsB2'", "FAKEscsB2"},
-	{"a connection string's password=", "SELECT dblink_connect('host=h password=FAKEscsC3 dbname=d')", "FAKEscsC3"},
-	{"sslpassword=", "SELECT dblink_connect('host=h sslpassword=FAKEscsD4')", "FAKEscsD4"},
+// scsTexts are the forms maskSQL's two rules mask (plainly fake values): a role's password, an escape-string one,
+// IDENTIFIED BY, a bound parameter, and a connection string's keyword. inGo says the credential mask after it masks the
+// form too (a bound parameter $1 is no secret: the server's mask replaces it, the Go mask has no reason to).
+var scsTexts = []struct {
+	name, text, secret string
+	inGo               bool
+}{
+	{"ALTER ROLE ... PASSWORD", "ALTER ROLE app PASSWORD 'FAKEscsA1'", "FAKEscsA1", true},
+	{"an E'' password", "CREATE ROLE app PASSWORD E'FAKEscsB2'", "FAKEscsB2", true},
+	{"IDENTIFIED BY", "CREATE USER app IDENTIFIED BY 'FAKEscsE5'", "FAKEscsE5", true},
+	{"a bound parameter", "ALTER ROLE app PASSWORD $1", "$1", false},
+	{"a connection string's password=", "SELECT dblink_connect('host=h password=FAKEscsC3 dbname=d')", "FAKEscsC3", true},
+	{"sslpassword=", "SELECT dblink_connect('host=h sslpassword=FAKEscsD4')", "FAKEscsD4", true},
+}
+
+// skipFrom19 skips a row that sets standard_conforming_strings off: from PostgreSQL 19 the setting is always on and
+// cannot be set off (that page's runtime-config-compatible entry).
+func skipFrom19(ctx context.Context, t *testing.T, c *pgx.Conn) {
+	t.Helper()
+	var num int
+	if err := c.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&num); err != nil {
+		t.Fatal(err)
+	}
+	if num >= 190000 {
+		t.Skipf("PostgreSQL %d: standard_conforming_strings is always on from 19", num)
+	}
 }
 
 // maskSQL's answer does not depend on standard_conforming_strings (a box row: PGVIGIL_REPO_TEST_DSN, any server, read
 // only). PostgreSQL 18's lexical page: with the setting off "PostgreSQL recognizes backslash escapes in both regular and
 // escape string constants", so an ordinary literal's \s and \1 are lexed away before the regular expression sees them.
 // Under the setting off maskSQL masks each form as it does with it on, and the server raises no 'nonstandard use of
-// escape' warning for it (escape_string_warning on, its default).
+// escape' warning for it (escape_string_warning on, its default). Each statement is sent in pgx's exec mode, so the
+// server parses it again under each setting: a statement pgx prepared and cached under 'on' would be reused under
+// 'off' and could never show the fault.
 func TestMaskSQLHoldsUnderStandardConformingStringsOff(t *testing.T) {
 	dsn := os.Getenv("PGVIGIL_REPO_TEST_DSN")
 	if dsn == "" {
@@ -45,14 +68,15 @@ func TestMaskSQLHoldsUnderStandardConformingStringsOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close(context.Background())
+	skipFrom19(ctx, t, c)
 	answer := func(mode, text string) string {
 		t.Helper()
 		if _, err := c.Exec(ctx, "SET standard_conforming_strings = "+mode+"; SET escape_string_warning = on"); err != nil {
 			t.Fatal(err)
 		}
 		var out string
-		if err := c.QueryRow(ctx, "SELECT "+maskSQL("$1::text"), text).Scan(&out); err != nil {
-			t.Fatalf("%s, standard_conforming_strings %s: %v", text[:12], mode, err)
+		if err := c.QueryRow(ctx, "SELECT "+maskSQL("$1::text"), pgx.QueryExecModeExec, text).Scan(&out); err != nil {
+			t.Fatalf("standard_conforming_strings %s: %v", mode, err)
 		}
 		return out
 	}
@@ -74,8 +98,9 @@ func TestMaskSQLHoldsUnderStandardConformingStringsOff(t *testing.T) {
 
 // Every monitored connection that runs maskSQL holds standard_conforming_strings on as a startup parameter - a role's
 // or a database's off does not reach it, and PgBouncer keeps a startup parameter consistent where it keeps no SET in
-// transaction pooling (its features page) - for the collector's connection (Connect) and for the job steps' reader
-// (jobConn). A box row: PGVIGIL_REPO_TEST_DSN, a login made and dropped by its own name, its role set to off.
+// transaction pooling (its features page) - for the collector's connection (Connect) and for the job actions' logins
+// (jobConn). A box row: PGVIGIL_REPO_TEST_DSN, a login with a password of this run made and dropped by its own name,
+// its role set to off. A connect that fails is the row's own fault, said so, never a red of the setting.
 func TestMonitoredConnectionsHoldStandardConformingStrings(t *testing.T) {
 	dsn := os.Getenv("PGVIGIL_REPO_TEST_DSN")
 	if dsn == "" {
@@ -88,17 +113,24 @@ func TestMonitoredConnectionsHoldStandardConformingStrings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admin.Close(context.Background())
+	skipFrom19(ctx, t, admin)
 	role := fmt.Sprintf("scs_mon_%d", time.Now().UnixNano()%1_000_000_000)
 	id := pgx.Identifier{role}.Sanitize()
-	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP ROLE IF EXISTS "+id) })
-	if _, err := admin.Exec(ctx, "CREATE ROLE "+id+" LOGIN; ALTER ROLE "+id+" SET standard_conforming_strings = off"); err != nil {
+	// the drop is deferred after the close, so it runs before it: the row's login never outlives the run
+	defer func() { _, _ = admin.Exec(context.Background(), "DROP ROLE IF EXISTS "+id) }()
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	pw := "scs" + hex.EncodeToString(b)
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+id+" LOGIN PASSWORD '"+pw+"'; ALTER ROLE "+id+" SET standard_conforming_strings = off"); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asRole := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, cfg.Database)
+	asRole := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, pw, cfg.Database)
 	show := func(c *pgx.Conn) string {
 		var v string
 		if err := c.QueryRow(ctx, "SHOW standard_conforming_strings").Scan(&v); err != nil {
@@ -106,29 +138,29 @@ func TestMonitoredConnectionsHoldStandardConformingStrings(t *testing.T) {
 		}
 		return v
 	}
-	if c, err := Connect(ctx, config.Instance{Name: "scs", DSNRaw: asRole}); err != nil {
-		t.Errorf("Connect as a role whose setting is off: %v", err)
-	} else {
-		if v := show(c); v != "on" {
-			t.Errorf("Connect: standard_conforming_strings is %s for a role set to off - want on", v)
-		}
-		_ = c.Close(context.Background())
+	c, err := Connect(ctx, config.Instance{Name: "scs", DSNRaw: asRole})
+	if err != nil {
+		t.Fatalf("Connect: the row's own login could not connect (not a red of the setting): %v", err)
 	}
-	if c, err := jobConn(ctx, asRole, nil, "pgvigil-scs", true); err != nil {
-		t.Errorf("jobConn as a role whose setting is off: %v", err)
-	} else {
-		if v := show(c); v != "on" {
-			t.Errorf("jobConn: standard_conforming_strings is %s for a role set to off - want on", v)
-		}
-		_ = c.Close(context.Background())
+	if v := show(c); v != "on" {
+		t.Errorf("Connect: standard_conforming_strings is %s for a role set to off - want on", v)
 	}
+	_ = c.Close(context.Background())
+	j, err := jobConn(ctx, asRole, nil, "pgvigil-scs", true)
+	if err != nil {
+		t.Fatalf("jobConn: the row's own login could not connect (not a red of the setting): %v", err)
+	}
+	if v := show(j); v != "on" {
+		t.Errorf("jobConn (the job actions' login): standard_conforming_strings is %s for a role set to off - want on", v)
+	}
+	_ = j.Close(context.Background())
 }
 
-// Every form maskSQL masks is also masked by the credential mask every stored row passes after it (applyTextPolicy),
-// so a stored text never rested on the server's mask alone.
+// A GUARD ROW, green on main too: every form maskSQL masks that is a secret is also masked by the credential mask every
+// stored row passes after it (applyTextPolicy), so a stored text never rested on the server's mask alone.
 func TestMaskSQLFormsAlsoMaskedInGo(t *testing.T) {
 	for _, x := range scsTexts {
-		if strings.Contains(MaskCredentials(x.text), x.secret) {
+		if x.inGo && strings.Contains(MaskCredentials(x.text), x.secret) {
 			t.Errorf("%s: the credential mask keeps the value", x.name)
 		}
 	}
