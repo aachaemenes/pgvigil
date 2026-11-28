@@ -41,9 +41,11 @@ func col(cols map[string]bool, alias, name, typ string) string {
 // target: CREATE/ALTER ROLE|USER ... PASSWORD '...', IDENTIFIED BY '...', and a
 // connection-string password=... inside the text. pg_stat_statements normalises
 // constants in DML but keeps utility statements verbatim, so this applies to
-// pg_stat_activity.query and pg_stat_statements.query alike.
+// pg_stat_activity.query and pg_stat_statements.query alike. Its patterns and replacements are escape strings (E'...',
+// each backslash doubled): an ordinary literal loses its backslashes where standard_conforming_strings is off (the
+// server lexes \s, \S and \1 as escapes first), an escape string reads them the same under either setting.
 func maskSQL(expr string) string {
 	return `regexp_replace(regexp_replace(` + expr +
-		`, '((PASSWORD|IDENTIFIED\s+BY)\s+)(''(?:[^'']|'''')*''|E''(?:[^'']|'''')*''|\$[0-9]+)', '\1''<masked>''', 'gi')` +
-		`, '(password|passfile|sslkey|sslpassword|pwd)=\S+', '\1=<masked>', 'gi')`
+		`, E'((PASSWORD|IDENTIFIED\\s+BY)\\s+)(''(?:[^'']|'''')*''|E''(?:[^'']|'''')*''|\\$[0-9]+)', E'\\1''<masked>''', 'gi')` +
+		`, E'(password|passfile|sslkey|sslpassword|pwd)=\\S+', E'\\1=<masked>', 'gi')`
 }

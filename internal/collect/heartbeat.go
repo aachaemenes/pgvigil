@@ -352,6 +352,7 @@ func withConnectTimeout(cfg *pgx.ConnConfig) {
 // connectCounted is pgx.ConnectConfig counted for the instance's load, under DefaultConnectTimeout where the DSN set
 // no connect_timeout.
 func connectCounted(ctx context.Context, in config.Instance, cfg *pgx.ConnConfig) (*pgx.Conn, error) {
+	holdStandardStrings(cfg) // every per-database dial: its patterns read their backslashes as written
 	withConnectTimeout(cfg)
 	t0 := time.Now()
 	conn, err := dialWithSecret(ctx, in, cfg, func() { InstanceTarget(in.Name, PgTarget(cfg)); t0 = time.Now() },

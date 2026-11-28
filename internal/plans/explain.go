@@ -50,6 +50,7 @@ func Connect(ctx context.Context, dsn string, sec *secrets.Ref, datname, app str
 	rp["lock_timeout"] = "1000"
 	rp["default_transaction_read_only"] = "on"
 	rp["idle_in_transaction_session_timeout"] = strconv.FormatInt(timeout.Milliseconds()+5000, 10)
+	rp["standard_conforming_strings"] = "on" // its literals read as written whatever the database or the role sets (collect's holdStandardStrings)
 	return pgx.ConnectConfig(ctx, cfg)
 }
 

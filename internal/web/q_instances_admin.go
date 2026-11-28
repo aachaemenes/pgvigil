@@ -879,6 +879,21 @@ type testResult struct {
 	listNote    string // why the list is missing or partial ("" = read)
 }
 
+// testConnConfig is the PostgreSQL connection testConnectionList makes: the dsn parsed, the read login's secret set on
+// it, and standard_conforming_strings on as a startup parameter, so the platform's fingerprint (platform.go) reads its
+// LIKE patterns as written whatever the role or the database sets.
+func testConnConfig(ctx context.Context, dsn string, sec *secrets.Ref) (*pgx.ConnConfig, error) {
+	pcfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := secrets.FillPG(ctx, pcfg, dsn, sec); err != nil {
+		return nil, err
+	}
+	pcfg.RuntimeParams["standard_conforming_strings"] = "on"
+	return pcfg, nil
+}
+
 // testConnectionList opens one connection (10 s in all, the secret's read inside it), reads who answered, then on the
 // same connection the engine's detect and the collections that will not run there - engines.NotRunning on cfg and in
 // as the scheduler builds them (the file's schedules: and disabled:, the aws: block's gates, a page
@@ -919,11 +934,8 @@ func testConnectionList(ctx context.Context, engine, dsn string, sec *secrets.Re
 		t.notRun, t.collections = engines.NotRunning(cfg, in, nil, &info)
 		return t
 	case config.EnginePostgres:
-		pcfg, err := pgx.ParseConfig(dsn)
+		pcfg, err := testConnConfig(cctx, dsn, sec)
 		if err != nil {
-			return testResult{detail: err.Error()}
-		}
-		if err := secrets.FillPG(cctx, pcfg, dsn, sec); err != nil {
 			return testResult{detail: err.Error()}
 		}
 		conn, err := pgx.ConnectConfig(cctx, pcfg)

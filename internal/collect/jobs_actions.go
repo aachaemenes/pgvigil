@@ -194,6 +194,7 @@ func jobConn(ctx context.Context, dsn string, sec *secrets.Ref, app string, read
 	if cfg.ConnectTimeout == 0 || cfg.ConnectTimeout > 10*time.Second {
 		cfg.ConnectTimeout = 10 * time.Second
 	}
+	holdStandardStrings(cfg)
 	rp := cfg.RuntimeParams
 	rp["application_name"] = app
 	rp["statement_timeout"] = "5000"
