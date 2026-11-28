@@ -114,7 +114,9 @@ instances:
 ```
 
 With `audit_text: true` the rows keep their statement, and their parameters where `pgaudit.log_parameter`
-writes them (the parameters: not proven, the proof reads its log with `pgaudit.log_parameter` off). Three limits stay:
+writes them (the parameters: not proven, the proof reads its log with `pgaudit.log_parameter` off); the parameters pass
+the same credential mask as the statement, so a connection string's password or SCRAM key among them is masked. Three
+limits stay:
 
 - a counted entry never keeps text, with or without the switch;
 - the instance's `query_text` policy still applies, as to every other statement pgvigil keeps: under `normalized`
