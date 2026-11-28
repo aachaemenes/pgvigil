@@ -49,7 +49,8 @@ func TestLogLineURIKeyBeforeAMaskedParameter(t *testing.T) {
 		{"scram_client_key in a URI, before sslkey", "SELECT dblink_connect('postgresql://u@h/d?scram_client_key=FAKEuriGG&sslkey=/k.pem')", "FAKEuriGG"},
 		{"scram_server_key in a URI, before password", "SELECT dblink_connect('postgresql://u@h/d?scram_server_key=FAKEuriHH&password=p')", "FAKEuriHH"},
 	} {
-		line := at.Format("2006-01-02 15:04:05") + " UTC:10.0.0.5(54321):app@shop:[1234]:LOG:  statement: " + c.stmt
+		// a slow statement's line (log_min_duration_statement): a bare 'statement:' line (log_statement) is no event
+		line := at.Format("2006-01-02 15:04:05") + " UTC:10.0.0.5(54321):app@shop:[1234]:LOG:  duration: 600.000 ms  statement: " + c.stmt
 		rows := logRows([]cwEvent{{Stream: "a", Time: at, Message: line}}, "cloudwatch:/g", at.Add(-time.Minute), time.UTC, false)
 		applyTextPolicy(rows, "full")
 		seen := false
@@ -73,11 +74,12 @@ func TestLogLineURIKeyBeforeAMaskedParameter(t *testing.T) {
 	}
 }
 
-// pgaudit's bound parameters (pgaudit.log_parameter, audit_text on) pass the credential mask as a statement does.
+// pgaudit's bound parameters (pgaudit.log_parameter, audit_text on) pass the credential mask as a statement does. The
+// entry is one the reader keeps as a row (a ROLE entry; a FUNCTION or READ entry is only counted, with no text).
 func TestAuditParametersKeepNoSecretKeyword(t *testing.T) {
 	a := newAuditAgg(true, true)
-	a.add("pgaudit", "", logparse.AuditEntry{At: time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC), Type: "SESSION", Class: "FUNCTION",
-		Command: "SELECT", Statement: "SELECT dblink_connect($1)", Parameters: "host=h scram_client_key=FAKEpgaKK", User: "app", Database: "shop"})
+	a.add("pgaudit", "", logparse.AuditEntry{At: time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC), Type: "SESSION", Class: logparse.AuditRole,
+		Command: "ALTER ROLE", Statement: "SELECT set_link($1)", Parameters: "host=h scram_client_key=FAKEpgaKK", User: "app", Database: "shop", Rows: -1})
 	rows := a.rows()
 	applyTextPolicy(rows, "full")
 	seen := false
