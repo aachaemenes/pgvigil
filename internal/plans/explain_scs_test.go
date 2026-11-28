@@ -24,7 +24,7 @@ func TestConnectHoldsStandardConformingStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	var num int
 	if err := admin.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&num); err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestConnectHoldsStandardConformingStrings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: the row's own database could not be reached (not a red of the setting): %v", err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	var v string
 	if err := c.QueryRow(ctx, "SHOW standard_conforming_strings").Scan(&v); err != nil {
 		t.Fatal(err)

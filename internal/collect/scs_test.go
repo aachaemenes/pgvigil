@@ -67,7 +67,7 @@ func TestMaskSQLHoldsUnderStandardConformingStringsOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	skipFrom19(ctx, t, c)
 	answer := func(mode, text string) string {
 		t.Helper()
@@ -112,7 +112,7 @@ func TestMonitoredConnectionsHoldStandardConformingStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	skipFrom19(ctx, t, admin)
 	role := fmt.Sprintf("scs_mon_%d", time.Now().UnixNano()%1_000_000_000)
 	id := pgx.Identifier{role}.Sanitize()
@@ -181,7 +181,7 @@ func TestPerDatabaseDialsHoldStandardConformingStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	skipFrom19(ctx, t, admin)
 	db := fmt.Sprintf("scs_db_%d", time.Now().UnixNano()%1_000_000_000)
 	id := pgx.Identifier{db}.Sanitize()
@@ -201,7 +201,7 @@ func TestPerDatabaseDialsHoldStandardConformingStrings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connectCounted: the row's own database could not be reached (not a red of the setting): %v", err)
 	}
-	defer c.Close(context.Background())
+	defer func() { _ = c.Close(context.Background()) }()
 	var v string
 	if err := c.QueryRow(ctx, "SHOW standard_conforming_strings").Scan(&v); err != nil {
 		t.Fatal(err)
