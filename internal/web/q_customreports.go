@@ -1149,15 +1149,21 @@ const (
 )
 
 // auditRun writes one run's row; the run's rows are withheld when it fails. ctx bounds it: the caller's audit budget,
-// never the run's own context (it may be spent).
+// never the run's own context (it may be spent). Every caller puts its error into its answer, so a failed write answers
+// in fixed words: the driver's error names the audit login, the repository database, its address and its host name
+// (a repository that restarted between mayAudit's read and this write), and goes to serve's log alone.
 func (s *Server) auditRun(ctx context.Context, row map[string]any) error {
 	maskAudit(row) // CQ-LIVEMASK: its detail and statement masked before the write (the run log shows them)
 	b, err := json.Marshal(row)
-	if err != nil {
-		return err
+	if err == nil {
+		var id int64
+		err = s.actions.audit.QueryRow(ctx, `SELECT pgvigil.import_custom_report_run($1, $2::jsonb)`, time.Now(), string(b)).Scan(&id)
 	}
-	var id int64
-	return s.actions.audit.QueryRow(ctx, `SELECT pgvigil.import_custom_report_run($1, $2::jsonb)`, time.Now(), string(b)).Scan(&id)
+	if err != nil {
+		s.log.Warn("a run's audit row was not written", "op", row["op"], "err", err)
+		return errors.New("the audit login's write failed (the cause is in serve's log)")
+	}
+	return nil
 }
 
 // refuseRun answers a run refused before anything was sent (a parameter value, the target, a parameter that writes),
