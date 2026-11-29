@@ -1126,11 +1126,15 @@ func (s *Server) loadReport(ctx context.Context, id int64) (*reportDef, error) {
 	return &d, nil
 }
 
-// mayAudit says whether the audit login may write a run's row (0106 migrated, the grant there).
+// mayAudit says whether the audit login may write a run's row (0106 migrated, the grant there). Its words reach every
+// signed-in user of the SQL Server plan pages (planReadOff's fetch_off) and the callers of the other runs, so a failed
+// read answers in fixed words: the driver's error names the audit login, the repository database, its address and its
+// host name, and goes to serve's log alone.
 func (s *Server) mayAudit(ctx context.Context) error {
 	var may bool
 	if err := s.actions.audit.QueryRow(ctx, `SELECT coalesce(has_function_privilege(to_regprocedure('pgvigil.import_custom_report_run(timestamptz, jsonb)'), 'EXECUTE'), false)`).Scan(&may); err != nil {
-		return fmt.Errorf("the run's audit cannot be written (%v): nothing was run", err)
+		s.log.Warn("the audit login's read for a run's audit failed", "err", err)
+		return errors.New("the run's audit cannot be written: the audit login's read failed (the cause is in serve's log); nothing was run")
 	}
 	if !may {
 		return errors.New("the run's audit cannot be written: the repository has no pgvigil.import_custom_report_run the audit login may call (run 'pgvigil migrate': 0106); nothing was run")
