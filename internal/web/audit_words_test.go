@@ -26,7 +26,7 @@ func TestMayAuditNamesNoConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	ln.Close() // a closed port: the connect is refused at once
+	_ = ln.Close() // a closed port: the connect is refused at once
 	cfg, err := pgxpool.ParseConfig("host=localhost port=" + port + " user=pgvl_audit_login dbname=pgvl_repo_db connect_timeout=2 sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func refusedAuditPool(t *testing.T) (*pgxpool.Pool, string) {
 		t.Fatal(err)
 	}
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
+	_ = ln.Close()
 	cfg, err := pgxpool.ParseConfig("host=localhost port=" + port + " user=pgvl_audit_login dbname=pgvl_repo_db connect_timeout=2 sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
