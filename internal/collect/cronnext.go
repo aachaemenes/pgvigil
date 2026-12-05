@@ -398,25 +398,25 @@ func AddCronTimes(rows []Row, now time.Time, cs CronSettings) {
 			case !n.at.IsZero():
 				r["next_run"] = n.at.UTC()
 			case n.cut:
-				missing = append(missing, fmt.Sprintf("pgvigil could not work out this schedule's next run (its search stopped after %d steps)", cronMaxSteps))
+				missing = append(missing, fmt.Sprintf("pgvigil could not work out this job's next run (its search stopped after %d steps)", cronMaxSteps))
 			default:
-				missing = append(missing, fmt.Sprintf("no next run of this schedule within %d years of the server's clock", cronLookYears))
+				missing = append(missing, fmt.Sprintf("this job's next run is not within %d years of the server's clock", cronLookYears))
 			}
 		}
 		if tzErr != nil {
-			r["schedule_note"] = fmt.Sprintf("cron.timezone %q is not known here: the times are UTC", cs.Timezone)
-			continue
+			missing = append(missing, fmt.Sprintf("cron.timezone %q is not known here: the times are UTC", cs.Timezone))
+		} else {
+			switch p := spec.priorDueFound(now, loc); {
+			case !p.at.IsZero():
+				r["prior_due"] = p.at.UTC()
+			case p.cut:
+				missing = append(missing, fmt.Sprintf("pgvigil could not work out the scheduled times before the read (its search stopped after %d steps)", cronMaxSteps))
+			default:
+				missing = append(missing, fmt.Sprintf("fewer than two scheduled times in the %d years before the read", cronLookYears))
+			}
 		}
-		switch p := spec.priorDueFound(now, loc); {
-		case !p.at.IsZero():
-			r["prior_due"] = p.at.UTC()
-		case p.cut:
-			missing = append(missing, fmt.Sprintf("pgvigil could not work out this schedule's earlier runs (its search stopped after %d steps): missed runs are not judged", cronMaxSteps))
-		default:
-			missing = append(missing, fmt.Sprintf("fewer than two scheduled runs in the %d years before the server's clock: missed runs are not judged", cronLookYears))
-		}
-		if len(missing) > 0 {
-			r["schedule_note"] = strings.Join(missing, "; ")
+		if len(missing) > 0 { // any note turns the missed check off, so each one says so
+			r["schedule_note"] = strings.Join(missing, "; ") + "; missed runs are not judged"
 		}
 	}
 }
