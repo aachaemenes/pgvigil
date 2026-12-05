@@ -141,6 +141,11 @@ func TestCronThroughTheSkippedHour(t *testing.T) {
 //   - PH10 St. John's goes from 02:00 NST to 03:00 NDT on 2027-03-14: a 03:15 job runs that day at 03:15 NDT
 //   - PH13 Berlin repeats 02:00-02:59 on 2027-10-31: a 02:30 job's next run from 01:30 CEST is the first copy
 //   - PH14 Chatham repeats 02:45-03:44 on 2027-04-04 (03:45 +13:45 is 02:45 +12:45): a 03:15 job ran in both copies
+//   - PH15 Berlin, a daily 09:00 job read on 2028-12-30 (a leap year's last days: Go's own zone rules, which a host
+//     without fat zone data uses, end the year's last stretch at 2028-12-31T00:00Z, before the time asked)
+//   - PH15b the same job read on 2028-12-31 after midday: the next run is on 2029-01-01
+//   - PH16 Santiago moved its 2022 change from 2022-09-04 to 2022-09-11: a Monday 09:00 job read on Sunday the 11th
+//     ran last on the 5th at 09:00 -04 (a Prev back across a change made off the zone's usual rule)
 func TestCronNamedCases(t *testing.T) {
 	for _, c := range []struct {
 		name, zone, expr, fn, at, want string
@@ -151,6 +156,9 @@ func TestCronNamedCases(t *testing.T) {
 		{"PH10", "America/St_Johns", "15 3 * * *", "next", "2027-03-14T04:00:00Z", "2027-03-14T05:45:00Z"},
 		{"PH13", "Europe/Berlin", "30 2 * * *", "next", "2027-10-30T23:30:00Z", "2027-10-31T00:30:00Z"},
 		{"PH14", "Pacific/Chatham", "15 3 * * *", "prior", "2027-04-03T15:15:00Z", "2027-04-03T13:30:00Z"},
+		{"PH15", "Europe/Berlin", "0 9 * * *", "next", "2028-12-30T09:00:00Z", "2028-12-31T08:00:00Z"},
+		{"PH15b", "Europe/Berlin", "0 9 * * *", "next", "2028-12-31T12:00:00Z", "2029-01-01T08:00:00Z"},
+		{"PH16", "America/Santiago", "0 9 * * 1", "prev", "2022-09-11T12:00:00Z", "2022-09-05T13:00:00Z"},
 	} {
 		loc := zone(t, c.zone)
 		spec, err := ParseCron(c.expr)
@@ -183,7 +191,8 @@ func TestCronNamedCases(t *testing.T) {
 
 // TestCronAgainstTheWalk: Next, Prev and PriorDue answer what the walk answers - from every quarter hour of the four
 // days either side of each clock change of a year, for five schedules, in zones that skip or repeat a midnight, change
-// by half an hour, sit a quarter or half an hour off a whole hour, or never change. A search that does not answer
+// by half an hour, sit a quarter or half an hour off a whole hour, or never change; and either side of 2028-12-31 in
+// Berlin and Santiago. A search that does not answer
 // within 3 s is said and its function is not asked again for that change and schedule; past 24 of them the row stops
 // (each one leaves a goroutine spinning until the test binary ends).
 func TestCronAgainstTheWalk(t *testing.T) {
@@ -195,6 +204,12 @@ func TestCronAgainstTheWalk(t *testing.T) {
 		{"America/St_Johns", 2027}, {"Australia/Lord_Howe", 2027}, {"Pacific/Chatham", 2027}, {"Asia/Gaza", 2021},
 		{"Asia/Amman", 2021}, {"Asia/Tokyo", 2027}, {"UTC", 2027},
 	}
+	// one more window each that holds no clock change: a leap year's last day, where Go's own zone rules (a host without
+	// fat zone data) end the year's last stretch a day early
+	extra := map[string][]time.Time{
+		"Europe/Berlin":    {time.Date(2028, 12, 31, 12, 0, 0, 0, time.UTC)},
+		"America/Santiago": {time.Date(2028, 12, 31, 12, 0, 0, 0, time.UTC)},
+	}
 	exprs := []string{"0 9 * * 1", "30 23 * * 6", "15 3 * * *", "30 2 * * *", "30 0 * * *"}
 	hung, checked, changes := 0, 0, 0
 	for _, z := range zones {
@@ -203,6 +218,7 @@ func TestCronAgainstTheWalk(t *testing.T) {
 		if len(days) == 0 { // a zone with no change: one day of its year
 			days = []time.Time{time.Date(z.year, 3, 28, 12, 0, 0, 0, time.UTC)}
 		}
+		days = append(days, extra[z.name]...)
 		changes += len(days)
 		for _, ch := range days {
 			for _, e := range exprs {
@@ -250,7 +266,7 @@ func TestCronAgainstTheWalk(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("the walk: %d zones, %d clock changes, %d searches checked, %d went round", len(zones), changes, checked, hung)
+	t.Logf("the walk: %d zones, %d windows (each clock change and the leap-year days), %d searches checked, %d went round", len(zones), changes, checked, hung)
 }
 
 // TestCronSearchBound (PH5): no schedule's search takes more than cronMaxSteps steps - past them it ends with no time,
@@ -323,11 +339,12 @@ func TestCronLongestSearch(t *testing.T) {
 	}
 }
 
-// The notes a pg_cron job's row carries when a time is missing: each says what is missing and why, and a search the
-// step bound cut is said to be pgvigil's, never blamed on the schedule.
+// The notes a pg_cron job's row carries when a time is missing: each says what is missing and why, a search the
+// step bound cut is said to be pgvigil's, never blamed on the schedule, and every such note ends by saying that
+// missed runs are not judged (a row with a note is never called missed).
 
-// TestAddCronTimesNoRunFound (PH6): a schedule that parses but never runs (30 February) has no next run and no run
-// before the read, and its note says both.
+// TestAddCronTimesNoRunFound (PH6): a schedule that parses but never runs (30 February) has no next run and no
+// scheduled time before the read, and its note says both.
 func TestAddCronTimesNoRunFound(t *testing.T) {
 	rows := []Row{{"kind": "job", "scheduler": "pg_cron", "job_name": "never", "schedule": "0 0 30 2 *"}}
 	AddCronTimes(rows, mustUTC(t, "2027-06-01T00:00:00Z"), CronSettings{Timezone: "GMT"})
@@ -335,7 +352,7 @@ func TestAddCronTimesNoRunFound(t *testing.T) {
 	if r["next_run"] != nil || r["prior_due"] != nil {
 		t.Errorf("PH6 times on a schedule with no run: next %v, prior %v", r["next_run"], r["prior_due"])
 	}
-	want := "no next run of this schedule within 5 years of the server's clock; fewer than two scheduled runs in the 5 years before the server's clock: missed runs are not judged"
+	want := "this job's next run is not within 5 years of the server's clock; fewer than two scheduled times in the 5 years before the read; missed runs are not judged"
 	if note, _ := r["schedule_note"].(string); note != want {
 		t.Errorf("PH6 the note %q, want %q", note, want)
 	}
@@ -350,7 +367,7 @@ func TestAddCronTimesNoEarlierRuns(t *testing.T) {
 	if n, _ := r["next_run"].(time.Time); rfc(n) != "2028-02-29T00:00:00Z" || r["prior_due"] != nil {
 		t.Errorf("PH11 next %v, prior %v; want next 2028-02-29T00:00:00Z and no prior due", r["next_run"], r["prior_due"])
 	}
-	want := "fewer than two scheduled runs in the 5 years before the server's clock: missed runs are not judged"
+	want := "fewer than two scheduled times in the 5 years before the read; missed runs are not judged"
 	if note, _ := r["schedule_note"].(string); note != want {
 		t.Errorf("PH11 the note %q, want %q", note, want)
 	}
@@ -368,8 +385,42 @@ func TestAddCronTimesSearchCut(t *testing.T) {
 	if r["next_run"] != nil || r["prior_due"] != nil {
 		t.Errorf("PH11b times past the bound: next %v, prior %v", r["next_run"], r["prior_due"])
 	}
-	want := "pgvigil could not work out this schedule's next run (its search stopped after 3 steps); pgvigil could not work out this schedule's earlier runs (its search stopped after 3 steps): missed runs are not judged"
+	want := "pgvigil could not work out this job's next run (its search stopped after 3 steps); pgvigil could not work out the scheduled times before the read (its search stopped after 3 steps); missed runs are not judged"
 	if note, _ := r["schedule_note"].(string); note != want {
 		t.Errorf("PH11b the note %q, want %q", note, want)
+	}
+}
+
+// TestAddCronTimesNextOnlyNote (PH11c): a note about the next run alone still says that missed runs are not judged -
+// here a bound of 10 steps cuts the next run's search (about 90 steps to the next Monday) while both scheduled times
+// before the read are found at once (00:01 and 00:00 that Monday).
+func TestAddCronTimesNextOnlyNote(t *testing.T) {
+	saved := cronMaxSteps
+	cronMaxSteps = 10
+	defer func() { cronMaxSteps = saved }()
+	rows := []Row{{"kind": "job", "scheduler": "pg_cron", "job_name": "two a week", "schedule": "0,1 0 * * 1"}}
+	AddCronTimes(rows, mustUTC(t, "2027-01-04T00:01:30Z"), CronSettings{Timezone: "GMT"})
+	r := rows[0]
+	if p, _ := r["prior_due"].(time.Time); r["next_run"] != nil || rfc(p) != "2027-01-04T00:00:00Z" {
+		t.Errorf("PH11c next %v, prior %v; want no next run and prior due 2027-01-04T00:00:00Z", r["next_run"], r["prior_due"])
+	}
+	want := "pgvigil could not work out this job's next run (its search stopped after 10 steps); missed runs are not judged"
+	if note, _ := r["schedule_note"].(string); note != want {
+		t.Errorf("PH11c the note %q, want %q", note, want)
+	}
+}
+
+// TestAddCronTimesUnknownZoneKeepsParts (PH17): an unknown cron.timezone adds its sentence to what is already said of
+// the row, never in its place - 30 February has no next run, on UTC as anywhere.
+func TestAddCronTimesUnknownZoneKeepsParts(t *testing.T) {
+	rows := []Row{{"kind": "job", "scheduler": "pg_cron", "job_name": "never", "schedule": "0 0 30 2 *"}}
+	AddCronTimes(rows, mustUTC(t, "2027-06-01T00:00:00Z"), CronSettings{Timezone: "Mars/Olympus"})
+	r := rows[0]
+	if r["next_run"] != nil || r["prior_due"] != nil {
+		t.Errorf("PH17 times: next %v, prior %v; want neither", r["next_run"], r["prior_due"])
+	}
+	want := "this job's next run is not within 5 years of the server's clock; cron.timezone \"Mars/Olympus\" is not known here: the times are UTC; missed runs are not judged"
+	if note, _ := r["schedule_note"].(string); note != want {
+		t.Errorf("PH17 the note %q, want %q", note, want)
 	}
 }
