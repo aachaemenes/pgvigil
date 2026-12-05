@@ -184,102 +184,146 @@ func (s *CronSpec) dayMatches(t time.Time) bool {
 // cronLookYears bounds a search: every valid five-field schedule fires within four years (29 February).
 const cronLookYears = 5
 
-// Next is the first scheduled time strictly after t, in loc; the zero time for @reboot. The 'N seconds'
-// form has no fixed phase: t plus N seconds.
-func (s *CronSpec) Next(t time.Time, loc *time.Location) time.Time {
-	if s.reboot {
-		return time.Time{}
-	}
-	if s.every > 0 {
-		return t.Add(s.every)
-	}
-	t = t.In(loc).Truncate(time.Minute).Add(time.Minute)
-	limit := t.Year() + cronLookYears
-	for t.Year() <= limit {
-		y, mo, d := t.Date()
-		switch {
-		case s.month&(1<<uint(mo)) == 0:
-			t = time.Date(y, mo+1, 1, 0, 0, 0, 0, loc)
-		case !s.dayMatches(t):
-			t = time.Date(y, mo, d+1, 0, 0, 0, 0, loc)
-		case s.hour&(1<<uint(t.Hour())) == 0:
-			n := time.Date(y, mo, d, t.Hour()+1, 0, 0, 0, loc)
-			if !n.After(t) { // a repeated hour (DST ends): step on the absolute clock
-				n = t.Truncate(time.Hour).Add(time.Hour)
-			}
-			t = n
-		case s.minute&(1<<uint(t.Minute())) == 0:
-			t = t.Add(time.Minute)
-		default:
-			return t
-		}
-	}
-	return time.Time{}
-}
-
-// Prev is the latest scheduled time at or before t, in loc; the zero time for @reboot or none within the
-// look-back. The 'N seconds' form: t itself.
-func (s *CronSpec) Prev(t time.Time, loc *time.Location) time.Time {
-	if s.reboot {
-		return time.Time{}
-	}
-	if s.every > 0 {
-		return t
-	}
-	t = t.In(loc).Truncate(time.Minute)
-	limit := t.Year() - cronLookYears
-	for t.Year() >= limit {
-		y, mo, d := t.Date()
-		switch {
-		case s.month&(1<<uint(mo)) == 0:
-			t = time.Date(y, mo, 1, 0, 0, 0, 0, loc).Add(-time.Minute)
-		case !s.dayMatches(t):
-			t = time.Date(y, mo, d, 0, 0, 0, 0, loc).Add(-time.Minute)
-		case s.hour&(1<<uint(t.Hour())) == 0:
-			t = time.Date(y, mo, d, t.Hour(), 0, 0, 0, loc).Add(-time.Minute)
-		case s.minute&(1<<uint(t.Minute())) == 0:
-			t = t.Add(-time.Minute)
-		default:
-			return t
-		}
-	}
-	return time.Time{}
-}
-
-// PriorDue is the scheduled time before the latest one at or before t: a job with no run started at or
-// after it has missed two scheduled runs. The 'N seconds' form: t minus two periods.
-func (s *CronSpec) PriorDue(t time.Time, loc *time.Location) time.Time {
-	if s.every > 0 {
-		return t.Add(-2 * s.every)
-	}
-	last := s.Prev(t, loc)
-	if last.IsZero() {
-		return last
-	}
-	return s.Prev(last.Add(-time.Minute), loc)
-}
-
-// cronMaxSteps bounds a search's steps (declared for the rows; not yet applied).
+// cronMaxSteps bounds a search's steps whatever the clock does (a variable for the tests). The longest search of a
+// valid schedule takes about a thousand (TestCronLongestSearch prints them), so a search that reaches the bound has
+// gone wrong, and its row says that pgvigil could not work the time out.
 var cronMaxSteps = 100000
 
-// cronFound is one search's answer with its steps and whether the step bound cut it (declared for the rows; the
-// searches do not count their steps yet).
+// cronFound is one search's answer: the time (zero for none), the steps it took and whether the step bound cut it.
 type cronFound struct {
 	at    time.Time
 	steps int
 	cut   bool
 }
 
+// The searches run a schedule as pg_cron's scheduler does: it reads every minute of the absolute clock once, on
+// cron.timezone's wall clock, and runs the jobs whose fields match that wall time - so a wall minute that a clock
+// change skips never runs, and one that it repeats runs in each copy. Between two clock changes (Time.ZoneBounds) the
+// wall clock is the absolute clock moved by one fixed offset, so a search jumps over whole months, days and hours on
+// that fixed wall clock, and at the stretch's end carries on from the next stretch's first or last minute. Every step
+// moves the search on the absolute clock and passes over no wall minute that exists.
+
+// Next is the first scheduled time strictly after t, in loc; the zero time for @reboot or none within the reach.
+// The 'N seconds' form has no fixed phase: t plus N seconds.
+func (s *CronSpec) Next(t time.Time, loc *time.Location) time.Time { return s.nextFound(t, loc).at }
+
 func (s *CronSpec) nextFound(t time.Time, loc *time.Location) cronFound {
-	return cronFound{at: s.Next(t, loc)}
+	var f cronFound
+	if s.reboot {
+		return f
+	}
+	if s.every > 0 {
+		f.at = t.Add(s.every)
+		return f
+	}
+	t = t.Truncate(time.Minute).Add(time.Minute)
+	limit := t.In(loc).Year() + cronLookYears
+	for f.steps < cronMaxSteps {
+		_, end := t.In(loc).ZoneBounds() // zero: no clock change ahead
+		_, off := t.In(loc).Zone()
+		fixed := time.FixedZone("", off)
+		w := t.In(fixed)
+		for ; f.steps < cronMaxSteps; f.steps++ {
+			if w.Year() > limit {
+				return f
+			}
+			if !end.IsZero() && !w.Before(end) {
+				break
+			}
+			y, mo, d := w.Date()
+			switch {
+			case s.month&(1<<uint(mo)) == 0:
+				w = time.Date(y, mo+1, 1, 0, 0, 0, 0, fixed)
+			case !s.dayMatches(w):
+				w = time.Date(y, mo, d+1, 0, 0, 0, 0, fixed)
+			case s.hour&(1<<uint(w.Hour())) == 0:
+				w = time.Date(y, mo, d, w.Hour()+1, 0, 0, 0, fixed)
+			case s.minute&(1<<uint(w.Minute())) == 0:
+				w = w.Add(time.Minute)
+			default:
+				f.at = w.In(loc)
+				return f
+			}
+		}
+		if f.steps >= cronMaxSteps {
+			break
+		}
+		t = end // the next stretch, from its first minute
+		f.steps++
+	}
+	f.cut = true
+	return f
 }
 
+// Prev is the latest scheduled time at or before t, in loc; the zero time for @reboot or none within the
+// look-back. The 'N seconds' form: t itself.
+func (s *CronSpec) Prev(t time.Time, loc *time.Location) time.Time { return s.prevFound(t, loc).at }
+
 func (s *CronSpec) prevFound(t time.Time, loc *time.Location) cronFound {
-	return cronFound{at: s.Prev(t, loc)}
+	var f cronFound
+	if s.reboot {
+		return f
+	}
+	if s.every > 0 {
+		f.at = t
+		return f
+	}
+	t = t.Truncate(time.Minute)
+	limit := t.In(loc).Year() - cronLookYears
+	for f.steps < cronMaxSteps {
+		start, _ := t.In(loc).ZoneBounds() // zero: no clock change behind
+		_, off := t.In(loc).Zone()
+		fixed := time.FixedZone("", off)
+		w := t.In(fixed)
+		for ; f.steps < cronMaxSteps; f.steps++ {
+			if w.Year() < limit {
+				return f
+			}
+			if !start.IsZero() && w.Before(start) {
+				break
+			}
+			y, mo, d := w.Date()
+			switch {
+			case s.month&(1<<uint(mo)) == 0:
+				w = time.Date(y, mo, 1, 0, 0, 0, 0, fixed).Add(-time.Minute)
+			case !s.dayMatches(w):
+				w = time.Date(y, mo, d, 0, 0, 0, 0, fixed).Add(-time.Minute)
+			case s.hour&(1<<uint(w.Hour())) == 0:
+				w = time.Date(y, mo, d, w.Hour(), 0, 0, 0, fixed).Add(-time.Minute)
+			case s.minute&(1<<uint(w.Minute())) == 0:
+				w = w.Add(-time.Minute)
+			default:
+				f.at = w.In(loc)
+				return f
+			}
+		}
+		if f.steps >= cronMaxSteps {
+			break
+		}
+		t = start.Add(-time.Minute) // the stretch before, from its last minute
+		f.steps++
+	}
+	f.cut = true
+	return f
+}
+
+// PriorDue is the scheduled time before the latest one at or before t: a job with no run started at or
+// after it has missed two scheduled runs. The 'N seconds' form: t minus two periods.
+func (s *CronSpec) PriorDue(t time.Time, loc *time.Location) time.Time {
+	return s.priorDueFound(t, loc).at
 }
 
 func (s *CronSpec) priorDueFound(t time.Time, loc *time.Location) cronFound {
-	return cronFound{at: s.PriorDue(t, loc)}
+	if s.every > 0 {
+		return cronFound{at: t.Add(-2 * s.every)}
+	}
+	last := s.prevFound(t, loc)
+	if last.at.IsZero() {
+		return last
+	}
+	f := s.prevFound(last.at.Add(-time.Minute), loc)
+	f.steps += last.steps
+	return f
 }
 
 // CronSettings are the pg_cron settings the schedule arithmetic needs; Err is a failed read.
@@ -312,8 +356,8 @@ func ReadCronSettings(ctx context.Context, conn *pgx.Conn) CronSettings {
 
 // AddCronTimes adds next_run and prior_due to every pg_cron job row of a jobs read taken at now, under pg_cron's
 // settings cs; a schedule the parser does not take, @reboot, an unknown time zone or a failed settings read
-// leaves a schedule_note instead (a job with a note is never called missed). A next_run the row already
-// carries is kept.
+// leaves a schedule_note instead (a job with a note is never called missed), and so does a time the search does
+// not find - the note says which time is missing and why. A next_run the row already carries is kept.
 func AddCronTimes(rows []Row, now time.Time, cs CronSettings) {
 	loc, tzErr := time.LoadLocation(cs.Timezone)
 	if tzErr != nil {
@@ -337,17 +381,31 @@ func AddCronTimes(rows []Row, now time.Time, cs CronSettings) {
 			continue
 		}
 		spec.matchBoth = cs.DomAndDow
+		var missing []string
 		if r["next_run"] == nil {
-			if n := spec.Next(now, loc); !n.IsZero() {
-				r["next_run"] = n.UTC()
+			switch n := spec.nextFound(now, loc); {
+			case !n.at.IsZero():
+				r["next_run"] = n.at.UTC()
+			case n.cut:
+				missing = append(missing, fmt.Sprintf("pgvigil could not work out this schedule's next run (its search stopped after %d steps)", cronMaxSteps))
+			default:
+				missing = append(missing, fmt.Sprintf("no next run of this schedule within %d years of the server's clock", cronLookYears))
 			}
 		}
 		if tzErr != nil {
 			r["schedule_note"] = fmt.Sprintf("cron.timezone %q is not known here: the times are UTC", cs.Timezone)
 			continue
 		}
-		if p := spec.PriorDue(now, loc); !p.IsZero() {
-			r["prior_due"] = p.UTC()
+		switch p := spec.priorDueFound(now, loc); {
+		case !p.at.IsZero():
+			r["prior_due"] = p.at.UTC()
+		case p.cut:
+			missing = append(missing, fmt.Sprintf("pgvigil could not work out this schedule's earlier runs (its search stopped after %d steps): missed runs are not judged", cronMaxSteps))
+		default:
+			missing = append(missing, fmt.Sprintf("fewer than two scheduled runs in the %d years before the server's clock: missed runs are not judged", cronLookYears))
+		}
+		if len(missing) > 0 {
+			r["schedule_note"] = strings.Join(missing, "; ")
 		}
 	}
 }
