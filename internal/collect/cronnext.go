@@ -201,7 +201,11 @@ type cronFound struct {
 // change skips never runs, and one that it repeats runs in each copy. Between two clock changes (Time.ZoneBounds) the
 // wall clock is the absolute clock moved by one fixed offset, so a search jumps over whole months, days and hours on
 // that fixed wall clock, and at the stretch's end carries on from the next stretch's first or last minute. Every step
-// moves the search on the absolute clock and passes over no wall minute that exists.
+// moves the search on the absolute clock and passes over no wall minute that exists. Go's own zone rules (a host
+// without fat zone data, every Windows host) can answer a stretch's end at or before the time asked (a leap year's
+// last day, past a zone's last listed change), so an end that is not after it is not trusted: the stretch then runs to
+// the next UTC midnight when the offset holds to it, else for one minute - and the move to the next stretch always
+// goes forward.
 
 // Next is the first scheduled time strictly after t, in loc; the zero time for @reboot or none within the reach.
 // The 'N seconds' form has no fixed phase: t plus N seconds.
@@ -221,6 +225,13 @@ func (s *CronSpec) nextFound(t time.Time, loc *time.Location) cronFound {
 	for f.steps < cronMaxSteps {
 		_, end := t.In(loc).ZoneBounds() // zero: no clock change ahead
 		_, off := t.In(loc).Zone()
+		if !end.IsZero() && !end.After(t) {
+			u := t.UTC()
+			end = time.Date(u.Year(), u.Month(), u.Day()+1, 0, 0, 0, 0, time.UTC)
+			if _, eo := end.Add(-time.Minute).In(loc).Zone(); eo != off {
+				end = t.Add(time.Minute)
+			}
+		}
 		fixed := time.FixedZone("", off)
 		w := t.In(fixed)
 		for ; f.steps < cronMaxSteps; f.steps++ {
