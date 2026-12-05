@@ -259,6 +259,29 @@ func (s *CronSpec) PriorDue(t time.Time, loc *time.Location) time.Time {
 	return s.Prev(last.Add(-time.Minute), loc)
 }
 
+// cronMaxSteps bounds a search's steps (declared for the rows; not yet applied).
+var cronMaxSteps = 100000
+
+// cronFound is one search's answer with its steps and whether the step bound cut it (declared for the rows; the
+// searches do not count their steps yet).
+type cronFound struct {
+	at    time.Time
+	steps int
+	cut   bool
+}
+
+func (s *CronSpec) nextFound(t time.Time, loc *time.Location) cronFound {
+	return cronFound{at: s.Next(t, loc)}
+}
+
+func (s *CronSpec) prevFound(t time.Time, loc *time.Location) cronFound {
+	return cronFound{at: s.Prev(t, loc)}
+}
+
+func (s *CronSpec) priorDueFound(t time.Time, loc *time.Location) cronFound {
+	return cronFound{at: s.PriorDue(t, loc)}
+}
+
 // CronSettings are the pg_cron settings the schedule arithmetic needs; Err is a failed read.
 type CronSettings struct {
 	Timezone  string    // cron.timezone ("GMT" when the setting is not there: pg_cron before 1.5, or not loaded)
