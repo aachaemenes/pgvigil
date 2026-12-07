@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "esbuild": "0.25.12",
-    "tsrs": "7.1.0-beta.tsrs4",
+    "tsrs": "7.1.0-beta.tsrs9",
     "typescript": "5.9.3"
   }
 }
