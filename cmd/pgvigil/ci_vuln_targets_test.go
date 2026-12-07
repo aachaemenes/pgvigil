@@ -12,8 +12,8 @@ import (
 // is found, and os/user, for one, then links other code) and for every GOOS release.yml builds the root module for
 // (each 'for t in <os>/<arch> ...' list) - and 'go mod verify' runs over both modules, the app's go.sum being its own.
 func TestCIVulnScansWhatTheReleaseShips(t *testing.T) {
-	ci := readRepoFile(t, ".github/workflows/ci.yml")
-	rel := readRepoFile(t, ".github/workflows/release.yml")
+	ci := ciRepoFile(t, ".github/workflows/ci.yml")
+	rel := ciRepoFile(t, ".github/workflows/release.yml")
 	vuln := ciJob(ci, "vuln")
 	if vuln == "" {
 		t.Fatal(`ci.yml has no job "vuln"`)

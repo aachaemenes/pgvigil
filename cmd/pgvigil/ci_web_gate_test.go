@@ -14,7 +14,7 @@ import (
 // through npm (npm run check, npm run build), so it runs whichever checker web/package.json names; it never calls a
 // checker by its name or its path.
 func TestCIWebGateOnEveryPlatform(t *testing.T) {
-	web := ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "web")
+	web := ciJob(ciRepoFile(t, ".github/workflows/ci.yml"), "web")
 	if web == "" {
 		t.Fatal("ci.yml has no job web")
 	}
@@ -51,7 +51,7 @@ func TestCIWebGateOnEveryPlatform(t *testing.T) {
 		t.Errorf("ci.yml's web job: npm's script-shell is not set before 'bash scripts/web-checks.sh' runs (at %d and %d)", shell, checks)
 	}
 
-	script := readRepoFile(t, "scripts/web-checks.sh")
+	script := ciRepoFile(t, "scripts/web-checks.sh")
 	for _, c := range []struct{ re, says string }{
 		{`\(cd web && npm run --silent check\)`, "runs the type check as 'npm run --silent check' in web/"},
 		{`\(cd web && npm run --silent build\)`, "runs the build as 'npm run --silent build' in web/"},

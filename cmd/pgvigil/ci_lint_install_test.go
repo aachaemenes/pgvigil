@@ -13,7 +13,7 @@ import (
 // actions/checkout@v4 and actions/setup-go@v5, so it cannot come back under another name (a local composite action,
 // a reusable workflow, a fork).
 func TestCILintRunsOnlyItsOwnLines(t *testing.T) {
-	ci := readRepoFile(t, ".github/workflows/ci.yml")
+	ci := ciRepoFile(t, ".github/workflows/ci.yml")
 	if strings.Contains(ci, "golangci/golangci-lint-action") {
 		t.Errorf("ci.yml uses golangci/golangci-lint-action, which runs its own lint at the repository's root before the job's own lines")
 	}

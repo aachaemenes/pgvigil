@@ -17,7 +17,7 @@ import (
 // bash shell that fails on a pipeline's first failure - so a skip that names the variable, a count under its floor or
 // a package cut by the limit fails the job instead of thinning it.
 func TestCIStoreTestsRun(t *testing.T) {
-	build := ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "build")
+	build := ciJob(ciRepoFile(t, ".github/workflows/ci.yml"), "build")
 	if build == "" {
 		t.Fatal("ci.yml has no job build")
 	}
@@ -74,7 +74,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 		}
 	}
 	// no SQL Server password written in the public file: only the step's own $pw
-	if m := regexp.MustCompile(`(MSSQL_SA_PASSWORD[:=]\s*"?[^\s$"]|sqlserver://sa:[^$])`).FindString(readRepoFile(t, ".github/workflows/ci.yml")); m != "" {
+	if m := regexp.MustCompile(`(MSSQL_SA_PASSWORD[:=]\s*"?[^\s$"]|sqlserver://sa:[^$])`).FindString(ciRepoFile(t, ".github/workflows/ci.yml")); m != "" {
 		t.Errorf("ci.yml writes a SQL Server password as a literal (%q): it is made in the step and masked", m)
 	}
 	if i, j := strings.Index(step, "pgvigil migrate"), strings.Index(step, "go test -json"); i >= 0 && j >= 0 && i > j {
@@ -91,7 +91,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 // on the store tests' database, read by storetests with a floor of one test in internal/web, so a skip or a cut of it
 // fails the job as the store step's do.
 func TestCIScaleTestRuns(t *testing.T) {
-	build := ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "build")
+	build := ciJob(ciRepoFile(t, ".github/workflows/ci.yml"), "build")
 	step := ciStep(build, "the fleet scale test")
 	if step == "" {
 		t.Fatal("ci.yml's build job has no step 'the fleet scale test'")
@@ -140,7 +140,7 @@ const sqlServerFloor = 10
 // initdb gets the step's words and exit 1 (never a bare exit of a failed ls), and a client-only folder newer than
 // the server's is passed over for the newest folder that holds an initdb.
 func TestCIGuardBinsFound(t *testing.T) {
-	step := ciStep(ciJob(readRepoFile(t, ".github/workflows/ci.yml"), "build"), "go test, with the repository-backed tests")
+	step := ciStep(ciJob(ciRepoFile(t, ".github/workflows/ci.yml"), "build"), "go test, with the repository-backed tests")
 	lines := strings.Split(step, "\n")
 	start, end := -1, -1
 	for i, l := range lines {

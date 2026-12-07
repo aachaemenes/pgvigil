@@ -21,7 +21,7 @@ func TestWebChecksLeavesTheTreeAsItWas(t *testing.T) {
 	if err != nil {
 		t.Skip("no bash here")
 	}
-	script := readRepoFile(t, "scripts/web-checks.sh")
+	script := ciRepoFile(t, "scripts/web-checks.sh")
 	tree := func(t *testing.T, tests bool) string {
 		dir := t.TempDir()
 		files := map[string]string{
