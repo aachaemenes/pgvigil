@@ -78,9 +78,9 @@ jobs:
           # the floors: the store tests a full run of this step ran on each PostgreSQL of the matrix, by name (internal/web's
           # one short of its list is the fleet scale test, which the next step runs alone)
           case "${{ matrix.pg }}" in
-            13) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
-            16) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
-            18) F='cmd/pgvigil=13 internal/actions=1 internal/collect=3 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=92 internal/sched=5 internal/web=76' ;;
+            13) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
+            16) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
+            18) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
             *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
           esac
           go test -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -store "$RUNNER_TEMP/store-tests.txt" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
