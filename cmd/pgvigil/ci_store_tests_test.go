@@ -12,10 +12,11 @@ import (
 
 // TestCIStoreTestsRun: ci.yml's build job runs the repository-backed tests on each PostgreSQL of its matrix. Its go
 // test step sets PGVIGIL_REPO_TEST_DSN (the store tests skip without it, so a green job said nothing of them), migrates
-// that database first, runs 'go test -json' under a -timeout long enough for internal/repo whole, and pipes it to
-// scripts/storetests with a floor for every PostgreSQL version of the matrix, counted in the store tests by name, in a
-// bash shell that fails on a pipeline's first failure - so a skip that names the variable, a count under its floor or
-// a package cut by the limit fails the job instead of thinning it.
+// that database first, runs 'go test -p 1 -json' (one package at a time: the packages' tests migrate the one server
+// themselves, and the migrations make and grant roles of the whole server) under a -timeout long enough for
+// internal/repo whole, and pipes it to scripts/storetests with a floor for every PostgreSQL version of the matrix,
+// counted in the store tests by name, in a bash shell that fails on a pipeline's first failure - so a skip that names
+// the variable, a count under its floor or a package cut by the limit fails the job instead of thinning it.
 func TestCIStoreTestsRun(t *testing.T) {
 	build := ciJob(ciRepoFile(t, ".github/workflows/ci.yml"), "build")
 	if build == "" {
@@ -32,7 +33,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 		{`(?m)^\s+PGVIGIL_REPO_TEST_DSN:\s*host=\S+( \S+=\S+)* dbname=pgvigil_test( \S+=\S+)*\s*$`, "sets PGVIGIL_REPO_TEST_DSN in the keyword form the store tests build on (host=... dbname=pgvigil_test ...)"},
 		{`(?m)^\s+shell:\s*bash\s*$`, "runs in 'shell: bash' (bash -eo pipefail: the pipeline fails when go test or the read fails)"},
 		{`pgvigil migrate`, "migrates the store tests' database before the tests"},
-		{`go test -json -count=1 -timeout (\d+)m \./\.\.\.`, "runs 'go test -json -count=1 -timeout <n>m ./...' (-count=1: a result go test replays from its cache is not a test that ran on this PostgreSQL)"},
+		{`go test -p 1 -json -count=1 -timeout (\d+)m \./\.\.\.`, "runs 'go test -p 1 -json -count=1 -timeout <n>m ./...' (-p 1: one package on the server at a time, so one package's migrate never meets another's on the server's roles; -count=1: a result go test replays from its cache is not a test that ran on this PostgreSQL)"},
 		{`\| go run \./scripts/storetests -floor `, "pipes the events to scripts/storetests with its floors"},
 		// the floors count the store tests by name (the list the step's find makes from their source), never every
 		// top-level test of a package: a plain test added to a package would otherwise stand in for a store test that
@@ -48,7 +49,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 		{`export PGVIGIL_MSSQL_TEST_DSN="sqlserver://sa:\$pw@localhost:1433\?`, "gives the SQL Server live tests their DSN"},
 		// the fleet scale test seeds millions of rows and times the Azure window function: this step leaves it out by
 		// name (TestCIScaleTestRuns reads where it runs)
-		{`go test -json -count=1 -timeout \d+m \./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`, "leaves the fleet scale test out by name"},
+		{`go test -p 1 -json -count=1 -timeout \d+m \./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`, "leaves the fleet scale test out by name"},
 		{`go run \./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN \./internal/mssql > "\$RUNNER_TEMP/sqlserver-tests\.txt"`, "lists the tests that reach SQL Server from their source"},
 		// the agent door's guard row makes a cluster of its own: the runner's own PostgreSQL binaries, found and named,
 		// or the step stops in words
@@ -60,7 +61,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 			t.Errorf("the go test step %s - it does not:\n%s", c.says, step)
 		}
 	}
-	if m := regexp.MustCompile(`go test -json -count=1 -timeout (\d+)m`).FindStringSubmatch(step); m != nil {
+	if m := regexp.MustCompile(`go test -p 1 -json -count=1 -timeout (\d+)m`).FindStringSubmatch(step); m != nil {
 		if n, _ := strconv.Atoi(m[1]); n < 30 {
 			t.Errorf("the go test step's -timeout %sm is under 30 minutes: internal/repo whole took 655 to 779 s on a 16-core machine, and a runner's 4 cores are slower", m[1])
 		}
@@ -77,7 +78,7 @@ func TestCIStoreTestsRun(t *testing.T) {
 	if m := regexp.MustCompile(`(MSSQL_SA_PASSWORD[:=]\s*"?[^\s$"]|sqlserver://sa:[^$])`).FindString(ciRepoFile(t, ".github/workflows/ci.yml")); m != "" {
 		t.Errorf("ci.yml writes a SQL Server password as a literal (%q): it is made in the step and masked", m)
 	}
-	if i, j := strings.Index(step, "pgvigil migrate"), strings.Index(step, "go test -json"); i >= 0 && j >= 0 && i > j {
+	if i, j := strings.Index(step, "pgvigil migrate"), strings.Index(step, "go test -p 1 -json"); i >= 0 && j >= 0 && i > j {
 		t.Errorf("the go test step migrates after the tests: the database is migrated first")
 	}
 	for _, pg := range regexp.MustCompile(`"(\d+)"`).FindAllStringSubmatch(regexp.MustCompile(`(?m)^\s+pg:\s*\[([^\]]*)\]`).FindString(build), -1) {
@@ -97,7 +98,7 @@ func TestCIScaleTestRuns(t *testing.T) {
 	if store == "" {
 		t.Fatal("ci.yml's build job has no step 'go test, with the repository-backed tests'")
 	}
-	if !regexp.MustCompile(`go test -json [^\n|]*\./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`).MatchString(store) {
+	if !regexp.MustCompile(`go test [^\n|]*\./\.\.\. -skip '\^TestAzureDBFleetScaleOnAStore\$'`).MatchString(store) {
 		t.Errorf("ci.yml's store step does not leave the fleet scale test out by its -skip:\n%s", store)
 	}
 	if strings.Contains(wf, "PGVIGIL_SCALE_TEST") || strings.Contains(wf, "-run '^TestAzureDBFleetScaleOnAStore$'") {
