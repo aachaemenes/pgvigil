@@ -51,11 +51,13 @@ func TestCommunityThroughTheQueueOnAStore(t *testing.T) {
 	}
 	sfx := time.Now().UnixNano() % 1000000000
 	role := fmt.Sprintf("t486r_%d", sfx)
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN IN ROLE pg_monitor`, role)); err != nil {
+	// a password the connection carries: a store that asks one of every TCP sign-in admits the role as it is
+	pw := testPassword(t)
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE pg_monitor`, role, pw)); err != nil {
 		t.Skipf("this store's login may not make a login role: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS %s`, role)) })
-	mon := fmt.Sprintf("host=%s port=%d user=%s dbname=%s", pc.Host, pc.Port, role, pc.Database)
+	mon := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s", pc.Host, pc.Port, role, pw, pc.Database)
 	t.Setenv("PGVIGIL_CQ486_MON", mon)
 	t.Setenv("PGVIGIL_CQ486_REPO", dsn)
 	ia, ib := fmt.Sprintf("cq-c-%d", sfx), fmt.Sprintf("cq-d-%d", sfx)

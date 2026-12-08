@@ -42,8 +42,10 @@ func TestInstanceRightsOnAStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleDSN := fmt.Sprintf("host=%s port=%d user='%s' dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, cfg.Database)
-	if _, err := pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN`); err != nil {
+	// a password the connection carries: a store that asks one of every TCP sign-in admits the role as it is
+	pw := testPassword(t)
+	roleDSN := fmt.Sprintf("host=%s port=%d user='%s' password=%s dbname=%s sslmode=disable", cfg.Host, cfg.Port, role, pw, cfg.Database)
+	if _, err := pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN PASSWORD '`+pw+`'`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -57,7 +59,7 @@ func TestInstanceRightsOnAStore(t *testing.T) {
 		}
 	}()
 	if c, err := pgx.Connect(ctx, roleDSN); err != nil {
-		t.Skipf("the store does not let a role without a password connect (trust authentication is needed for this test): %v", err)
+		t.Skipf("the test role, made with its own password, could not sign in to the store (its pg_hba must let a password login connect from here): %v", err)
 	} else {
 		_ = c.Close(ctx)
 	}

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/repo"
@@ -127,9 +129,8 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 		return tag.RowsAffected()
 	}
 	n := seed(ids, from24, 1440)
-	if _, err := pool.Exec(ctx, `ANALYZE pgvigil.mssql_azuredb_minute`); err != nil {
-		t.Fatal(err)
-	}
+	// no ANALYZE of a partitioned parent before the graded reads: autovacuum never analyzes one (PostgreSQL 18's
+	// routine-vacuuming page), so a site's reads meet the parents with no statistics of their own, and so do these
 	t.Logf("seeded %d minutes (%d databases x 1,440) in %v", n, fleet, time.Since(start).Round(time.Millisecond))
 
 	// one minute's writes of the fleet, one import call a database
@@ -160,6 +161,16 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 		t.Fatalf("the first build: %v, %d failed", err, failed)
 	}
 	t.Logf("the first build of %d databases' day (purge): %d instances, %d hour rows in %v", fleet, built, hourRows, time.Since(start).Round(time.Millisecond))
+	// the hours' statistics as the build left them: a partition autovacuum analyzed has its own, the parent none
+	var hourLive int64
+	var hourAnalyzed int
+	if err := pool.QueryRow(ctx, `SELECT coalesce(sum(s.n_live_tup), 0), count(*) FILTER (WHERE coalesce(s.last_analyze, s.last_autoanalyze) IS NOT NULL)
+	  FROM pg_inherits i JOIN pg_stat_user_tables s ON s.relid = i.inhrelid WHERE i.inhparent = 'pgvigil.mssql_azuredb_hour'::regclass`).Scan(&hourLive, &hourAnalyzed); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the hours after the build: %d live rows counted, %d of its partitions analyzed", hourLive, hourAnalyzed)
+	// the plan as a site has it, estimated only (nothing executed: the graded reads below meet no cache this warmed)
+	logPlan(ctx, t, pool, "the 24-hour Azure Summary through the hours, the parents unanalyzed (estimated)", "EXPLAIN ", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
 	payload2, _ := json.Marshal([]map[string]any{{"kind": "minute", "minute": now.Add(time.Minute).Format(time.RFC3339), "samples": 4, "avg_cpu_percent": 12.5,
 		"max_cpu_percent": 40.0, "dtu_limit": 50.0, "avg_dtu_percent": 12.5, "max_dtu_percent": 40.0, "avg_dtu": 6.25, "max_dtu": 20.0,
 		"dtu_buckets": []int{2, 1, 0, 0, 1, 0, 0, 0, 0, 0}, "cpu_buckets": []int{2, 1, 0, 0, 1, 0, 0, 0, 0, 0},
@@ -236,6 +247,9 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 	if took["summary 24 hours"]*3 > minutesTook {
 		t.Errorf("the 24-hour Azure Summary through the hours took %v, over a third of the minutes-only read's %v: the hours are not what it reads",
 			took["summary 24 hours"], minutesTook)
+		// both plans as they ran, so the red names where the time went
+		logPlan(ctx, t, pool, "the 24-hour Azure Summary through the hours", "EXPLAIN (ANALYZE, BUFFERS) ", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
+		logPlan(ctx, t, pool, "the 24-hour Azure Summary on the minutes alone", "EXPLAIN (ANALYZE, BUFFERS) ", minutesFleet, from24, now.Add(time.Minute), "sqlserver", nil)
 	}
 	start = time.Now()
 	var samples *int64
@@ -276,6 +290,14 @@ func TestAzureDBFleetScaleOnAStore(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pgvigil.mssql_azuredb_hour_pending() i WHERE i = ANY($1)`, weekIDs).Scan(&stillPending); err != nil || stillPending != 0 {
 		t.Errorf("after the first build: %d of the 7-day databases still pending (%v)", stillPending, err)
 	}
+	// after every graded read, the window function's own statements as they ran - their plans through auto_explain, read as
+	// notices - first as a site has them, then once the parents are analyzed by hand: where a parent's statistics change
+	// the function's plan, these two say so (the graded numbers above stand on a site's footing)
+	logInnerPlan(ctx, t, dsn, "the 24-hour Azure Summary's window function, the parents unanalyzed", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
+	if _, err := pool.Exec(ctx, `ANALYZE pgvigil.mssql_azuredb_minute, pgvigil.mssql_azuredb_hour`); err != nil {
+		t.Fatal(err)
+	}
+	logInnerPlan(ctx, t, dsn, "the 24-hour Azure Summary's window function, the parents analyzed by hand", sqlAzureDBFleet, from24, now.Add(time.Minute), "sqlserver", nil)
 }
 
 func scaleSamples(p *int64) any {
@@ -283,4 +305,69 @@ func scaleSamples(p *int64) any {
 		return nil
 	}
 	return *p
+}
+
+// logPlan writes the plan of q (with its arguments) to the test's log, one line a plan line; a plan it cannot get is
+// said, never a failure of its own.
+func logPlan(ctx context.Context, t *testing.T, pool *pgxpool.Pool, name, explain, q string, args ...any) {
+	t.Helper()
+	rows, err := pool.Query(ctx, explain+q, args...)
+	if err != nil {
+		t.Logf("%s: no plan: %v", name, err)
+		return
+	}
+	defer rows.Close()
+	t.Logf("%s: the plan (%s):", name, strings.TrimSpace(explain))
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Logf("%s: the plan's line: %v", name, err)
+			return
+		}
+		t.Logf("  %s", line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Logf("%s: the plan: %v", name, err)
+	}
+}
+
+// logInnerPlan runs q once on a connection of its own with auto_explain loaded (its plans sent to this client as
+// notices, the nested statements of a function's body among them, as they ran) and logs every plan it sends; a store
+// whose login may not LOAD auto_explain (not a superuser) says so and nothing else.
+func logInnerPlan(ctx context.Context, t *testing.T, dsn, name, q string, args ...any) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Logf("%s: no inner plan: %v", name, err)
+		return
+	}
+	var notices []string
+	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) { notices = append(notices, n.Message) }
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Logf("%s: no inner plan: %v", name, err)
+		return
+	}
+	defer func() { _ = c.Close(context.Background()) }()
+	for _, s := range []string{`LOAD 'auto_explain'`, `SET auto_explain.log_min_duration = 0`, `SET auto_explain.log_nested_statements = on`,
+		`SET auto_explain.log_analyze = on`, `SET auto_explain.log_buffers = on`, `SET auto_explain.log_level = notice`, `SET jit = off`} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Logf("%s: no inner plan: %s: %v", name, s, err)
+			return
+		}
+	}
+	rows, err := c.Query(ctx, q, args...)
+	if err != nil {
+		t.Logf("%s: the query: %v", name, err)
+		return
+	}
+	for rows.Next() {
+	}
+	rows.Close()
+	t.Logf("%s: %d plans (auto_explain):", name, len(notices))
+	for _, n := range notices {
+		for _, l := range strings.Split(n, "\n") {
+			t.Logf("  %s", l)
+		}
+	}
 }

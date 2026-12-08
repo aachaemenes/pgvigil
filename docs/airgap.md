@@ -149,6 +149,12 @@ The systemd unit confines the collector: a non-root account, a read-only view of
 
 - `docs/notices.md`: every Go module in the binary with its licence (MIT, Apache-2.0, BSD-3-Clause).
 - The SBOM (`*.cdx.json`, CycloneDX 1.6) per target, with module versions, purls and licence evidence; `scripts/proof-sbom.sh` validates one against the CycloneDX schema and against `go list`.
-- `go mod verify` and `govulncheck` run on every CI build; the release is built from the tag by `.github/workflows/release.yml` alone (a byte-for-byte rebuild is not proven).
+- `go mod verify` runs on every CI build over both modules (the root and the Windows app's, each with its own
+  `go.sum`). `govulncheck` scans each one as the release builds it: cgo off, for Linux and for Windows (`GOOS=windows`
+  on CI's Linux runner, not on a Windows machine), and the root module for macOS too (`GOOS=darwin`). `govulncheck`
+  reports a vulnerable function the code calls, not a vulnerable version a `go.mod` only pins: a module that no built
+  package imports is not read at all. The FIPS builds (`GOFIPS140=v1.0.0`) link the Go Cryptographic Module v1.0.0,
+  frozen from Go 1.24 (Go's FIPS 140-3 page); whether `govulncheck` checks that frozen module apart from the standard
+  library of the Go that builds the release is not read: its page names no `GOFIPS140`, and CI scans without it. The release is built from the tag by `.github/workflows/release.yml` alone (a byte-for-byte rebuild is not proven).
 - The web UI is checked against WCAG 2.1 A and AA with axe-core on every page in both themes (`scripts/proof-a11y.sh`); the findings that remain are listed in that proof's output.
 - Nothing in the binary names an AWS endpoint, partition or region (`TestNoHardCodedAWSPartition`), so the AWS door resolves GovCloud (US) endpoints as any other region's (`TestAWSEndpointsFollowThePartition`; no run against GovCloud itself).

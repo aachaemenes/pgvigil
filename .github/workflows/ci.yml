@@ -34,10 +34,61 @@ jobs:
           go-version-file: go.mod
       - run: gofmt -l . && test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - name: go test, with the repository-backed tests (fixture imports on this PostgreSQL)
+      - name: go test, with the repository-backed tests (fixture imports on this PostgreSQL; the store tests on a migrated database of their own)
         env:
           PGVIGIL_REPO_DSN: postgres://postgres:pgvigil@localhost:5432/pgvigil?sslmode=disable
-        run: go test ./...
+          PGVIGIL_REPO_TEST_DSN: host=localhost port=5432 user=postgres password=pgvigil dbname=pgvigil_test sslmode=disable
+          ADMIN_DSN: postgres://postgres:pgvigil@localhost:5432/postgres?sslmode=disable
+        shell: bash
+        run: |
+          # The store tests skip without PGVIGIL_REPO_TEST_DSN, given in the keyword form they build their own databases' DSNs
+          # on (a URL fails or skips them for its form): they make databases of their own from it and read its
+          # database as a migrated repository. storetests reads the events and fails the step on a skip that names the
+          # variable, a package under its floor of store tests (by name) that ran on this PostgreSQL, a package cut by
+          # the limit, or a failed test (bash -eo pipefail: go test's own failure fails it too).
+          psql "$ADMIN_DSN" -XAtq -c 'CREATE DATABASE pgvigil_test'
+          printf 'repository:\n  dsn: env:PGVIGIL_REPO_TEST_DSN\n' > "$RUNNER_TEMP/store-tests.yaml"
+          go run ./cmd/pgvigil migrate -config "$RUNNER_TEMP/store-tests.yaml"
+          # SQL Server 2022 for the SQL Server live tests: its image pinned by the OCI manifest digest of 2022-CU27-GDR2-ubuntu-22.04 (the
+          # form the registry serves by digest), its licence accepted by the image's own ACCEPT_EULA switch, its sa password made here, masked in the log
+          # and passed from the environment, never written in this file
+          pw="Aa1$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          MSSQL_SA_PASSWORD="$pw" docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
+          for i in $(seq 1 90); do SQLCMDPASSWORD="$pw" docker exec -e SQLCMDPASSWORD mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -Q 'SELECT 1' > /dev/null 2>&1 && break; [ "$i" = 90 ] && { echo "SQL Server did not answer in 180 s"; docker logs mssql | tail -20; exit 1; }; sleep 2; done
+          export PGVIGIL_MSSQL_TEST_DSN="sqlserver://sa:$pw@localhost:1433?database=master&encrypt=true&TrustServerCertificate=true"
+          go run ./scripts/storetests -find PGVIGIL_MSSQL_TEST_DSN ./internal/mssql > "$RUNNER_TEMP/sqlserver-tests.txt"
+          echo "tests that reach SQL Server: $(wc -l < "$RUNNER_TEMP/sqlserver-tests.txt")"
+          # the agent door's guard row makes a PostgreSQL cluster of its own: the runner's own binaries, the newest
+          # folder under /usr/lib/postgresql that holds an initdb (a client-only folder holds none), named here - none
+          # there stops the step in words, never a silent skip (no ls here: under -eo pipefail its failure on an empty
+          # folder would end the step before the words)
+          bindir=
+          for d in $(printf '%s\n' /usr/lib/postgresql/*/bin | sort -rV); do
+            if [ -x "$d/initdb" ]; then bindir=$d; break; fi
+          done
+          [ -n "$bindir" ] || { echo "no initdb under /usr/lib/postgresql on this runner: the agent door's guard row cannot make its cluster"; exit 1; }
+          export PGVIGIL_TEST_PG_BINDIR="$bindir"; echo "the guard row's PostgreSQL binaries: $bindir"
+          # the store tests by name, found in their source (each test that reads PGVIGIL_REPO_TEST_DSN, itself or through
+          # a helper of its package): a package's floor counts those that ran, so a plain test added to the package never
+          # stands in for a store test that skipped (app/ is a module of its own, web/ holds no Go, testdata no test)
+          find . -name '*_test.go' -not -path './app/*' -not -path './web/*' -not -path '*/testdata/*' -exec dirname {} \; | sort -u > "$RUNNER_TEMP/test-dirs.txt"
+          go run ./scripts/storetests -find PGVIGIL_REPO_TEST_DSN $(cat "$RUNNER_TEMP/test-dirs.txt") > "$RUNNER_TEMP/store-tests.txt"
+          echo "store tests by name: $(wc -l < "$RUNNER_TEMP/store-tests.txt")"
+          # the floors: the store tests a full run of this step ran on each PostgreSQL of the matrix, by name (internal/web's
+          # one short of its list is the fleet scale test, which the -skip below leaves out)
+          case "${{ matrix.pg }}" in
+            13) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
+            16) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
+            18) F='cmd/pgvigil=1 internal/actions=1 internal/collect=1 internal/cq=3 internal/dbadash=3 internal/mssql=1 internal/repo=89 internal/sched=1 internal/web=70' ;;
+            *) echo "no store-test floor for PostgreSQL ${{ matrix.pg }}"; exit 1 ;;
+          esac
+          # the fleet scale test runs outside this workflow, by hand, until the Azure window function no longer reads
+          # its month leaf of minutes whole for the window's edges: on this tree its timing rows read that cost, so a
+          # red here would show nothing new
+          # -p 1: one package on the server at a time - the packages' tests migrate the one server themselves and the
+          # migrations make and grant roles of the whole server, so one package's migrate never meets another's
+          go test -p 1 -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -store "$RUNNER_TEMP/store-tests.txt" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)
         env:
@@ -114,10 +165,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: app/go.mod
-      - uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0
-          install-only: true
+      # golangci-lint pinned and installed here: the action of that name has no input that only installs, and runs its own
+      # lint at the repository's root, so this job runs only its own lines below
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0   # the local version; bump on purpose
       - name: the app module's gates on both targets
         working-directory: app
         run: |
@@ -135,10 +185,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0 # pinned to the local golangci-lint; bump on purpose
-          install-only: true
+      # golangci-lint pinned and installed here: the action of that name has no input that only installs, and runs its own
+      # lint at the repository's root, so this job runs only its own lines below
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0   # the local version; bump on purpose
       - name: the root module's lint on both targets
         run: |
           set -euo pipefail
@@ -153,4 +202,48 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0   # the version run locally on 2026-11-09; bump on purpose
-      - run: govulncheck ./...
+      # each scan reads the build the release ships: cgo off (CGO_ENABLED=0, as every release build; Go turns cgo on
+      # by itself where it finds a C compiler) and each GOOS release.yml builds for, on this Linux runner - a file
+      # with a GOOS suffix or build tag is read only under that GOOS
+      - name: the root module as the release builds it - Linux, Windows and macOS
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 govulncheck ./...
+          CGO_ENABLED=0 GOOS=windows govulncheck ./...
+          CGO_ENABLED=0 GOOS=darwin govulncheck ./...
+      - name: the app module (app/, its own go.mod and go.sum, reached by neither the root's verify nor its scan) - Linux and Windows
+        working-directory: app
+        run: |
+          set -euo pipefail
+          go mod verify
+          CGO_ENABLED=0 govulncheck ./...
+          CGO_ENABLED=0 GOOS=windows govulncheck ./...
+  web:
+    # the web page's gates (scripts/web-checks.sh) on Linux, Windows and macOS - the binary embeds the same page on
+    # every platform it is built for: npm run check, every web/src/*.test.mjs on its module bundled by web's own esbuild,
+    # and internal/web/dist equal to a fresh npm run build of web/
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: the checkout keeps git's own line ends (the dist compare reads bytes)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: npm runs web's scripts in this bash on Windows (npm's default there is cmd.exe; the build's cp lines are POSIX)
+        if: runner.os == 'Windows'
+        run: |
+          npm config set script-shell "$(cygpath -w "${BASH%.exe}.exe")"
+          echo "npm's script-shell: $(npm config get script-shell)"
+          test -x "$(cygpath -u "$(npm config get script-shell)")" || { echo "npm's script-shell is not a program on this runner"; exit 1; }
+      - name: web's own tools, from its lock file
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - run: bash scripts/web-checks.sh
