@@ -86,7 +86,9 @@ jobs:
           # the fleet scale test runs outside this workflow, by hand, until the Azure window function no longer reads
           # its month leaf of minutes whole for the window's edges: on this tree its timing rows read that cost, so a
           # red here would show nothing new
-          go test -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -store "$RUNNER_TEMP/store-tests.txt" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
+          # -p 1: one package on the server at a time - the packages' tests migrate the one server themselves and the
+          # migrations make and grant roles of the whole server, so one package's migrate never meets another's
+          go test -p 1 -json -count=1 -timeout 45m ./... -skip '^TestAzureDBFleetScaleOnAStore$' | go run ./scripts/storetests -floor "$F" -store "$RUNNER_TEMP/store-tests.txt" -sqlserver "$RUNNER_TEMP/sqlserver-tests.txt" -sqlserver-floor 10
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)
         env:
