@@ -108,8 +108,15 @@ PTIMEOUT=${PGVIGIL_2016_TIMEOUT:-2400}
 [[ $PTIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: PGVIGIL_2016_TIMEOUT is a whole number above 0" >&2; exit 1; }
 for name in "${PROOFS[@]}"; do [ -f "scripts/proof-mssql-$name.sh" ] || { echo "FAIL: no scripts/proof-mssql-$name.sh" >&2; exit 1; }; done
 # the collections K runs: every name a collector of internal/mssql registers (its Name() method), tests left out, and
-# as many names as Register calls (a collector the pattern cannot read fails here, never silently left out)
-COLLECTIONS=$(grep -ho --exclude='*_test.go' 'Name() string *{ return Prefix + "[a-z0-9_]*" }' internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' | sort -u | tr '\n' ' ' || true)
+# as many names as Register calls (a collector the pattern cannot read fails here, never silently left out). Name()
+# gives its name in one of two forms: the literal (return Prefix + "<name>"), or a constant of the package (return
+# <constant>, whose own line reads '<constant> = Prefix + "<name>"'); a constant found on no line, or on two, gives no
+# name or two, and the count against the Register calls fails.
+NAMES_LIT=$(grep -ho --exclude='*_test.go' 'Name() string *{ return Prefix + "[a-z0-9_]*" }' internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true)
+NAMES_CONST=$(for k in $(grep -ho --exclude='*_test.go' 'Name() string *{ return [A-Za-z_][A-Za-z0-9_]* }' internal/mssql/*.go | sed 's/.*return \([A-Za-z0-9_]*\) }$/\1/' | sort -u || true); do
+  grep -hoE --exclude='*_test.go' "^[[:space:]]*(const[[:space:]]+)?$k[[:space:]]*=[[:space:]]*Prefix \+ \"[a-z0-9_]*\"" internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true
+done)
+COLLECTIONS=$(printf '%s\n' $NAMES_LIT $NAMES_CONST | sort -u | tr '\n' ' ')
 REGISTERED=$(grep -ho --exclude='*_test.go' 'Register(&\?[A-Za-z0-9_]*{})' internal/mssql/*.go | wc -l || true)
 [ "$(wc -w <<<"$COLLECTIONS")" -ge 21 ] && [ "$(wc -w <<<"$COLLECTIONS")" -eq "$REGISTERED" ] \
   || { echo "FAIL: $(wc -w <<<"$COLLECTIONS") SQL Server collection names read from internal/mssql/*.go for $REGISTERED Register calls (want them equal, and 21 or more): $COLLECTIONS" >&2; exit 1; }
