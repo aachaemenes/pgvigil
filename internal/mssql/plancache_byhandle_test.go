@@ -145,7 +145,7 @@ func TestLivePlanBuildOK(t *testing.T) {
 		// a 2016 build the view exists on says why it is still off: no fix of the access violation is named for 2016,
 		// and the assertion of KB4490136 stands before SP2 CU7
 		if c.info.Kind == KindServer && c.info.Major == 13 && c.info.Build >= 4001 &&
-			!(strings.Contains(why, "access violation") && strings.Contains(why, "KB4490136")) {
+			(!strings.Contains(why, "access violation") || !strings.Contains(why, "KB4490136")) {
 			t.Errorf("%+v: %q does not name both the access violation and KB4490136", c.info, why)
 		}
 	}
