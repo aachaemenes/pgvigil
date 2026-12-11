@@ -105,10 +105,21 @@ PTIMEOUT=${PGVIGIL_2016_TIMEOUT:-2400}
 for name in "${PROOFS[@]}"; do [ -f "scripts/proof-mssql-$name.sh" ] || { echo "FAIL: no scripts/proof-mssql-$name.sh" >&2; exit 1; }; done
 # the collections K runs: every name a collector of internal/mssql registers (its Name() method), tests left out, and
 # as many names as Register calls (a collector the pattern cannot read fails here, never silently left out). Name()
-# gives its name in one of two forms: the literal (return Prefix + "<name>"), or a constant of the package (return
-# <constant>, whose own line reads '<constant> = Prefix + "<name>"'); a constant found on no line, or on two, gives no
-# name or two, and the count against the Register calls fails.
-NAMES_LIT=$(grep -ho --exclude='*_test.go' 'Name() string *{ return Prefix + "[a-z0-9_]*" }' internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true)
+# gives its name in one of two forms: a literal in its body, on one line or over several (return Prefix + "<name>",
+# or return "mssql_<name>"; a collector type registered twice returns one name for each of its values), or a constant
+# of the package (return <constant>, whose own line reads '<constant> = Prefix + "<name>"'); a constant found on no
+# line, or on two, gives no name or two, and the count against the Register calls fails.
+NAMES_LIT=$(awk '
+  FNR == 1 { inb = 0 }
+  /\) Name\(\) string *\{/ { inb = 1; one = ($0 ~ /\{.*\}[ \t]*$/) }
+  inb {
+    l = $0
+    while (match(l, /return (Prefix \+ "[a-z0-9_]*"|"mssql_[a-z0-9_]*")/)) {
+      s = substr(l, RSTART, RLENGTH); sub(/^return (Prefix \+ "|"mssql_)/, "", s); sub(/"$/, "", s); print s
+      l = substr(l, RSTART + RLENGTH)
+    }
+    if (one || $0 ~ /^\}/) inb = 0
+  }' $(ls internal/mssql/*.go | grep -v '_test\.go$') || true)
 NAMES_CONST=$(for k in $(grep -ho --exclude='*_test.go' 'Name() string *{ return [A-Za-z_][A-Za-z0-9_]* }' internal/mssql/*.go | sed 's/.*return \([A-Za-z0-9_]*\) }$/\1/' | sort -u || true); do
   grep -hoE --exclude='*_test.go' "^[[:space:]]*(const[[:space:]]+)?$k[[:space:]]*=[[:space:]]*Prefix \+ \"[a-z0-9_]*\"" internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true
 done)
