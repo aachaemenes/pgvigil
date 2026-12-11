@@ -113,7 +113,9 @@ NAMES_CONST=$(for k in $(grep -ho --exclude='*_test.go' 'Name() string *{ return
   grep -hoE --exclude='*_test.go' "^[[:space:]]*(const[[:space:]]+)?$k[[:space:]]*=[[:space:]]*Prefix \+ \"[a-z0-9_]*\"" internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true
 done)
 COLLECTIONS=$(printf '%s\n' $NAMES_LIT $NAMES_CONST | sort -u | tr '\n' ' ')
-REGISTERED=$(grep -ho --exclude='*_test.go' 'Register(&\?[A-Za-z0-9_]*{})' internal/mssql/*.go | wc -l || true)
+# the count's other side: every call of Register in internal/mssql, whatever its argument's form (a comment line and the
+# function's own definition left out), so a call the name reader cannot follow makes the two sides differ
+REGISTERED=$(grep -h --exclude='*_test.go' '\bRegister(' internal/mssql/*.go | grep -v '^[[:space:]]*//' | grep -v '^func Register(' | grep -o '\bRegister(' | wc -l || true)
 [ "$(wc -w <<<"$COLLECTIONS")" -ge 21 ] && [ "$(wc -w <<<"$COLLECTIONS")" -eq "$REGISTERED" ] \
   || { echo "FAIL: $(wc -w <<<"$COLLECTIONS") SQL Server collection names read from internal/mssql/*.go for $REGISTERED Register calls (want them equal, and 21 or more): $COLLECTIONS" >&2; exit 1; }
 TOOLS_IMAGE=${PGVIGIL_2016_TOOLS_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
