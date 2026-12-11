@@ -284,8 +284,8 @@ async function cachedPlans(ctx: Ctx, row: Row, box: HTMLElement) {
 
 const RUNNING_ON_WORDS = 'Off for this instance: the collections mssql_running_plans and mssql_live_plans are off by default (an instance added on '
   + 'Admin > Instances has mssql_running_plans on). To switch them on for an instance of the configuration file, add under that instance '
-  + '"schedules:" with the line "mssql_running_plans: 1m", and "mssql_live_plans: 1m" for live plans (SQL Server 2016 SP1, 2017 CU26, '
-  + '2019 CU12 and later, Managed Instance, Azure SQL Database), then restart the collector. Each reads the running requests every minute; '
+  + '"schedules:" with the line "mssql_running_plans: 1m", and "mssql_live_plans: 1m" for live plans (SQL Server 2017 CU26, '
+  + '2019 CU12 and later, Managed Instance, Azure SQL Database; not SQL Server 2016), then restart the collector. Each reads the running requests every minute; '
   + 'a plan is kept when its requests used 1 second of CPU, 50 MB of granted memory, ran 10 seconds, or two ran it at once (DBA Dash\'s thresholds).';
 
 function runningPlansSection(ctx: Ctx): HTMLElement {
