@@ -78,14 +78,10 @@
 #     session count asked). The go test exit code is the verdict.
 #  R. every proof of the list exits 0 (PASS), except a group proof on a server without Always On: not run, 'NOT
 #     PROVEN: one node'. A proof that fails is the finding (its log names the statement and the column); never rerun
-#     into green here. Expected FAIL on the tree of the first run (0ce7ca8), each a proof's OWN statement,
-#     not the collector's: actions (spids() reads STRING_AGG, 2017+), perf (part A reads sys.dm_os_host_info, 2017+),
-#     reads (part A's hand reads of sys.dm_os_host_info), xe (parts I and K read the slow session's event files by the
-#     Linux path /var/opt/mssql/log/ in their own T-SQL). Each stays FAIL until the proof is changed; the changes are
-#     proposed apart, never made by this script.
-#     [The first run, graded: those four failed as written, and querystore failed too, which the list above did not
-#      name: its setup turns on WAIT_STATS_CAPTURE_MODE, a Query Store option of SQL Server 2017 ("Incorrect syntax
-#      near 'WAIT_STATS_CAPTURE_MODE'"), and it reads the 2017 wait statistics in its own comparisons.]
+#     into green here. A proof's own statement that SQL Server 2016 lacks (STRING_AGG, sys.dm_os_host_info, a Query
+#     Store option or view of 2017, an event file read by its Linux path) fails that proof here: a finding of the
+#     proof, not of the collector, changed in the proof and never by this script (docs/sqlserver-2016.md names the
+#     five proofs changed so: actions, perf, reads, querystore and xe).
 #  S. proof-mssql-summary.sh (no SQL Server) exits 0, once.
 #  The last line is "proof-mssql-2016: PASS (<build>; <n> proofs, <m> not proven on one node, <k> collections,
 #  summary once; logs in <folder>)" and the exit code 0 only when P, C, H, K, Q, D, T, R and S hold; else the failed cells
