@@ -44,7 +44,7 @@
 # (deleted at the end with its history) and 'Database Mail XPs' switched on and Database Mail started (put back to
 # the value read before the run). What the proofs make is theirs to remove (each header says what).
 #
-# Expected (written before the first run):
+# Expected:
 #  P. the server answers sa within 4 minutes; ProductVersion's major is 13; Edition names Developer; SQL Server Agent
 #     has its sessions open; IsHadrEnabled is 0 (one node, no Windows cluster: recorded, it decides the group proofs).
 #  C. `collect -once mssql_instance` as sa over an encrypted connection (encrypt=true, TrustServerCertificate=true)
