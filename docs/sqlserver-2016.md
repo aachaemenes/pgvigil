@@ -14,9 +14,16 @@ path. Each now takes a form 2016 has (FOR XML PATH, `sys.dm_os_windows_info` bef
 folder, the wait statistics only from 2017); on 2017 and later they compare the same values as before, and the five
 changed proofs pass on SQL Server 2017 containers too.
 
+That run covered the 32 SQL Server collections the collector had then. It has 63 now: the 31 added since (named
+below) have not run on SQL Server 2016. Their statements were read for the views, columns and built-in functions
+SQL Server 2016 lacks or has only from a service pack, and every such read found is asked for first (by the version,
+the build or the server's own column list) or takes the read's failure as its answer (the second table below). A
+read by name finds only what it looks for: a syntax form, or a column of an older view added in a later release that
+the read did not search for, is found by a run alone.
+
 ## What collects on 2016
 
-Every SQL Server collection runs on 2016 without a statement the server does not have. All 32 ran once as `sa`
+The 32 collections of the proven run ran on 2016 without a statement the server does not have, each once as `sa`
 (`mssql_ag`, `audit`, `backups`, `checks`, `cpu`, `defaulttrace`, `errorlog`, `fileio`, `identity`, `indexes`,
 `indexlocks`, `instance`, `jobs`, `logshipping`, `memory`, `mirroring`, `plancache`, `plancache_health`,
 `procstats`, `properties`, `querystore`, `replication`, `requests`, `services`, `stats`, `storage`, `syshealth`,
@@ -25,6 +32,13 @@ enabled on this server` (the server is not in a Windows cluster). `mssql_default
 file of the default trace's rollover set on this server is unreadable (`Msg 567 ... is not a recognizable trace file`,
 `log_7.trc` of `log_7` to `log_11`): the reader skips such a file, reads the set from the file after it and names the
 skipped file in its state note. The collector connects over TLS and stores the server as version 130000.
+
+Not run on 2016 (added after the proven run): `activity`, `azuredb_governance`, `azuredb_resources`,
+`backup_checks`, `backup_files`, `backup_history`, `cloud_replicas`, `confcheck`, `constraints`, `counter_catalog`,
+`counters`, `counters_db`, `custom`, `failover_groups`, `fci`, `georepl`, `kits`, `linkedserver_test`, `live_plans`, `maintenance`, `pool`, `reports`,
+`restore_chain`, `running_plans`, `schema`, `security`, `sessions`, `storage_depth`, `tables`, `waiting_tasks`,
+`xe_captures`. Some read on 2016 less than on later versions by design (the second table below); whether each runs
+without a server error on 2016 is not proven.
 
 What the proofs compared on this server against `sa`'s own reads, and found equal or within each proof's stated
 bound (a rate against the counter's rise, the plan cache within 5 %, file IO counters at or below a later read, a
@@ -56,6 +70,25 @@ the server's column list, or drops what an older version cannot give; it never f
 | An availability group's `cluster_type` and `required_synchronized_secondaries_to_commit` | NULL by the version guard (the statement compiles on this server; without a group it is not run) | the columns arrived in 2017 |
 | tempdb's memory-optimized metadata | no value (n/a) | `SERVERPROPERTY('IsTempDBMetadataMemoryOptimized')` answers from 2019; the collector reads it and stores no value before 2019 |
 | `sys.dm_os_sys_info` socket and core counts, `sys.dm_tran_version_store_space_usage` | read | they arrived in 2016 SP2 (the collector asks the column list and the build); this server is SP3 |
+| A database's virtual log files (`mssql_checks`, `sys.dm_db_log_info`), the plan cache's spills (`mssql_plancache`, `total_spills`) | read on this server | they arrived in 2016 SP2 (the collector asks the build, 13.0.5026, for the log files and the server's column list for the spills); before SP2 each is not read |
+| Instant file initialization (`mssql_services`) | asked on this server; the run does not show that it was read | the column arrived in 2016 SP1 (Microsoft's page) and this server is SP3; where the server refuses the column the services are read again without it and no note is left, so a passed run cannot tell a read from that second read |
+| The database options of later releases (`mssql_checks`: accelerated database recovery, optimized locking, ledger) and the persistent version store (`mssql_versionstore`) | not read (no value) | they arrived in SQL Server 2019 and later; the collector asks the server's column list and the version |
+
+Read in the code and not run on 2016 (a collection added after the proven run, or a read added since to one of its
+32). The words in quotes are what the collection says on 2016:
+
+| What | On 2016 | Why |
+| --- | --- | --- |
+| Page latch waits decoded to their object (`mssql_waiting_tasks`) | not decoded: 'page latches not decoded: sys.dm_db_page_info is SQL Server 2019 and later' | `sys.dm_db_page_info` arrived in SQL Server 2019 |
+| A statistic's histogram, read on demand by the index pages (a read of the web server, not a collection) | read from 2016 SP1 CU2 (13.0.4422); before it 'off on SQL Server 2016 before SP1 CU2' | `sys.dm_db_stats_histogram` arrived in 2016 SP1 CU2 |
+| Live query plans (`mssql_live_plans`) | off on every 2016 build: 'off on SQL Server 2016 (build ...): Microsoft names the fix of the access violation sys.dm_exec_query_statistics_xml can raise for 2017 CU26 and 2019 CU12 alone, and an assertion there before SP2 CU7 (KB4490136)'; before SP1 'SQL Server 2016 before SP1 ... has no sys.dm_exec_query_statistics_xml' | `sys.dm_exec_query_statistics_xml` arrived in 2016 SP1, but Microsoft's page says: 'Owing to a possible random access violation (AV) while executing a monitoring stored procedure with the sys.dm_exec_query_statistics_xml DMV, the Showplan XML attribute <ParameterList> value ParameterRuntimeValue was removed in SQL Server 2017 (14.x) CU 26 and SQL Server 2019 (15.x) CU 12'; 2017 CU26's fix 14134263 'Fixes an issue in SQL Server 2017 and 2019 where you may encounter an Access Violation or Assertion when using the sys.dm_exec_query_statistics_xml Dynamic Management View'; SQL Server 2016 SP3's list of fixes (KB5003279) names neither the view nor that fix; and KB4490136 names an assertion of the view 'in Microsoft SQL Server 2016 and 2017', fixed in 2016 SP2 CU7 (13.0.5337.0). No 2016 build is known to be clear of that 'possible random access violation (AV)', so the collector does not call the view on 2016, as on 2017 before CU26 and 2019 before CU12 |
+| The fixed drives and the orphaned files (`mssql_storage_depth`) | not read: 'SQL Server 2017 and later list the fixed drives', '... list a folder's files' | the collector reads `sys.dm_os_enumerate_fixed_drives` and `sys.dm_os_enumerate_filesystem` from SQL Server 2017 (its version gate); Microsoft documents neither, so whether 2016 has them is not read |
+| Whether a backup's file is still on disk (`mssql_backup_checks`) | not read: 'SQL Server 2017 and later (sys.dm_os_file_exists)' | the collector reads `sys.dm_os_file_exists` from SQL Server 2017 (its version gate); Microsoft documents no page for it |
+| A procedure's spills (`mssql_procstats`) | read where the server's column list holds `total_spills`, else not read (NULL); on 2016 not proven either way | Microsoft's page names the column on `sys.dm_exec_procedure_stats` only 'Starting with SQL Server 2017 (14.x) CU3' (the 2016 SP2 line is `sys.dm_exec_query_stats`'); the collector asks the column list, so a 2016 server without it stores no spills |
+| The server's sockets, cores per socket and NUMA nodes (`mssql_activity`) | read where the columns exist (2016 SP2 and later), else not read | the columns arrived in 2016 SP2 |
+| A table's graph kind, node or edge (`mssql_tables`) | not read (NULL) | the collector reads `sys.tables`' graph columns from SQL Server 2017 (its version gate) |
+| The instance's default backup path (`mssql_backup_checks` 'not judged: ...', `mssql_properties` 'not read: ...') | 'SQL Server 2017 and later' | the collector reads the registry's BackupDirectory on 2017 and SERVERPROPERTY('InstanceDefaultBackupPath') from 2019; on 2016 it reads neither |
+| The host in the newer reads (`mssql_storage_depth`, `mssql_confcheck`, `mssql_security`, and the platform detection) | Windows, as in the proven run | `sys.dm_os_host_info` arrived in 2017: `mssql_storage_depth` and `mssql_confcheck` ask the version first; `mssql_security` takes a failed read of the view as a host that is not Linux; the platform detection takes it as a server that is not Cloud SQL |
 
 ## What does not, and why
 
@@ -77,6 +110,8 @@ the server's column list, or drops what an older version cannot give; it never f
 
 ## Not proven
 
+- The 31 collections added after the proven run (named under What collects on 2016), and the reads added since to
+  its 32 (the second table): not run on 2016; read in the code only.
 - An availability group on SQL Server 2016 (a Windows cluster's group, two nodes): the availability proof
   (`proof-mssql-hadr.sh`) is not run on one node, and the Extended Events proof's AlwaysOn_health part is skipped.
 - A second 2016 server: the proofs that compare a pair ran against one.
@@ -110,7 +145,7 @@ toolchain and a PostgreSQL superuser connection) against one SQL Server 2016 ser
   `godebug x509negativeserial=1` lets the collector connect to such a server; this one's was not negative).
 - **H**: the server is made to look like one in use: Database Mail on and started, sixty rows of Agent job history
   (both put back at the end), and a database with Query Store on and a few statements in it (dropped at the end).
-- **K**: every SQL Server collection of the collector (32) runs once as `sa`; none may fail on a column, a view or a
+- **K**: every SQL Server collection of the collector (32 in the proven run, 63 on this tree) runs once as `sa`; none may fail on a column, a view or a
   function the server does not have, or on any other server error.
 - **Q**: of the Query Store database, the stored runtime rows and intervals carry no wait time (NULL, not read).
 - **D**: `sa` reads the default trace's current file and each older one alone; every older file that is not a

@@ -774,7 +774,11 @@ func (livePlansCollector) Applies(info Info) (bool, string) {
 
 // LivePlanBuildOK is the build gate of mssql_live_plans (and of any live plan read): sys.dm_exec_query_statistics_xml
 // exists from SQL Server 2016 SP1; on 2017 before CU26 and 2019 before CU12 it can hit the access violation those
-// updates fixed by taking ParameterRuntimeValue out, so it is not called there.
+// updates fixed by taking ParameterRuntimeValue out, so it is not called there. It is not called on any SQL Server 2016
+// build either: Microsoft names that fix for 2017 CU26 and 2019 CU12 alone (the view's page, Limitations; 2017 CU26's
+// bugs 14134263 and 14135181), and SQL Server 2016 SP3's list of fixes (KB5003279) names neither the view nor those
+// bugs, so no 2016 build is known to be clear of it; and KB4490136 names an assertion of the view on 2016 itself,
+// fixed only from SP2 CU7 (13.0.5337.0).
 func LivePlanBuildOK(info Info) (bool, string) {
 	if info.Kind == KindAzureDB || info.Kind == KindAzureMI {
 		return true, ""
@@ -782,6 +786,8 @@ func LivePlanBuildOK(info Info) (bool, string) {
 	switch {
 	case info.Major == 13 && info.Build < 4001:
 		return false, fmt.Sprintf("SQL Server 2016 before SP1 (build %s) has no sys.dm_exec_query_statistics_xml", info.ProductVersion)
+	case info.Major == 13:
+		return false, fmt.Sprintf("off on SQL Server 2016 (build %s): Microsoft names the fix of the access violation sys.dm_exec_query_statistics_xml can raise for 2017 CU26 and 2019 CU12 alone, and an assertion there before SP2 CU7 (KB4490136)", info.ProductVersion)
 	case info.Major == 14 && info.Build < 3411:
 		return false, fmt.Sprintf("off on SQL Server 2017 before CU26 (build %s; CU26 is 14.0.3411.3): sys.dm_exec_query_statistics_xml can raise an access violation there (Microsoft's page, Limitations)", info.ProductVersion)
 	case info.Major == 15 && info.Build < 4153:

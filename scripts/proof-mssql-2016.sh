@@ -44,7 +44,7 @@
 # (deleted at the end with its history) and 'Database Mail XPs' switched on and Database Mail started (put back to
 # the value read before the run). What the proofs make is theirs to remove (each header says what).
 #
-# Expected (written before the first run):
+# Expected:
 #  P. the server answers sa within 4 minutes; ProductVersion's major is 13; Edition names Developer; SQL Server Agent
 #     has its sessions open; IsHadrEnabled is 0 (one node, no Windows cluster: recorded, it decides the group proofs).
 #  C. `collect -once mssql_instance` as sa over an encrypted connection (encrypt=true, TrustServerCertificate=true)
@@ -78,14 +78,10 @@
 #     session count asked). The go test exit code is the verdict.
 #  R. every proof of the list exits 0 (PASS), except a group proof on a server without Always On: not run, 'NOT
 #     PROVEN: one node'. A proof that fails is the finding (its log names the statement and the column); never rerun
-#     into green here. Expected FAIL on the tree of the first run (0ce7ca8), each a proof's OWN statement,
-#     not the collector's: actions (spids() reads STRING_AGG, 2017+), perf (part A reads sys.dm_os_host_info, 2017+),
-#     reads (part A's hand reads of sys.dm_os_host_info), xe (parts I and K read the slow session's event files by the
-#     Linux path /var/opt/mssql/log/ in their own T-SQL). Each stays FAIL until the proof is changed; the changes are
-#     proposed apart, never made by this script.
-#     [The first run, graded: those four failed as written, and querystore failed too, which the list above did not
-#      name: its setup turns on WAIT_STATS_CAPTURE_MODE, a Query Store option of SQL Server 2017 ("Incorrect syntax
-#      near 'WAIT_STATS_CAPTURE_MODE'"), and it reads the 2017 wait statistics in its own comparisons.]
+#     into green here. A proof's own statement that SQL Server 2016 lacks (STRING_AGG, sys.dm_os_host_info, a Query
+#     Store option or view of 2017, an event file read by its Linux path) fails that proof here: a finding of the
+#     proof, not of the collector, changed in the proof and never by this script (docs/sqlserver-2016.md names the
+#     five proofs changed so: actions, perf, reads, querystore and xe).
 #  S. proof-mssql-summary.sh (no SQL Server) exits 0, once.
 #  The last line is "proof-mssql-2016: PASS (<build>; <n> proofs, <m> not proven on one node, <k> collections,
 #  summary once; logs in <folder>)" and the exit code 0 only when P, C, H, K, Q, D, T, R and S hold; else the failed cells
@@ -108,9 +104,29 @@ PTIMEOUT=${PGVIGIL_2016_TIMEOUT:-2400}
 [[ $PTIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: PGVIGIL_2016_TIMEOUT is a whole number above 0" >&2; exit 1; }
 for name in "${PROOFS[@]}"; do [ -f "scripts/proof-mssql-$name.sh" ] || { echo "FAIL: no scripts/proof-mssql-$name.sh" >&2; exit 1; }; done
 # the collections K runs: every name a collector of internal/mssql registers (its Name() method), tests left out, and
-# as many names as Register calls (a collector the pattern cannot read fails here, never silently left out)
-COLLECTIONS=$(grep -ho --exclude='*_test.go' 'Name() string *{ return Prefix + "[a-z0-9_]*" }' internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' | sort -u | tr '\n' ' ' || true)
-REGISTERED=$(grep -ho --exclude='*_test.go' 'Register(&\?[A-Za-z0-9_]*{})' internal/mssql/*.go | wc -l || true)
+# as many names as Register calls (a collector the pattern cannot read fails here, never silently left out). Name()
+# gives its name in one of two forms: a literal in its body, on one line or over several (return Prefix + "<name>",
+# or return "mssql_<name>"; a collector type registered twice returns one name for each of its values), or a constant
+# of the package (return <constant>, whose own line reads '<constant> = Prefix + "<name>"'); a constant found on no
+# line, or on two, gives no name or two, and the count against the Register calls fails.
+NAMES_LIT=$(awk '
+  FNR == 1 { inb = 0 }
+  /\) Name\(\) string *\{/ { inb = 1; one = ($0 ~ /\{.*\}[ \t]*$/) }
+  inb {
+    l = $0
+    while (match(l, /return (Prefix \+ "[a-z0-9_]*"|"mssql_[a-z0-9_]*")/)) {
+      s = substr(l, RSTART, RLENGTH); sub(/^return (Prefix \+ "|"mssql_)/, "", s); sub(/"$/, "", s); print s
+      l = substr(l, RSTART + RLENGTH)
+    }
+    if (one || $0 ~ /^\}/) inb = 0
+  }' $(ls internal/mssql/*.go | grep -v '_test\.go$') || true)
+NAMES_CONST=$(for k in $(grep -ho --exclude='*_test.go' 'Name() string *{ return [A-Za-z_][A-Za-z0-9_]* }' internal/mssql/*.go | sed 's/.*return \([A-Za-z0-9_]*\) }$/\1/' | sort -u || true); do
+  grep -hoE --exclude='*_test.go' "^[[:space:]]*(const[[:space:]]+)?$k[[:space:]]*=[[:space:]]*Prefix \+ \"[a-z0-9_]*\"" internal/mssql/*.go | grep -o '"[a-z0-9_]*"' | tr -d '"' || true
+done)
+COLLECTIONS=$(printf '%s\n' $NAMES_LIT $NAMES_CONST | sort -u | tr '\n' ' ')
+# the count's other side: every call of Register in internal/mssql, whatever its argument's form (a comment line and the
+# function's own definition left out), so a call the name reader cannot follow makes the two sides differ
+REGISTERED=$(grep -h --exclude='*_test.go' '\bRegister(' internal/mssql/*.go | grep -v '^[[:space:]]*//' | grep -v '^func Register(' | grep -o '\bRegister(' | wc -l || true)
 [ "$(wc -w <<<"$COLLECTIONS")" -ge 21 ] && [ "$(wc -w <<<"$COLLECTIONS")" -eq "$REGISTERED" ] \
   || { echo "FAIL: $(wc -w <<<"$COLLECTIONS") SQL Server collection names read from internal/mssql/*.go for $REGISTERED Register calls (want them equal, and 21 or more): $COLLECTIONS" >&2; exit 1; }
 TOOLS_IMAGE=${PGVIGIL_2016_TOOLS_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}

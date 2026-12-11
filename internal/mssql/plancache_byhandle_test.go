@@ -123,7 +123,11 @@ func TestLivePlanBuildOK(t *testing.T) {
 		ok   bool
 	}{
 		{Info{Kind: KindServer, Major: 13, Build: 4000, ProductVersion: "13.0.4000.0"}, false}, // 2016 before SP1
-		{Info{Kind: KindServer, Major: 13, Build: 4001, ProductVersion: "13.0.4001.0"}, true},  // 2016 SP1
+		{Info{Kind: KindServer, Major: 13, Build: 4001, ProductVersion: "13.0.4001.0"}, false}, // 2016 SP1
+		{Info{Kind: KindServer, Major: 13, Build: 5336, ProductVersion: "13.0.5336.0"}, false}, // 2016 SP2 before CU7
+		{Info{Kind: KindServer, Major: 13, Build: 5337, ProductVersion: "13.0.5337.0"}, false}, // 2016 SP2 CU7
+		{Info{Kind: KindServer, Major: 13, Build: 6300, ProductVersion: "13.0.6300.2"}, false}, // 2016 SP3
+		{Info{Kind: KindServer, Major: 13, Build: 7050, ProductVersion: "13.0.7050.2"}, false}, // 2016 SP3, a later GDR
 		{Info{Kind: KindServer, Major: 14, Build: 3410, ProductVersion: "14.0.3410.1"}, false}, // 2017 before CU26
 		{Info{Kind: KindServer, Major: 14, Build: 3411, ProductVersion: "14.0.3411.3"}, true},  // 2017 CU26
 		{Info{Kind: KindServer, Major: 15, Build: 4152, ProductVersion: "15.0.4152.1"}, false}, // 2019 before CU12
@@ -137,6 +141,12 @@ func TestLivePlanBuildOK(t *testing.T) {
 		ok, why := LivePlanBuildOK(c.info)
 		if ok != c.ok || (!ok && why == "") {
 			t.Errorf("%+v: %v %q, want %v", c.info, ok, why, c.ok)
+		}
+		// a 2016 build the view exists on says why it is still off: no fix of the access violation is named for 2016,
+		// and the assertion of KB4490136 stands before SP2 CU7
+		if c.info.Kind == KindServer && c.info.Major == 13 && c.info.Build >= 4001 &&
+			(!strings.Contains(why, "access violation") || !strings.Contains(why, "KB4490136")) {
+			t.Errorf("%+v: %q does not name both the access violation and KB4490136", c.info, why)
 		}
 	}
 }
