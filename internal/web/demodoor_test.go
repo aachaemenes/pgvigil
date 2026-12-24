@@ -309,6 +309,9 @@ func TestDoorScopeReaders(t *testing.T) {
 		{"an instance id of ten digits", scopeOfLevel(doorDriveThreshold, map[string]any{"level": "instance", "instance_id": "1234567890"}), writeScope{Route: doorDriveThreshold, Level: "instance"}, doorRowRef{}},
 		{"an exclusion's add", scopeOfExclusion(map[string]any{"op": "add", "level": "instance", "instance_id": float64(2), "exclusion_id": float64(31)}), writeScope{Route: doorJobExclusion, Level: "instance", InstanceID: 2}, doorRowRef{}},
 		{"an exclusion's end", scopeOfExclusion(map[string]any{"op": "end", "exclusion_id": float64(31), "level": "instance", "instance_id": float64(2)}), writeScope{Route: doorJobExclusion}, doorRowRef{"job_exclusions", 31}},
+		// a replace ends the row it names and keeps that row's level and instance: it is scoped by the row, never by the
+		// level or instance the request carries
+		{"an exclusion's replace", scopeOfExclusion(map[string]any{"op": "replace", "exclusion_id": float64(31), "level": "root", "instance_id": float64(2)}), writeScope{Route: doorJobExclusion}, doorRowRef{"job_exclusions", 31}},
 		{"Send test", scopeOfAlertFn("import_alert_test", map[string]any{"channel": "ops"}), writeScope{Route: doorAlertTest}, doorRowRef{}},
 		{"a dismiss", scopeOfAlertFn("import_alert_dismiss", map[string]any{"op": "add", "finding_key": "abc"}), writeScope{Route: doorDismiss, FindingKey: "abc"}, doorRowRef{}},
 		{"an undismiss", scopeOfAlertFn("import_alert_dismiss", map[string]any{"op": "end", "dismiss_id": int64(20)}), writeScope{Route: doorDismiss}, doorRowRef{"alert_dismissals", 20}},

@@ -181,6 +181,7 @@ func (pgauditCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info pl
 	}
 
 	agg := newAuditAgg(keepText, keepText && (in.QueryText == "" || in.QueryText == "full"))
+	agg.plainKey = !LiveTextKept(config.EnginePostgres, in.QueryText)
 	source, readTo, extra, why, err := pgauditRead(ctx, conn, info, in, cursor, agg)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -384,7 +385,7 @@ func pgauditServerlog(ctx context.Context, dir logDir, lp *linePrefix, z *logZon
 		} else {
 			buf = nil
 		}
-		text, newest := lp.rewrite(strings.ToValidUTF8(string(buf), "�"), z)
+		text, newest := lp.rewriteAudit(strings.ToValidUTF8(string(buf), "�"), z)
 		if newest.After(last) {
 			last = newest
 		}
@@ -484,6 +485,7 @@ type auditCountKey struct {
 // key for every other one.
 type auditAgg struct {
 	keepText, keepParams bool
+	plainKey             bool      // the policy keeps no text of the log: the key holds no hash of it
 	now                  time.Time // the read's time: what pgauditSettle is measured from
 	events               []Row
 	counts               map[auditCountKey]int64
@@ -566,7 +568,12 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 		a.counts[k]++
 		return
 	}
-	sum := md5.Sum([]byte(string(logparse.Audit) + "\x00" + part + "\x00" + e.Key))
+	key := e.Key
+	if a.plainKey {
+		// no hash of the entry's text: its session, time and place in the session name it
+		key = fmt.Sprintf("%d|%d|%d|%d|%s|%s", e.At.UnixMicro(), e.PID, e.StatementID, e.SubstatementID, class, e.Command)
+	}
+	sum := md5.Sum([]byte(string(logparse.Audit) + "\x00" + part + "\x00" + key))
 	row := Row{
 		"kind": "event", "at": e.At.UTC(), "audit_type": e.Type, "class": class, "command": e.Command,
 		"object_type": nilIfEmpty(objType), "object_name": nilIfEmpty(objName), "target_role": nilIfEmpty(role),

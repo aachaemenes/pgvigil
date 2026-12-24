@@ -3,8 +3,6 @@ package collect
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -12,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -194,11 +193,9 @@ SELECT current_setting('logging_collector'), current_setting('log_destination'),
 		return nil, err
 	}
 	source := "serverlog:" + s.Directory
-	from := time.Now().Add(-logsFirstRead)
-	if t, ok, err := cursor(ctx, source); err != nil {
+	from, err := readFrom(ctx, cursor, source, time.Now())
+	if err != nil {
 		return nil, err
-	} else if ok {
-		from = t.Add(-logsOverlap)
 	}
 	return serverlogRows(ctx, pgLogDir{conn: conn, dir: s.Directory, door: s.Door}, lp, z, source, from, serverlogMaxBytes)
 }
@@ -269,14 +266,7 @@ func serverlogRows(ctx context.Context, dir logDir, lp *linePrefix, z *logZone, 
 		}
 		parsed, _ := logparse.ParseIn(strings.NewReader(text), time.UTC) // rewrite writes UTC times
 		for _, p := range parsed {
-			sum := md5.Sum([]byte(string(p.Kind) + "\x00" + f.Name + "\x00" + p.Key))
-			rows = append(rows, Row{
-				"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
-				"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
-				"statement": nilIfEmpty(maskText(p.Statement)), "detail": nilIfEmpty(maskText(p.Detail)),
-				"source": source + ":" + f.Name, "event_key": hex.EncodeToString(sum[:]),
-				"level": nilIfEmpty(p.Level), "message": nilIfEmpty(maskText(p.Message)),
-			})
+			rows = append(rows, LogEventRow(p, source, f.Name))
 		}
 		if full {
 			break
@@ -295,7 +285,8 @@ func serverlogRows(ctx context.Context, dir logDir, lp *linePrefix, z *logZone, 
 		rows = append(rows, Row{"kind": "collector_error", "source": "serverlog", "message": fmt.Sprintf(
 			"%d log lines skipped: their time zone is neither one the collector can load (log_timezone %q) nor an abbreviation of pg_timezone_abbrevs", z.misses, z.name)})
 	}
-	rows = append(rows, Row{"kind": "cursor", "source": source, "read_to": readTo.UTC()})
+	rows = append(rows, logsFormRow())
+	rows = append(rows, Row{"kind": "cursor", "source": source, "read_from": from.UTC(), "read_to": readTo.UTC()})
 	return rows, nil
 }
 
@@ -480,10 +471,36 @@ type linePrefix struct {
 	re                                 *regexp.Regexp
 	tm, epoch, pid, user, db, rem, hst int // submatch indexes; 0 = not in the prefix
 	level, msg                         int
+	// userAtDB: the prefix writes '%u@%d', so its own match splits a name holding '@' at the first '@' as logparse
+	// would; the span then goes on whole for the collector's split. Otherwise the prefix's own text delimits the user
+	// and the database, and rewrite keeps that split exactly (logparse.SpanSep).
+	userAtDB bool
+	// userWidth: a padded %u right before '@%d' (%-25u, %25u): a line whose user field holds its padding names the
+	// user exactly, as a prefix that delimits the two does; a name as long as the width or longer is a '%u@%d' span.
+	userWidth int
+	// userLeft: that %u is left-justified (%-25u), its padding after the name; a %25u pads before it
+	userLeft bool
+	// tail matches the prefix's own text after its last %u or %d followed by a level: a message holding it may be a
+	// name that held it, cut where the prefix's match ended, so rewrite marks the line in doubt (logparse.SpanDoubt).
+	tail *regexp.Regexp
+	// placeUnread: a field the reader matches lazily stands before the first %u (%d, %a, %b, %i or an escape a later
+	// release adds): a client can type such a field (an application name, a database) to move where the first reading
+	// puts the user, so the user's place cannot be read off the line and the quoted-user test does not run (rewriteRead)
+	placeUnread bool
+}
+
+// atDB says whether a log_line_prefix's text right after a %u is '@%d', any padding of the %d allowed (%u@%-20d).
+func atDB(s string) bool {
+	s, ok := strings.CutPrefix(s, "@%")
+	if !ok {
+		return false
+	}
+	s = strings.TrimLeft(strings.TrimPrefix(s, "-"), "0123456789")
+	return strings.HasPrefix(s, "d")
 }
 
 // logLevels are the severities a stderr line carries after its prefix.
-const logLevels = `DEBUG[1-5]?|INFO|NOTICE|WARNING|ERROR|LOG|FATAL|PANIC|DETAIL|HINT|QUERY|CONTEXT|LOCATION|STATEMENT`
+const logLevels = logparse.Levels
 
 var errPrefix = errors.New("log_line_prefix")
 
@@ -494,6 +511,9 @@ func compilePrefix(p string) (*linePrefix, error) {
 	var b strings.Builder
 	b.WriteString("^")
 	group, optional := 0, false
+	// nameEnd is where the pattern stands after the prefix's last %u or %d (its padding included), optAt where %q
+	// opened the optional part: the text after nameEnd is the prefix's own tail before the level (linePrefix.tail)
+	nameEnd, optAt, pendingName := -1, -1, false
 	capture := func(dst *int, pat string) {
 		if *dst != 0 { // a repeated escape matches again without capturing
 			b.WriteString("(?:" + pat + ")")
@@ -509,14 +529,24 @@ func compilePrefix(p string) (*linePrefix, error) {
 			continue
 		}
 		i++
-		padded := false
+		padStart := i
 		for i < len(p) && (p[i] == '-' || p[i] >= '0' && p[i] <= '9') { // padding: %-10u
-			i, padded = i+1, true
+			i++
 		}
+		padded := i > padStart
 		if i >= len(p) {
 			break
 		}
-		if padded { // the value is padded with spaces on one side
+		// a padded %u right before '@%d': the field is at least its width in bytes, so the user ends at the first '@'
+		// at that byte offset or after - exact while the name is shorter than the width (rewrite cuts and tells per
+		// line), never a lazy guess
+		userWidth := 0
+		if p[i] == 'u' && padded && atDB(p[i+1:]) {
+			if w, err := strconv.Atoi(strings.TrimPrefix(p[padStart:i], "-")); err == nil && w > 0 && w <= 1000 {
+				userWidth = w
+			}
+		}
+		if padded && userWidth == 0 { // the value is padded with spaces on one side
 			b.WriteString(` *`)
 		}
 		const stamp = `\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`
@@ -530,9 +560,18 @@ func compilePrefix(p string) (*linePrefix, error) {
 		case 'p':
 			capture(&lp.pid, `\d+`)
 		case 'u':
-			capture(&lp.user, `.*?`)
+			if lp.user == 0 { // a %u later in the prefix matches again and says nothing of the split
+				lp.userAtDB, lp.userWidth = atDB(p[i+1:]), userWidth
+				lp.userLeft = strings.HasPrefix(p[padStart:i], "-")
+			}
+			capture(&lp.user, `.*?`) // a padded one keeps its padding: rewrite cuts it by bytes
+			pendingName = true
 		case 'd':
+			if lp.user == 0 {
+				lp.placeUnread = true
+			}
 			capture(&lp.db, `.*?`)
+			pendingName = true
 		case 'r':
 			capture(&lp.rem, `\[local\]|\S*?\(\d+\)|`)
 		case 'h':
@@ -551,17 +590,31 @@ func compilePrefix(p string) (*linePrefix, error) {
 			b.WriteString(`\S*`)
 		case 'q':
 			if !optional { // the rest is printed only by session processes
+				optAt = b.Len()
 				b.WriteString("(?:")
 				optional = true
 			}
 		case '%':
 			b.WriteString("%")
 		default: // %a, %b, %i and any escape a later release adds
+			if lp.user == 0 {
+				lp.placeUnread = true
+			}
 			b.WriteString(`.*?`)
 		}
-		if padded {
+		if padded && userWidth == 0 {
 			b.WriteString(` *`)
 		}
+		if pendingName {
+			nameEnd, pendingName = b.Len(), false
+		}
+	}
+	if nameEnd >= 0 {
+		tail := b.String()[nameEnd:]
+		if optional && optAt >= nameEnd {
+			tail += ")?"
+		}
+		lp.tail, _ = regexp.Compile(`(?:` + tail + `)(?:` + logLevels + `):\s`) // nil (no tail test) if it cannot compile
 	}
 	if optional {
 		b.WriteString(")?")
@@ -581,6 +634,165 @@ func compilePrefix(p string) (*linePrefix, error) {
 	}
 	lp.re = re
 	return lp, nil
+}
+
+// tailAt is where the prefix's tail first matches in a message, or -1 (no tail, or no match).
+func tailAt(tail *regexp.Regexp, msg string) int {
+	if tail == nil {
+		return -1
+	}
+	if loc := tail.FindStringIndex(msg); loc != nil {
+		return loc[0]
+	}
+	return -1
+}
+
+// nameMax is the longest name the server writes: NAMEDATALEN-1 (63) bytes, so at most 63 characters.
+const nameMax = 63
+
+// serverBytes is how many bytes the server wrote for s: its bytes, a U+FFFD counted as the one byte the reader replaced
+// (a name's byte the reader could not decode arrives as U+FFFD, three bytes here), so a bound in the server's bytes
+// is never shortened by the reader's decoding.
+func serverBytes(s string) int {
+	return len(s) - (utf8.RuneLen(utf8.RuneError)-1)*strings.Count(s, string(utf8.RuneError))
+}
+
+// tailFailedLogin reads a message at each place the prefix's tail and a level start within its first nameMax
+// characters (where a cut name can end), and returns the message after the first such FATAL that is a failed login.
+func tailFailedLogin(tail *regexp.Regexp, msg string) (string, bool) {
+	if tail == nil {
+		return "", false
+	}
+	win := msg
+	if n := nameMax*utf8.UTFMax + 512; len(win) > n {
+		win = win[:n]
+	}
+	for off := 0; off < len(win); {
+		loc := tail.FindStringIndex(win[off:])
+		if loc == nil {
+			break
+		}
+		s, e := off+loc[0], off+loc[1]
+		if utf8.RuneCountInString(msg[:s]) >= nameMax {
+			break
+		}
+		hit := strings.TrimSuffix(msg[s:e-1], ":") // the match ends in ':' and one blank
+		if rest := strings.TrimLeft(msg[e:], " \t"); strings.HasSuffix(hit, "FATAL") && logparse.IsAuthFail(rest) {
+			return rest, true
+		}
+		if e <= off {
+			e = off + 1
+		}
+		off = e
+	}
+	return "", false
+}
+
+// failedLoginTails returns, at each place the prefix's tail holds a FATAL in a message's first bytes a user and a
+// database name can reach, the message after it when that message is a failed login; s is where the tail starts.
+func failedLoginTails(tail *regexp.Regexp, msg string) (s []int, rest []string) {
+	if tail == nil {
+		return nil, nil
+	}
+	win := msg
+	if n := 2*nameMax*utf8.UTFMax + 512; len(win) > n {
+		win = win[:n]
+	}
+	for off := 0; off < len(win); {
+		loc := tail.FindStringIndex(win[off:])
+		if loc == nil {
+			break
+		}
+		a, e := off+loc[0], off+loc[1]
+		hit := strings.TrimSuffix(msg[a:e-1], ":") // the match ends in ':' and one blank
+		if r := strings.TrimLeft(msg[e:], " \t"); strings.HasSuffix(hit, "FATAL") && logparse.IsAuthFail(r) {
+			s, rest = append(s, a), append(rest, r)
+		}
+		if e <= off {
+			e = off + 1
+		}
+		off = e
+	}
+	return s, rest
+}
+
+// quotedUsers returns the readings of the one user a failed login's message quotes - 'for user "U"', 'role "U"',
+// or a pg_hba message's 'user "U"' - from its opening quote to each '"' after it, so a typed name that holds '"' is
+// one of them; a reading longer than a name the server keeps is none.
+func quotedUsers(msg string) []string {
+	open := ""
+	switch {
+	case strings.HasPrefix(msg, `role "`):
+		open = `role "`
+	case strings.HasPrefix(msg, "no pg_hba.conf entry") || strings.HasPrefix(msg, "pg_hba.conf rejects"):
+		open = `, user "`
+	default:
+		open = `for user "`
+	}
+	i := strings.Index(msg, open)
+	if i < 0 {
+		return nil
+	}
+	i += len(open)
+	var out []string
+	for j := i; j < len(msg); j++ {
+		if msg[j] != '"' {
+			continue
+		}
+		u := msg[i:j]
+		if serverBytes(u) > nameMax {
+			break
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// quotedRead is the quoted-user test on one line read first as mi: at each failed login a tail holds, whether one of
+// its quoted users is written at the user's place followed by the text the line holds between the user and the
+// database. It is read at FATAL when that user reaches past the first reading's level (a typed user name holding a
+// level: the line's names become that user and the database written after it), or when it is the first reading's
+// user itself and the tail stands within a database name's reach of the database's place: NAMEDATALEN-1 = 63 bytes
+// (serverBytes), PostgreSQL's default; a server built with another NAMEDATALEN is not read (a typed database name
+// holding a level: the names stay the first reading's, since the message does not say where the database ends). No
+// user is quoted at the user's place: the line is not read again.
+func (lp *linePrefix) quotedRead(line string, mi []int, msg string) (user, db, r string, moved, ok bool) {
+	if lp.placeUnread || lp.user == 0 || lp.db == 0 {
+		return "", "", "", false, false
+	}
+	us, ue, ds, ls, ms := mi[2*lp.user], mi[2*lp.user+1], mi[2*lp.db], mi[2*lp.level], mi[2*lp.msg]
+	if us < 0 || ds < 0 || ue > ds {
+		return "", "", "", false, false
+	}
+	lit := line[ue:ds] // what the server writes between the user and the database ('@' for '%u@%d')
+	starts, rests := failedLoginTails(lp.tail, msg)
+	for k, s := range starts {
+		for _, u := range quotedUsers(rests[k]) {
+			p := us
+			if lp.userWidth > 0 && !lp.userLeft { // %25u: the padding stands before the name
+				p += len(line[us:]) - len(strings.TrimLeft(line[us:], " "))
+			}
+			if !strings.HasPrefix(line[p:], u) {
+				continue
+			}
+			after := p + len(u)
+			gap := line[after:]
+			if lp.userWidth > 0 { // a padded %u: its padding between the name and the '@'
+				gap = strings.TrimLeft(gap, " ")
+			}
+			if !strings.HasPrefix(gap, lit) || after > ms+s {
+				continue
+			}
+			dbStart := len(line) - len(gap) + len(lit)
+			switch {
+			case after > ls && dbStart <= ms+s:
+				return u, line[dbStart : ms+s], rests[k], true, true
+			case len(line)-len(gap) == ue && serverBytes(strings.TrimSpace(line[ds:ms+s])) <= nameMax:
+				return "", "", rests[k], false, true
+			}
+		}
+	}
+	return "", "", "", false, false
 }
 
 func sub(m []string, i int) string {
@@ -619,9 +831,41 @@ var zoneOffsetRE = regexp.MustCompile(`^([+-])(\d{2})(\d{2})?$`)
 // dropping lines that match neither and lines whose time zone it cannot read (with their continuation lines;
 // logZone counts them); it returns the text and the newest line time it read.
 func (lp *linePrefix) rewrite(text string, z *logZone) (string, time.Time) {
+	return lp.rewriteRead(text, z, true)
+}
+
+// rewriteAudit is rewrite for pgaudit's read (pgauditServerlog): a pgaudit row is written only by a session that
+// signed in (logparse.ScanAudit), so no line is read at a level its message holds - a statement that quotes a
+// failed login stays the audited statement it is. A message holding the prefix's tail and a level is still marked in
+// doubt.
+func (lp *linePrefix) rewriteAudit(text string, z *logZone) (string, time.Time) {
+	return lp.rewriteRead(text, z, false)
+}
+
+// rewriteRead is rewrite; tails says whether a line in doubt may be read at the level its tail names.
+func (lp *linePrefix) rewriteRead(text string, z *logZone, tails bool) (string, time.Time) {
 	var b strings.Builder
 	var newest time.Time
 	skipping := false
+	// ent is the message the line before belongs to: an ERROR or a WARNING entry and the continuation lines written
+	// with it. elog.c writes a message's lines in one write, each with its prefix and one formatted time, so a server
+	// continuation of that entry stands right after it with the same pid and names (logparse's joins). Its time: %m and
+	// %n format the message's one saved time on each line (the same text on every line; elog.c's 'm' and 'n' cases at
+	// 13 and 18); %t calls time() on each line, so a message's lines can cross a second's edge - its second or the next.
+	type entry struct {
+		ok            bool
+		pid, user, db string
+		tm            string    // the time field's text
+		at            time.Time // the line's time
+	}
+	sameTime := func(a, b entry) bool {
+		if lp.epoch != 0 || strings.Contains(a.tm, ".") {
+			return a.tm == b.tm
+		}
+		d := b.at.Truncate(time.Second).Sub(a.at.Truncate(time.Second))
+		return d == 0 || d == time.Second
+	}
+	var ent entry
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.HasPrefix(line, "\t") {
@@ -632,16 +876,34 @@ func (lp *linePrefix) rewrite(text string, z *logZone) (string, time.Time) {
 			b.WriteByte('\n')
 			continue
 		}
-		m := lp.re.FindStringSubmatch(line)
-		if m == nil {
+		mi := lp.re.FindStringSubmatchIndex(line)
+		if mi == nil {
 			skipping = true
+			ent.ok = false
 			continue
+		}
+		m := make([]string, len(mi)/2)
+		for i := range m {
+			if mi[2*i] >= 0 {
+				m[i] = line[mi[2*i]:mi[2*i+1]]
+			}
 		}
 		t, ok := lp.timeOf(m, z)
 		if !ok {
 			skipping = true
+			ent.ok = false
 			continue
 		}
+		// this line as its first reading names it, to compare with the entry before it
+		// its time text: %n's alone where the prefix holds it (the message's one saved time; a %t beside it is each
+		// line's own and may cross a second's edge), else %m's or %t's
+		tmText := sub(m, lp.tm)
+		if lp.epoch != 0 {
+			tmText = sub(m, lp.epoch)
+		}
+		here := entry{true, sub(m, lp.pid), sub(m, lp.user), sub(m, lp.db), tmText, t}
+		cont := ent.ok && logparse.JoinsLevel(m[lp.level]) && here.pid == ent.pid && here.user == ent.user &&
+			here.db == ent.db && sameTime(ent, here)
 		skipping = false
 		if t.After(newest) {
 			newest = t
@@ -651,9 +913,88 @@ func (lp *linePrefix) rewrite(text string, z *logZone) (string, time.Time) {
 		if client == "" && lp.hst != 0 && sub(m, lp.hst) != "" && sub(m, lp.hst) != "[local]" {
 			client = sub(m, lp.hst) + "(0)" // %h without %r: the host, no port
 		}
-		user := strings.NewReplacer(":", "_", "@", "_").Replace(sub(m, lp.user))
-		db := strings.ReplaceAll(sub(m, lp.db), ":", "_")
-		fmt.Fprintf(&b, "%s UTC:%s:%s@%s:[%s]:%s:  %s\n", stamp, client, user, db, sub(m, lp.pid), m[lp.level], m[lp.msg])
+		// a name's ':' is written as logparse.SpanColon, so the span ends at the anchor written here whatever a name
+		// holds; an '@' inside a name as logparse.SpanSep where this line delimits the two itself (a prefix that
+		// does, or a padded %u whose padding shows), so the split is not guessed again; a message holding the
+		// prefix's own tail and a level is marked in doubt (logparse.SpanDoubt)
+		user, db := sub(m, lp.user), sub(m, lp.db)
+		known := !lp.userAtDB
+		if lp.userWidth > 0 && lp.user != 0 && lp.db != 0 && mi[2*lp.user] >= 0 && mi[2*lp.db+1] >= mi[2*lp.user] {
+			// the server pads %u in bytes (elog.c's "%*s"): the user field ends at the first '@' at a byte offset of
+			// the width or more. The field names the user exactly only where it holds its padding: the '@' right at
+			// the width (a field longer than the width holds none, so a space at its end is the name's own), or past
+			// it only where a byte the server padded as one reached the reader as U+FFFD; and the padding on its own
+			// side (after the name for %-25u, before it for %25u). The span is the line's own text from the user's
+			// start to the database's end, so a padded %d's leading spaces stay in it.
+			span := line[mi[2*lp.user]:mi[2*lp.db+1]]
+			// a field with no padding is the name as typed, a space at either end its own: the '%u@%d' span goes on
+			// as the line holds it
+			user, db = m[lp.user], m[lp.db]
+			if len(span) > lp.userWidth {
+				if k := strings.IndexByte(span[lp.userWidth:], '@'); k >= 0 {
+					f := span[:lp.userWidth+k]
+					name := strings.TrimLeft(f, " ")
+					if lp.userLeft {
+						name = strings.TrimRight(f, " ")
+					}
+					if name != f && (k == 0 || strings.ContainsRune(f, utf8.RuneError)) {
+						user, db, known = name, strings.TrimSpace(span[lp.userWidth+k+1:]), true
+					}
+				}
+			}
+			if !known {
+				// the split is not known: the span goes on cut at its first '@', as the line holds it - never rebuilt from
+				// the captures, whose padded %d may have taken a space of the name's own
+				if i := strings.IndexByte(span, '@'); i >= 0 {
+					user, db = span[:i], span[i+1:]
+				}
+			}
+		}
+		// a name cut where the prefix's match ended leaves at most 63 bytes (NAMEDATALEN-1, at most 63 characters
+		// whatever the reader replaced) before the server's own tail, so a tail further into the message is the
+		// message's own
+		level, msg := m[lp.level], m[lp.msg]
+		loc := tailAt(lp.tail, msg)
+		doubt := loc >= 0 && utf8.RuneCountInString(msg[:loc]) < nameMax
+		// the line read at a tail's level: a failed login the server wrote after a name typed to hold a level is the
+		// one written, so a crafted name cannot hide it - unless the line is a server continuation of the ERROR or
+		// WARNING right before it (cont: the same pid, names and time text), whose message quotes another server's
+		// FATAL (a foreign server's failed connect). Where the prefix writes %u before %d and no field a client types
+		// stands before the %u, the quoted-user test decides (quotedRead): a user typed to hold a level moves the
+		// line's names to the quoted user and the database written after it. Any other prefix keeps the read of a
+		// tail within a name's reach of the message's start (tailFailedLogin).
+		if loc >= 0 && tails && (level != "FATAL" || !logparse.IsAuthFail(msg)) && !cont {
+			if !lp.placeUnread && lp.user != 0 && lp.db != 0 {
+				if u, d, r, moved, ok := lp.quotedRead(line, mi, msg); ok {
+					level, msg = "FATAL", r
+					if moved {
+						user, db, known = u, d, true
+					}
+				}
+			} else if doubt {
+				if r, ok := tailFailedLogin(lp.tail, msg); ok {
+					level, msg = "FATAL", r
+				}
+			}
+		}
+		if known {
+			user = strings.ReplaceAll(user, "@", logparse.SpanSep)
+			db = strings.ReplaceAll(db, "@", logparse.SpanSep)
+		}
+		user = strings.ReplaceAll(user, ":", logparse.SpanColon)
+		db = strings.ReplaceAll(db, ":", logparse.SpanColon)
+		if doubt {
+			user = logparse.SpanDoubt + user
+		}
+		switch {
+		case cont:
+			// the entry goes on
+		case !logparse.JoinsLevel(level) && (level == "ERROR" || level == "WARNING"):
+			ent = here
+		default:
+			ent.ok = false
+		}
+		fmt.Fprintf(&b, "%s UTC:%s:%s@%s:[%s]:%s:  %s\n", stamp, client, user, db, sub(m, lp.pid), level, msg)
 	}
 	return b.String(), newest
 }

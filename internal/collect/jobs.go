@@ -180,7 +180,7 @@ func (jobsCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info
 			}
 			// the job's script, from the masked row
 			if r["kind"] == "job" {
-				r["script"], r["script_format"] = jobScript(r), JobScriptFormat
+				r["script"], r["script_format"] = jobScript(r, "full"), JobScriptFormat
 			}
 		}
 	}()
@@ -232,25 +232,30 @@ func textOf(v any) string {
 	return ""
 }
 
-// cronScript is a pg_cron job row as its script.
-func cronScript(r Row) string {
+// cronScript is a pg_cron job row as its script; under a setting that cuts the command (applyJobTextPolicy) its words
+// stand before the call and a command not stored is NULL.
+func cronScript(r Row, mode string) string {
 	var b strings.Builder
-	name, cmd := textOf(r["job_name"]), textOf(r["command"])
+	name, words := textOf(r["job_name"]), JobCommandWords(mode, true, r["command"])
+	cmd := dollarQuoted(textOf(r["command"]), "cmd")
+	if words != "" && r["command"] == nil {
+		cmd = "NULL"
+	}
 	active := "true"
 	if a, ok := r["active"].(bool); ok && !a {
 		active = "false"
 	}
 	if name == "" {
 		fmt.Fprintf(&b, "-- pg_cron job %v (no name)\n", r["job_id"])
-		b.WriteString("SELECT cron.schedule(\n    schedule => " + sqlLit(textOf(r["schedule"])) + ",\n    command  => " + dollarQuoted(cmd, "cmd") + ");\n")
+		b.WriteString(words + "SELECT cron.schedule(\n    schedule => " + sqlLit(textOf(r["schedule"])) + ",\n    command  => " + cmd + ");\n")
 		b.WriteString("-- as read: database " + sqlLit(textOf(r["datname"])) + ", username " + sqlLit(textOf(r["run_as"])) + ", active " + active + "\n")
 		return b.String()
 	}
 	b.WriteString("-- pg_cron job: " + strings.NewReplacer("\r", " ", "\n", " ").Replace(name) + "\n")
-	b.WriteString("SELECT cron.schedule_in_database(\n")
+	b.WriteString(words + "SELECT cron.schedule_in_database(\n")
 	b.WriteString("    job_name => " + sqlLit(name) + ",\n")
 	b.WriteString("    schedule => " + sqlLit(textOf(r["schedule"])) + ",\n")
-	b.WriteString("    command  => " + dollarQuoted(cmd, "cmd") + ",\n")
+	b.WriteString("    command  => " + cmd + ",\n")
 	b.WriteString("    database => " + sqlLit(textOf(r["datname"])) + ",\n")
 	b.WriteString("    username => " + sqlLit(textOf(r["run_as"])) + ",\n")
 	b.WriteString("    active   => " + active + ");\n")
@@ -319,7 +324,7 @@ func bitsArray(v any, n, base int) string {
 }
 
 // agentJobScript is a pgAgent job's definition as its script.
-func agentJobScript(def map[string]any) string {
+func agentJobScript(def map[string]any, mode string) string {
 	var b strings.Builder
 	yes := func(v any) string {
 		if x, ok := v.(bool); ok && !x {
@@ -350,11 +355,16 @@ func agentJobScript(def map[string]any) string {
 		if onerr == "" {
 			onerr = textOf(st.v["on error"])
 		}
-		b.WriteString("\n-- step: " + strings.NewReplacer("\r", " ", "\n", " ").Replace(st.name) + "\n")
+		// a step's command the setting cuts (applyJobTextPolicy): its words before the step, NULL for one not stored
+		words, code := JobCommandWords(mode, kind == "s", st.v["command"]), dollarQuoted(textOf(st.v["command"]), "code")
+		if words != "" && st.v["command"] == nil {
+			code = "NULL"
+		}
+		b.WriteString("\n-- step: " + strings.NewReplacer("\r", " ", "\n", " ").Replace(st.name) + "\n" + words)
 		b.WriteString("INSERT INTO pgagent.pga_jobstep (jstjobid, jstname, jstenabled, jstkind, jstdbname, jstconnstr, jstonerror, jstcode)\nVALUES (\n")
 		b.WriteString("    jid,\n    " + sqlLit(st.name) + ",\n    " + yes(st.v["enabled"]) + ",\n    " + sqlLit(kind) + ",\n    " +
 			sqlLit(textOf(st.v["database"])) + ",\n    " + sqlLit(textOf(st.v["connection"])) + ",\n    " + sqlLit(onerr) + ",\n    " +
-			dollarQuoted(textOf(st.v["command"]), "code") + ");\n")
+			code + ");\n")
 	}
 	for _, sc := range partsOf(def["schedules"]) {
 		b.WriteString("\n-- schedule: " + strings.NewReplacer("\r", " ", "\n", " ").Replace(sc.name) + "\n")
@@ -369,10 +379,10 @@ func agentJobScript(def map[string]any) string {
 }
 
 // jobScript is the script of one job row (kind 'job'), by its scheduler.
-func jobScript(r Row) string {
+func jobScript(r Row, mode string) string {
 	if textOf(r["scheduler"]) == "pgagent" {
 		def, _ := r["definition"].(map[string]any)
-		return agentJobScript(def)
+		return agentJobScript(def, mode)
 	}
-	return cronScript(r)
+	return cronScript(r, mode)
 }

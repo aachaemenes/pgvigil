@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
 )
 
 // The shredder: Extended Events XML to rows, on the collector's side. The monitored server hands over text (a ring
@@ -281,7 +282,7 @@ func policyText(s string, mode string) any {
 		return nil
 	}
 	rows := []collect.Row{{"statement": s}}
-	collect.ApplyTextPolicy(rows, mode)
+	collect.ApplyTextPolicy(rows, mode, config.EngineSQLServer)
 	return rows[0]["statement"]
 }
 

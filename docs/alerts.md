@@ -514,6 +514,9 @@ or every instance (or the scope of an alert rule, copied). Make one on the Alert
 A channel with `digest_hour` gets one message a day at that hour, in its `timezone`. It lists the alerts a digest
 window held on it since its last digest, grouped by instance and check: how many, when first and last held, the
 highest severity and the newest detail, at most 40 groups and then '+N more'.
+- **A failed sign-ins finding's names.** The hold keeps the detail as the finding stores it, with the marks
+  `<role>@<database>`. The digest puts the names back as the alert's own message would, by the instance's policy when
+  the digest is sent: typed under `full`, a held name or its mark otherwise (see [Audit](audit.md)).
 - **Empty days.** Nothing is sent on a day with none.
 - **What does not stop it.** The digest waits out the channel's quiet hours and back-off and counts against its
   `max_per_hour`. A failed digest is tried again on the next pass. An hour missed while pgvigil was down is sent once,
@@ -622,6 +625,15 @@ NOT PROVEN LIVE: no public address and no Slack token in the lab; the proof sign
 - **Secrets stay out of the file and out of the screen.** A webhook URL and an SMTP password come through `env:` or
   `file:`. The UI and the log show a webhook's scheme and host only, never its path or token, and an error text never
   carries the URL.
+- **A failed send's error text is the destination's own answer** (`alert_log`'s error, its key taken out). Slack's
+  is a code alone (`{"ok": false, "error": "<code>"}` in Slack's method pages; pgvigil keeps it only when it reads as
+  a code), so it never carries the sent message. PagerDuty, Opsgenie and Pushover document their errors by status
+  code and a message - Pushover's an `errors` array naming the invalid parameters - and for Azure Monitor the only
+  form seen is the one pgvigil reads (`{"error":{"code","message"}}`, azuremonitor.go's azWords; its Logs Ingestion
+  pages read show no error response); none of the four says whether that message can quote the sent fields, so for
+  those four it is not proven that an error
+  text never carries part of the sent message (a failed sign-in's typed name under `full` included). A generic
+  webhook's answer is not kept; a Zabbix or SMTP server's answer is not judged here.
 - **PagerDuty** (`kind: pagerduty`, `pagerduty: {routing_key: env:PD_KEY}`, migration 0089) sends each alert as its own
   Events API v2 event: firing, escalated and repeat trigger, a recovery resolves, all under one dedup key per instance
   and finding (`pgvigil:<instance>:<finding>`, hashed past 255 bytes), so PagerDuty keeps one incident per finding and

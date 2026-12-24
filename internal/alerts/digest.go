@@ -166,8 +166,36 @@ func digestItems(ctx context.Context, conn *pgxpool.Conn, channel string, since,
 		}
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	// a failed sign-ins finding's held detail stores the marks and the held row its lines' names apart (alert_mark,
+	// 0761); the digest is a send, so the group's newest held row is shown with its own names by the instance's policy
+	// now (held_detail_shown) - the lines it held, even once the rule's window has passed. A row with no names (held
+	// before 0761) shows its stored detail, the marks.
+	for i := range out {
+		g := &out[i]
+		attached := strings.HasSuffix(g.Check, digestAttached)
+		set, ok := strings.CutPrefix(strings.TrimSuffix(g.Check, digestAttached), "pgvigil pgaudit: ")
+		if !ok || !strings.HasPrefix(set, "audit rule: ") || g.Detail == "" {
+			continue
+		}
+		if err := conn.QueryRow(ctx, `SELECT coalesce((SELECT pgvigil.held_detail_shown(h.instance_id, h.detail, h.held_users, h.held_dbs, $4, '{}'::int[])
+		       FROM pgvigil.alert_held h
+		      WHERE h.hold_kind IN ('digest', 'attached') AND (h.hold_kind = 'attached') = $5 AND h.channel = $1
+		        AND h.last_at > $2 AND h.last_at <= $3 AND coalesce(h.instance_name, 'pgvigil') = $6
+		        AND h.source = 'pgvigil pgaudit' AND h.setting = $7
+		      ORDER BY h.last_at DESC LIMIT 1), $8)`,
+			channel, since, now, fullAt(g.Instance), attached, g.Instance, set, g.Detail).Scan(&g.Detail); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
+
+// digestAttached is the words digest_items adds to an attached hold's check.
+const digestAttached = " (attached under a standing alert)"
 
 // digestCapUsed is what the channel sent in the hour before now: its alerts (alert_log, as capHold counts them) and
 // its digests (digest_log), one each.

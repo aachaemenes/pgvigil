@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/logparse"
 	"github.com/aachaemenes/pgvigil/internal/plans"
 	"github.com/aachaemenes/pgvigil/internal/textnow"
@@ -23,14 +24,19 @@ import (
 //
 //	stmt      a statement's text: none = NULL, normalized = the collector's normalized form, full = as stored
 //	stmtjson  a JSON value whose "statement" keys are statement texts (a deadlock's processes): stmt on each
+//	livestmt  a statement read from a PostgreSQL server's log or a live session: under full alone (collect.LiveTextKept);
+//	          another engine's as stmt; stmtkept (a bool column) true: the text is a parsed statement's, stmt's rule
 //	doc       a document that carries statement text whole - a SQL Server plan, a deadlock graph, a blocked-process
 //	          report: full only (the collectors keep these under full only)
 //	pgq, pgplan, pgplantext, pgfmt    a PostgreSQL plan row's query, JSON plan, text plan and format: the plan
 //	          collector's mask (plans.Mask): none = no plan, normalized = every expression normalized
 //	shape     a slow event's statement shape: under none only a procedure's name (the row's obj column) is a shape
 //	obj       the object name the shape rule compares with (kept)
-//	logkind   a log event's kind_of; logdetail its detail (a server message kind keeps it under every policy, an error's
-//	          detail is gone under normalized); logmsg its message (gone under none)
+//	logkind   a log event's kind_of; logdetail its detail (a server message kind keeps it under full and is the road's
+//	          form of its first line, or none, under normalized and none; an error's detail is gone under normalized);
+//	          logmsg its message (gone under none); logroad the row's road_stored mark (dropped: "@logroad"): a
+//	          marked detail is the capture's road form and reads as itself, an unmarked one has no writer at hand and a
+//	          sentence whose writer is bound keeps no detail (collect.RoadDetailAtRead)
 //	inst      the row's instance_id (kept when named, dropped when the tag has no name: "@inst")
 //	keep      true on a row that holds no stored statement text (a union's other branch): its columns stay as read
 //	setval    a session SET's value: kept for a planner setting (the row's planner column), else under full only - the
@@ -42,6 +48,12 @@ import (
 //	fcheck    a finding's check (its setting or check_name); fdetail, fvalue, ffix its detail, value and fix: for a check
 //	          that quotes a statement (findText), the text from the quote on follows the rule, the words before it stay;
 //	          fsummary the Summary's cell lines ("<check>: <value> - <detail>"), each by its check
+//	jobmsg    a job's message - a run's output, a job's last message, a SQL Server history row's message: under none and
+//	          normalized the cell says why in words (jobMessageWords) - a history message too, until the store marks a
+//	          template at capture (a row captured under full holds the filled text)
+//	jobroad   the row's job road ('history' for a SQL Server history row; kept, or dropped when the tag has no name)
+//	fullonly  a cell kept under full only (a custom check's rows, a status check's info: B4): none under normalized and
+//	          none; fullkept its 'kept' flag (false there); keptnote its note (the capture's 'rows not kept' words there)
 //
 // A reply column is tagged in its SQL by its alias, "<name>@<role>"; reply (web.go) applies the rule to every table
 // it sends and gives each column back its name, so the pages read the same keys. A row with no instance to place it
@@ -53,9 +65,13 @@ const textRoleSep = "@"
 
 // textRule is one request's policies, by instance id.
 type textRule struct {
-	byID map[int]string
-	def  string
+	byID     map[int]string
+	engineOf map[int]string // each instance's engine: its statements are normalized by its own engine's rules
+	def      string
 }
+
+// engine is the instance's engine ("" unknown: the stricter rules)
+func (tr *textRule) engine(id int) string { return tr.engineOf[id] }
 
 // policy is the instance's policy NOW: full, normalized or none (an unknown instance: none).
 func (tr *textRule) policy(id int, known bool) string {
@@ -78,9 +94,17 @@ func (tr *textRule) stmt(id int, known bool, v any) any {
 	case "none":
 		return nil
 	case "normalized":
-		return collect.NormalizeSQL(s)
+		return collect.NormalizeSQL(tr.engine(id), s)
 	}
 	return s
+}
+
+// live is a statement from a PostgreSQL server's log or a live session, as the policy shows it now.
+func (tr *textRule) live(id int, known bool, v any) any {
+	if !collect.LiveTextKept(tr.engine(id), tr.policy(id, known)) {
+		return nil
+	}
+	return tr.stmt(id, known, v)
 }
 
 // stmtJSON applies stmt to every "statement" key inside a decoded JSON value (a deadlock's processes: each process's
@@ -130,24 +154,54 @@ func (tr *textRule) allFull() bool {
 // textRuleOf builds the request's rule from its door set: each instance's policy as doorSet.planPolicy reads it (the
 // instance's own, else the file's, else full).
 func (s *Server) textRuleOf(ctx context.Context, ds *doorSet) (*textRule, error) {
-	tr := &textRule{byID: map[int]string{}, def: ds.planPolicy("")}
+	tr := &textRule{byID: map[int]string{}, engineOf: map[int]string{}, def: ds.planPolicy("")}
 	if doorsAllFull(ds) {
 		return tr, nil // every policy full (allFull): no instance read, the names back only
 	}
-	rows, err := s.pool.Query(ctx, `SELECT instance_id, name FROM pgvigil.instances`)
+	rows, err := s.pool.Query(ctx, `SELECT instance_id, name, engine FROM pgvigil.instances`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var name, engine string
+		if err := rows.Scan(&id, &name, &engine); err != nil {
 			return nil, err
 		}
 		tr.byID[id] = ds.planPolicy(name)
+		tr.engineOf[id] = engine
 	}
 	return tr, rows.Err()
+}
+
+// failedLoginArgs are the two arguments of pgvigil.failed_login_shown for this request (0759): whether every instance
+// is under full, else the instances under full NOW. A reader that shows a failed login's user or database passes them,
+// so a name stored under full is its mark once the instance is under normalized or none.
+func (s *Server) failedLoginArgs(ctx context.Context) (bool, []int32, error) {
+	tr, err := s.textRuleOf(ctx, s.doorsNow())
+	if err != nil {
+		return false, nil, err
+	}
+	if tr.allFull() {
+		return true, nil, nil
+	}
+	full := []int32{}
+	for id, p := range tr.byID {
+		if p == "full" {
+			full = append(full, int32(id))
+		}
+	}
+	return false, full, nil
+}
+
+// withFailedLoginArgs appends failedLoginArgs' two values to a reader's arguments.
+func (s *Server) withFailedLoginArgs(r *http.Request, args []any) ([]any, error) {
+	allFull, full, err := s.failedLoginArgs(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]any{}, args...), allFull, full), nil
 }
 
 // doorsAllFull: every instance's policy on this door set is full (each instance's own, the file's default for the rest).
@@ -315,6 +369,24 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 		}
 		kind, _ := at(row, "logkind")
 		kindS, _ := kind.(string)
+		// the row's road mark: its detail is the capture's road form (a missing column or NULL reads as unmarked)
+		road, _ := at(row, "logroad")
+		marked, _ := road.(bool)
+		// the writer the row stored (0079's level, its pid, whether its prefix named a session): an unmarked detail is
+		// read with it as the capture reads a line; a row with no level has no writer at hand
+		var who *logparse.RoadWho
+		if lv, _ := at(row, "loglevel"); lv != nil {
+			if s, ok := lv.(string); ok && s != "" {
+				w := logparse.RoadWho{Level: s}
+				if p, ok := at(row, "logpid"); ok {
+					w.PID, _ = instID(p)
+				}
+				if se, _ := at(row, "logsession"); se == true {
+					w.Session = true
+				}
+				who = &w
+			}
+		}
 		for _, c := range cols {
 			switch c.role {
 			case "stmt":
@@ -324,6 +396,12 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 					continue
 				}
 				row[c.i] = tr.stmt(id, known, row[c.i])
+			case "livestmt":
+				if k, _ := at(row, "stmtkept"); k == true {
+					row[c.i] = tr.stmt(id, known, row[c.i])
+				} else {
+					row[c.i] = tr.live(id, known, row[c.i])
+				}
 			case "doc":
 				row[c.i] = tr.doc(id, known, row[c.i])
 			case "stmtjson":
@@ -345,9 +423,9 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 				}
 				switch c.role {
 				case "fdetail":
-					_, row[c.i] = textnow.Finding(cks, "", str, pol)
+					_, row[c.i] = textnow.Finding(cks, "", str, pol, tr.engine(id))
 				case "fvalue":
-					row[c.i], _ = textnow.Finding(cks, str, "", pol)
+					row[c.i], _ = textnow.Finding(cks, str, "", pol, tr.engine(id))
 				case "ffix":
 					row[c.i] = tr.stmt(id, known, str)
 				}
@@ -377,7 +455,7 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 				if h, _ := at(row, "holder"); h == "session" {
 					if d, ok := row[c.i].(string); ok {
 						if words, query, found := strings.Cut(d, ": "); found {
-							if q, ok := tr.stmt(id, known, query).(string); ok {
+							if q, ok := tr.live(id, known, query).(string); ok {
 								row[c.i] = words + ": " + q
 							} else {
 								row[c.i] = words
@@ -386,21 +464,86 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 					}
 				}
 			case "logmsg":
-				if pol == "none" {
+				// the groups' message: a shape, which masks quoted runs, digits and '@' only. Under normalized a group whose
+				// rows the capture did not all keep shows the road's form of it with no writer at hand, else the cut mark
+				switch {
+				case pol == "none":
 					row[c.i] = nil
+				case pol == "normalized" && !marked:
+					if s, ok := row[c.i].(string); ok {
+						row[c.i] = logparse.RoadCut
+						if f, ok := logparse.RoadFormUnchecked(s); ok {
+							row[c.i] = f
+						}
+					}
+				}
+			case "ckflags":
+				// a checkpoint start line's flags: a session's RAISE LOG can write the sentence with any words, so a word
+				// the server's list does not hold shows as its mark
+				if s, ok := row[c.i].(string); ok {
+					words := strings.Fields(s)
+					for k, w := range words {
+						if !logparse.ClosedWord("checkpoint flag", w) {
+							words[k] = "<flag>"
+						}
+					}
+					row[c.i] = strings.Join(words, " ")
+				}
+			case "fullonly":
+				if pol != "full" {
+					row[c.i] = nil
+				}
+			case "fullkept":
+				if pol != "full" {
+					row[c.i] = false
+				}
+			case "keptnote":
+				if pol != "full" {
+					row[c.i] = "rows not kept: query_text is " + pol // the capture's own words (collect/custom.go)
+				}
+			case "jobmsg":
+				// under normalized a SQL Server history message too: a row captured under full holds the filled text, and
+				// normalized never shows one - a kept template is withheld with it until the store marks templates at capture
+				if pol == "none" || pol == "normalized" {
+					row[c.i] = jobMessageWords(pol)
 				}
 			case "logdetail":
 				switch {
-				// no kind: not a log event's detail (a union's other engine); a message kind: the server's own words
-				case row[c.i] == nil || kindS == "" || logparse.DetailIsMessage(logparse.Kind(kindS)):
+				// no kind: not a log event's detail (a union's other engine)
+				case row[c.i] == nil || kindS == "":
+				// a deadlock's: the server's wait lines, its statements by the setting, no name (collect.DeadlockDetail)
+				case (pol == "normalized" || pol == "none") && kindS == string(logparse.Deadlock):
+					s, _ := row[c.i].(string)
+					row[c.i] = nil
+					if d := collect.DeadlockDetailAtRead(s, pol); d != "" {
+						row[c.i] = d
+					}
+				// a server message kind's detail under normalized and none, and a failed login's under normalized: the
+				// road's form of its first line, as the capture stores it there (collect's roadText), else none - never its
+				// DETAIL, HINT or CONTEXT lines, never a name a detail stored under full quotes (a relation, a role, a
+				// database, an archive command; the normalizer keeps a quoted name as an identifier)
+				case pol != "full" && logparse.DetailIsMessage(logparse.Kind(kindS)),
+					pol == "normalized" && kindS == string(logparse.AuthFail):
+					s, _ := row[c.i].(string)
+					row[c.i] = nil
+					if f, ok := collect.RoadDetailAtReadBy(s, marked, who); ok {
+						row[c.i] = f
+					}
+				// a message kind under full: the server's own words as stored
+				case logparse.DetailIsMessage(logparse.Kind(kindS)):
 				case pol == "none", pol == "normalized" && kindS == "error":
 					row[c.i] = nil
 				case pol == "normalized":
 					if s, ok := row[c.i].(string); ok {
-						row[c.i] = collect.NormalizeSQL(s)
+						row[c.i] = collect.NormalizeSQL(config.EnginePostgres, s) // the PostgreSQL log's detail
 					}
 				}
 			}
+		}
+		// an auto_explain plan comes from the log
+		if src, ok := at(row, "pgsrc"); ok && src == "auto_explain" && !collect.LiveTextKept(config.EnginePostgres, pol) {
+			tr.pgPlan(row, roleAt, "none")
+			continue
 		}
 		tr.pgPlan(row, roleAt, pol)
 	}
@@ -434,6 +577,12 @@ func (tr *textRule) table(t *table, def int, defKnown bool) {
 	}
 }
 
+// jobMessageWords is a job message cell's words where the policy keeps no message (B2: the pages say why no message
+// shows).
+func jobMessageWords(pol string) string {
+	return `(not kept: this instance's query_text policy is "` + pol + `")`
+}
+
 // pgPlan applies the plan collector's mask (plans.Mask) to a row's PostgreSQL plan columns (pgq, pgplan, pgplantext,
 // pgfmt), the capture's rule: none keeps no plan, normalized masks every expression and the query.
 func (tr *textRule) pgPlan(row []any, roleAt map[string]int, pol string) {
@@ -450,7 +599,7 @@ func (tr *textRule) pgPlan(row []any, roleAt map[string]int, pol string) {
 			if pol == "none" {
 				row[iq] = nil
 			} else {
-				row[iq] = collect.NormalizeSQL(q)
+				row[iq] = collect.NormalizeSQL(config.EnginePostgres, q) // a PostgreSQL plan's query
 			}
 		}
 		return
@@ -576,6 +725,19 @@ func markText(sql string, t *table) {
 // alerts.SetTextPolicy).
 func (s *Server) TextPolicy(name string) string { return s.doorsNow().planPolicy(name) }
 
+// TextEngine is an instance's engine as this server's doors hold it now ("" for one they do not hold: the stricter
+// rules), for the alert sends' normalizing (alerts.SetTextEngine).
+func (s *Server) TextEngine(name string) string {
+	ds := s.doorsNow()
+	if _, ok := ds.MS[name]; ok {
+		return config.EngineSQLServer
+	}
+	if _, ok := ds.PG[name]; ok {
+		return config.EnginePostgres
+	}
+	return ""
+}
+
 // textNoneWords: why EXPLAIN, EXPLAIN ANALYZE, the index suggestion and its planner check are off for an instance
 // whose policy is none now (decision T4): they would show or use a statement's text, the text stored before included.
 const textNoneWords = `off: this instance's query_text policy is "none": no statement text is shown or used, the text stored before included (EXPLAIN, EXPLAIN ANALYZE and the index suggestion read it)`
@@ -587,6 +749,9 @@ const textNormalizedHypoWords = `off: this instance's query_text policy is "norm
 // errTextNone is textNoneWords as a refusal.
 var errTextNone = errors.New(textNoneWords)
 
+// errTextLogPlan: the plan asked for came from the server's log, and the policy now shows none (collect.LiveTextKept).
+var errTextLogPlan = errors.New(`off: this instance's query_text policy is "normalized", and the plan of this statement came from the server's log (auto_explain), of which no statement or plan is shown: EXPLAIN the statement on Plans, then the suggestion reads that plan`)
+
 // storeTextWords: the Custom reports page's line while an instance's policy is not full (decision T3: the store
 // report is the admin's own door, docs/security.html).
-const storeTextWords = "A store report reads stored statement text whatever an instance's query_text policy is now: its SQL reads the repository's tables as the reports login (an admin's grant), not through the pages' rule (docs/security.html)."
+const storeTextWords = "A store report reads stored statement text, and a failed sign-in's user and database names, as they were stored, whatever an instance's query_text policy is now: its SQL reads the repository's tables as the reports login (an admin's grant), not through the pages' rule (docs/security.html)."

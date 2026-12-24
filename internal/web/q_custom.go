@@ -21,7 +21,8 @@ SELECT f.instance_id, f.severity, 'custom' AS check_name, substr(f.setting, 14) 
 // sqlCustomChecks is the instance's present checks with their latest run, the worst first.
 const sqlCustomChecks = `
 SELECT check_name, description, sql, every_secs, rule, value_column, compare, warning, critical, targets, first_seen,
-       last_run, status, value, row_count, columns, rows, rows_kept, error, note, duration_ms, overdue
+       last_run, status, value, row_count, columns, rows AS "rows@fullonly", rows_kept AS "rows_kept@fullkept", error,
+       note AS "note@keptnote", duration_ms, overdue
   FROM pgvigil.custom_status
  WHERE instance_id = $1
  ORDER BY CASE WHEN status = 'critical' THEN 0 WHEN status = 'error' THEN 1 WHEN status = 'warning' THEN 2
@@ -50,7 +51,7 @@ const sqlCustomFleet = `SELECT EXISTS (SELECT 1 FROM pgvigil.instances WHERE eng
 
 // sqlCustomStatusRows is each status check's current rows on the instance (DBA Dash's custom check, ST6b: 0269), the
 // worst first
-const sqlCustomStatusRows = `SELECT check_name, test, context, status, info, snapshot_at FROM pgvigil.custom_status_rows
+const sqlCustomStatusRows = `SELECT check_name, test, context, status, info AS "info@fullonly", snapshot_at FROM pgvigil.custom_status_rows
  WHERE instance_id = $1 ORDER BY check_name, status, test, context`
 
 // Custom serves one instance's Custom tab, or the fleet's Custom report without instance.

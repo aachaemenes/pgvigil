@@ -62,14 +62,15 @@
     <thead><tr><th scope="col"><code>query_text</code> now</th><th scope="col">Keeps from now on</th><th scope="col">Shows of the text kept before, from v0.4.0</th></tr></thead>
     <tbody>
       <tr><th scope="row"><code>full</code></th><td>the text as is</td><td>the text as it was kept</td></tr>
-      <tr><th scope="row"><code>normalized</code></th><td>the text with every literal replaced</td><td>the text with its literals replaced</td></tr>
+      <tr><th scope="row"><code>normalized</code></th><td>the text with every literal replaced; of a PostgreSQL server's log and live sessions none</td><td>the same: the literals replaced, none of the log's and the live sessions'</td></tr>
       <tr><th scope="row"><code>none</code></th><td>no text</td><td>none of it</td></tr>
     </tbody>
   </table>
   <ul class="list">
     <li>Without <code>-config</code> the MCP door will know no setting and will read every instance as keeping no text. It will return no statement text, plan or deadlock graph, and its log will say so and name <code>-config</code>.</li>
-    <li>Two cases will be the admin's own.<ul>
+    <li>Three cases will be the admin's own.<ul>
       <li>A custom report on the store will run its own SQL as the reports login and read the stored text as it was kept. The Custom reports page will say so while any instance keeps less than the full text.</li>
+      <li>The Grafana dashboards read the store by their own login and show the text as it was kept.</li>
       <li>A report mail rendered before a change will be sent as it was rendered.</li>
     </ul></li>
   </ul>

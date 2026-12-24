@@ -12,7 +12,8 @@ package web
 //   GET  /api/jobs/steps?instance=N&job=J[&run=R]   pgAgent's step log: per step its outcomes and durations in the
 //                                            range, and the step runs (of one run with run=)
 //   GET  /api/jobs/exclusions?instance=N     the live exclusions that take the instance's jobs, and whether they can be
-//                                            written; POST: add one or end one (import_job_exclusion)
+//                                            written; POST: add one, end one, or replace one - an edit, the
+//                                            old row ended and its successor named (import_job_exclusion)
 //
 // The job actions are off by default: a PostgreSQL instance's 'actions:' list names job_stop, job_start, job_enable and
 // job_disable, each on its own (the
@@ -122,7 +123,13 @@ func (s *Server) toggleOffFor(ctx context.Context, kind, auditOff string) string
 	return toggleAuditOff(ctx, s.actions.audit, true)
 }
 
-const sqlJobsRunning = `SELECT * FROM pgvigil.pg_jobs_running($1)`
+// sqlJobsRunning: the runs still running, the command read by the instance's statement-text policy now (the request's
+// instance= places the row): a run keeps the command it was stored with, so a move to none must not send it whole.
+const sqlJobsRunning = `
+SELECT scheduler, job_id, job_name, run_id, job_pid, datname, run_as, command AS "command@stmt", status, start_time,
+       running_secs, avg_secs, ok_runs, max_secs, estimated_end, over_average, current_step, current_step_start, read_at,
+       active, excluded_by
+  FROM pgvigil.pg_jobs_running($1)`
 
 const sqlJobActionsLog = `
 SELECT action_id, at, ui_user, client, action, target AS job, target_id, pid, backend_start, target_user, reason, outcome, detail, statement
@@ -370,7 +377,7 @@ SELECT s.step_id, (array_agg(s.step_name ORDER BY s.start_time DESC))[1] AS step
  ORDER BY s.step_id`
 
 const sqlJobStepRuns = `
-SELECT s.run_id, s.step_log_id, s.step_id, s.step_name, s.status, s.result, s.start_time, s.end_time, s.duration_secs, s.output
+SELECT s.run_id, s.step_log_id, s.step_id, s.step_name, s.status, s.result, s.start_time, s.end_time, s.duration_secs, s.output AS "output@jobmsg"
   FROM pgvigil.job_step_runs s
  WHERE s.instance_id = $1 AND s.job_id = $4
    AND CASE WHEN $5::bigint IS NULL THEN s.start_time >= $2 AND s.start_time < $3 ELSE s.run_id = $5 END
@@ -405,7 +412,7 @@ func (s *Server) JobSteps(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// JobExclusions is GET (the list) and POST (add or end) /api/jobs/exclusions.
+// JobExclusions is GET (the list) and POST (add, end or replace) /api/jobs/exclusions.
 func (s *Server) JobExclusions(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		s.jobExclusionWrite(w, r)
@@ -424,7 +431,9 @@ func (s *Server) JobExclusions(w http.ResponseWriter, r *http.Request) {
 		out["demo"] = s.demo != nil // the page reads the door from GET /api/ack; this says which reason it lacks when that read fails
 	}
 	out["can"] = s.roleCan(r) // the session's role (B24f): a job exclusion needs admin
-	out["exclusions"], err = s.query(r.Context(), `SELECT * FROM pgvigil.job_exclusion_rows($1)`, id)
+	// each exclusion's state on this instance (0741 4c): applied by a read, waiting for the next, or no result here
+	out["exclusions"], err = s.query(r.Context(), `SELECT r.*, pgvigil.job_exclusion_applied($1, r.exclusion_id, r.match_on) AS applied
+  FROM pgvigil.job_exclusion_rows($1) r`, id)
 	s.reply(w, r, out, err)
 }
 

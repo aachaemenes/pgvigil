@@ -5,15 +5,69 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/export"
+	"github.com/aachaemenes/pgvigil/internal/repo"
 )
+
+// exportTextPolicy is each instance's query_text policy as it stands at the export, by name, as serve's doors read
+// it: pgvigil.yaml's instances their own, the page's (Admin > Instances) merged the way serve merges them, any other
+// instance the file's default. When the page's list cannot be read on the export's login, an instance the file does
+// not name takes "none" (fail closed: a page instance set to none must not leave under the file's full), said in one
+// line. Read only when the export carries text (the export road, form (a)).
+func exportTextPolicy(ctx context.Context, cfg *config.Config, dsn string, errw io.Writer) func(string) string {
+	own := queryTextByName(cfg)
+	rest := cfg.QueryText
+	if rest == "" {
+		rest = config.DefaultQueryText
+	}
+	r, err := repo.Open(ctx, dsn)
+	if err == nil {
+		var page []config.PageInstance
+		if page, _, err = r.Inventory(ctx); err == nil {
+			all, _ := config.Merge(cfg.Instances, page, cfg.QueryText, config.CounterEdits{})
+			merged := map[string]bool{}
+			for _, in := range all {
+				merged[in.Name] = true
+				if own[in.Name] == "" {
+					own[in.Name] = in.QueryText
+				}
+			}
+			// a page row the merge leaves out (disabled, or refused by a rule) keeps its own setting, as serve's doors
+			// read it (pageDoors): its history in the store is withheld on the pages by it
+			for _, p := range page {
+				if own[p.Name] != "" || merged[p.Name] {
+					continue
+				}
+				if ps, perr := config.ParsePageSettings(p.SettingsRaw); perr == nil && ps.QueryText != "" {
+					own[p.Name] = ps.QueryText
+				}
+			}
+		}
+		r.Close()
+	}
+	if err != nil {
+		rest = "none"
+		_, _ = fmt.Fprintf(errw, "export: the page's instances could not be read (%v): the text of an instance pgvigil.yaml does not name leaves as under query_text none\n", oneLineErr(err))
+	}
+	return func(name string) string {
+		if q := own[name]; q != "" {
+			return q
+		}
+		return rest
+	}
+}
+
+// oneLineErr is an error's words on one line.
+func oneLineErr(err error) string { return strings.Join(strings.Fields(err.Error()), " ") }
 
 // runExport is the repository's read-only export to Parquet (docs/parquet-export.md): one set of files and one
 // manifest per clock hour, to a folder, an S3 bucket or an Azure Blob container, for a consumer outside pgvigil.
@@ -84,6 +138,9 @@ func runExport(ctx context.Context, _ *slog.Logger, args []string) error {
 	c := export.Config{Name: e.Name, DSN: e.DSN(), StateDir: e.StateDir, Dest: dest, Settle: e.Settle(), MaxAge: e.MaxAge(),
 		FinalAfter: e.FinalAfter(), PerRun: e.PerRun(), MaxBytes: e.MaxBytes(), Timeout: e.Timeout(), Carry: e.Carry,
 		Exclude: e.Tables.Exclude, ConfigPath: *path, NoRecord: *out != "", Version: version, Out: os.Stdout, Err: os.Stderr}
+	if !*list && !*plan && !*status && !*off && slices.Contains(e.Carry, export.CarryText) {
+		c.TextPolicy = exportTextPolicy(ctx, cfg, e.DSN(), os.Stderr)
+	}
 	switch {
 	case *list:
 		return export.List(ctx, c, *asJSON)

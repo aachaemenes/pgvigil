@@ -153,6 +153,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	// TEXT-NOW: the watchdog's alert sends follow the file's query_text policies from their first pass (srv.TextPolicy,
 	// which adds the page instances, replaces this once the web server is open)
 	alerts.SetTextPolicy(alerts.PolicyOfConfig(cfg.QueryText, queryTextByName(cfg)))
+	alerts.SetTextEngine(alerts.EngineOfConfig(engineByName(cfg)))
 	if ast, aerr := alerts.LoadFile(*path); aerr == nil && len(ast.Channels) > 0 {
 		adsn := ast.DSN()
 		if adsn == "" {
@@ -261,6 +262,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	srv.SetPlans(pc)
 	// TEXT-NOW: serve's alert sends follow each instance's query_text policy as its doors hold it now (page instances too)
 	alerts.SetTextPolicy(srv.TextPolicy)
+	alerts.SetTextEngine(srv.TextEngine)
 	// task 414: the histogram and fragmentation switches of the file's SQL Server instances (off by default)
 	idc := web.IndexDepthConfig{Gates: map[string]web.IndexDepthGate{}}
 	for _, in := range cfg.Instances {

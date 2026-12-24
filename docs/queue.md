@@ -136,7 +136,10 @@ A community run's result is stored for its asker as its sets (columns and rows),
 8 MB ends **failed** with words, its result not kept. It is cleared after it is read, or after an hour; under the
 collector's `cq.result_keep: 7d` it is kept 7 days, read or not, and every pgvigil user can read it. The request's
 own row (who, when, what, how it ended) is kept: a read's and every refused one's for 7 days, an action's as the
-actions log is.
+actions log is. A run whose result the instance's `query_text` policy withholds (a community tool the census does not
+class, under `normalized` or `none`) ends with no row count: the request's `rows_out` is NULL, 'not shown: the run's
+result was withheld', never a 0 that would read as a run that found nothing, in the export and in any report on the
+store alike; the run's audit row (the custom report log) keeps its real count.
 
 Every text in a stored result is masked BEFORE it is stored, with the credential mask the collector puts on the
 statements it stores; among its forms: a sqlcmd, bcp, osql or isql `-P`, `PASSWORD = '...'`, `SECRET = '...'`, a

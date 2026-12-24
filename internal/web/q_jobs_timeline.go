@@ -78,8 +78,8 @@ WITH runs AS (
 )`
 
 const sqlTimelineList = sqlTimelineRuns + `
-SELECT instance_id, instance, engine, scheduler, job_id, job, start_time, end_time, duration_s, outcome, failed_step,
-       message, run_id
+SELECT instance_id AS "instance_id@inst", instance, engine, scheduler, job_id, job, start_time, end_time, duration_s, outcome,
+       failed_step, message AS "message@jobmsg", CASE WHEN engine = 'sqlserver' THEN 'history' END AS "@jobroad", run_id
   FROM w
  ORDER BY start_time DESC
  LIMIT 5000`
@@ -91,7 +91,7 @@ SELECT count(*) AS matched, least(count(*), 5000) AS listed FROM w`
 const sqlTimelineSteps = `
 SELECT r.step_id, r.step_name, r.snapshot_at AS start_time,
        r.snapshot_at + make_interval(secs => coalesce(r.duration_s, 0)) AS end_time, r.duration_s,
-       ` + msOutcome + ` AS outcome, left(r.message, 300) AS message
+       ` + msOutcome + ` AS outcome, left(r.message, 300) AS "message@jobmsg"
   FROM pgvigil.mssql_job_runs r
  WHERE r.instance_id = $1 AND r.job_id = $4 AND r.step_id > 0
    AND r.snapshot_at > $2::timestamptz - interval '7 days' AND r.snapshot_at <= $3

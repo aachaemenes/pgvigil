@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/dbadash"
 	"github.com/aachaemenes/pgvigil/internal/textnow"
 )
@@ -290,7 +291,7 @@ func dbadashStatement(mode, st string) any {
 	case "full":
 		return st
 	case "normalized":
-		return collect.NormalizeSQL(st)
+		return collect.NormalizeSQL(config.EngineSQLServer, st) // DBA Dash's statements are SQL Server's
 	}
 	return textnow.NotShown
 }

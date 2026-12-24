@@ -323,12 +323,18 @@ func ScanAudit(r io.Reader, loc *time.Location, fn func(AuditEntry)) error {
 		default:
 			m := prefixRE.FindStringSubmatch(line)
 			if cur != nil {
-				emit(false, m != nil && auditFollows(m[7]) && m[6] == strconv.Itoa(cur.PID))
+				emit(false, m != nil && auditFollows(m[6]) && m[5] == strconv.Itoa(cur.PID))
 			}
 			if m == nil {
 				break
 			}
-			first := stripSQLState(m[8])
+			// a pgaudit row is written by a session that signed in: its user and database are the split at the
+			// first '@' (the log readers' store-side split, collect.FailedLoginNames, does not reach these rows)
+			user, dbname, _, _, ok := splitSpan(m[4])
+			if !ok {
+				break
+			}
+			first := stripSQLState(spanCodes.Replace(m[7]))
 			if !strings.HasPrefix(first, auditPrefix) {
 				break
 			}
@@ -336,11 +342,11 @@ func ScanAudit(r io.Reader, loc *time.Location, fn func(AuditEntry)) error {
 			if !ok {
 				break
 			}
-			pid, _ := strconv.Atoi(m[6])
-			cur = &AuditEntry{At: at, Client: m[3], User: m[4], Database: m[5], PID: pid, Oversize: long,
-				Key: m[1] + " " + m[2] + "|" + m[7] + "|" + m[6] + "|" + first}
+			pid, _ := strconv.Atoi(m[5])
+			cur = &AuditEntry{At: at, Client: m[3], User: user, Database: dbname, PID: pid, Oversize: long,
+				Key: m[1] + " " + m[2] + "|" + m[6] + "|" + m[5] + "|" + first}
 			if long { // the key is the first line's: of an oversize one, the part kept
-				cur.Key = m[1] + " " + m[2] + "|" + m[7] + "|" + m[6] + "|" + first[:min(len(first), 512)]
+				cur.Key = m[1] + " " + m[2] + "|" + m[6] + "|" + m[5] + "|" + first[:min(len(first), 512)]
 			}
 			msg.Reset()
 			msg.WriteString(first)

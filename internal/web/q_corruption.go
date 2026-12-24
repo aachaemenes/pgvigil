@@ -23,12 +23,19 @@ SELECT f.instance_id, f.severity, 'corruption: ' || f.setting, f.value, f.at, f.
 const sqlCorruptionSummary = `
 SELECT s.* FROM pgvigil.corruption_summary s WHERE s.instance_id = $1`
 
-// sqlCorruptionEvents is the newest 500 corruption events of 30 days, newest first.
+// sqlCorruptionEvents is the newest 500 corruption events of 30 days, newest first: the view corruption_events' columns
+// (0023) read from log_events itself, so the message and the detail carry the read rule's tags with the row's road mark
+// and writer - a detail stored under full shows only the form of its first line under normalized and none.
 const sqlCorruptionEvents = `
-SELECT e.at, e.class, e.message, e.relation_path, e.datname, e.usename, e.pid, e.statement AS "statement@stmt", e.detail, e.source
-  FROM pgvigil.corruption_events e
- WHERE e.instance_id = $1 AND e.at > now() - interval '30 days'
- ORDER BY e.at DESC
+SELECT e.snapshot_at AS at, pgvigil.corruption_class(e.detail) AS class,
+       split_part(e.detail, E'\n', 1) AS "message@logdetail",
+       substring(e.detail FROM '"?((?:base|global|pg_tblspc)/[0-9/_a-zA-Z.]+)"?') AS relation_path,
+       e.datname, e.usename, e.pid, e.statement AS "statement@livestmt", e.detail AS "detail@logdetail", e.source,
+       e.kind AS "@logkind", e.road_stored AS "@logroad", e.level AS "@loglevel", e.pid AS "@logpid",
+       (coalesce(e.usename, '') <> '' OR coalesce(e.datname, '') <> '' OR coalesce(e.client, '') <> '') AS "@logsession"
+  FROM pgvigil.log_events e
+ WHERE e.kind = 'corruption' AND e.instance_id = $1 AND e.snapshot_at > now() - interval '30 days'
+ ORDER BY e.snapshot_at DESC
  LIMIT 500`
 
 // sqlCorruptionAmcheck is amcheck's newest run per database and check.

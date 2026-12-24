@@ -9,7 +9,7 @@ export interface RequestEnd {
   asked_at?: string; expires_at?: string; taken_host?: string; taken_at?: string; done_at?: string;
   outcome?: string; refusal?: string; rows?: number; duration_ms?: number; cleared?: boolean;
   // cut: the stored result was cut to queue mode's 8 MB, in the collector's words
-  result?: { sets?: ResultSet[]; declined?: boolean; error?: string; duration_ms?: number; params?: unknown; help?: Record<string, string>; cut?: string } | null;
+  result?: { sets?: ResultSet[]; declined?: boolean; withheld?: string; error?: string; duration_ms?: number; params?: unknown; help?: Record<string, string>; cut?: string } | null;
 }
 
 // sentence: an end's words closed with a stop, so ' Request <n>.' after them starts a sentence of its own (the
@@ -40,6 +40,6 @@ export function asRun(e: RequestEnd, instance: string, engine: string): Instance
   const sets = (r.sets ?? []).map(s => r.cut ? { ...s, truncated: false } : s);
   return {
     instance, engine, outcome, rows: e.rows ?? 0, duration_ms: e.duration_ms ?? r.duration_ms ?? 0, sets,
-    declined: r.declined, error: e.state === 'done' ? (r.error || undefined) : (e.refusal || e.outcome || r.error || undefined),
+    declined: r.declined, withheld: r.withheld || undefined, error: e.state === 'done' ? (r.error || undefined) : (e.refusal || e.outcome || r.error || undefined),
   };
 }

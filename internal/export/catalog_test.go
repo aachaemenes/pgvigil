@@ -220,7 +220,7 @@ func TestEveryMigrationTableIsClassed(t *testing.T) {
 // only with a carry. And a table an import rewrites after its row's hour is state: a window's final pass is at 24 h.
 func TestHeldByDefault(t *testing.T) {
 	held := map[string][]string{
-		"alert_held":              {"detail"},                                           // a plan finding's detail quotes its statement
+		"alert_held":              {"detail", "held_users", "held_dbs"},                 // a plan finding's detail quotes its statement; a held failed sign-in's names as typed
 		"mssql_db_confcheck":      {"scoped_note"},                                      // 'not read: ' and the server's error
 		"mssql_replication_state": {"status_text", "error_text"},                        // the agents' history and error words
 		"mssql_xe_modules":        {"login_name", "host_name"},                          // who ran a module, from where

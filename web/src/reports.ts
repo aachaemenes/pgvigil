@@ -7,6 +7,7 @@
 // and the PostgreSQL table sizes /api/tablesize, as their own pages do.
 import { get, Row, rowsOf, Table } from './api';
 import { lineChart, ringChart, Slice } from './chart';
+import { deadlockKey } from './deadlock_signature';
 import { deadlockSvg, DlGraph, graphFromRows, graphFromXml } from './deadlock_graph';
 import { hrefWith } from './dbinfo';
 import { fleet, tagsOf, tagWords, inTagScope } from './fleet';
@@ -170,25 +171,6 @@ interface Dl {
   victim: Proc | undefined; sessions: number;
 }
 
-// the shape of a deadlock, stable over its occurrences (DBA Dash's signature: the code involved, the objects and the
-// lock modes; spids, times, hosts, logins and literal values left out), as 0x and 16 hex digits
-const normSql = (s: string) => s.replace(/'(?:[^']|'')*'/g, '?').replace(/\b\d+(\.\d+)?\b/g, '?').replace(/\s+/g, ' ').trim().toLowerCase();
-// a lock's name without what changes on every occurrence: PostgreSQL names a row lock by its transaction ('transaction
-// 745') or its tuple ('tuple (0,2) of relation 16384 of database 5'); a relation's or a database's OID stays
-const normName = (s: string) => s.replace(/\btransaction \d+/g, 'transaction ?').replace(/\btuple \(\d+,\d+\)/g, 'tuple (?)').toLowerCase();
-function fnv(s: string, seed: number): number {
-  let h = seed >>> 0;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-  return h >>> 0;
-}
-export function deadlockSignature(processes: Proc[], resources: Row[]): string {
-  const parts: string[] = [];
-  for (const p of processes) parts.push(`process|${p.proc ? text(p.proc).toLowerCase() : normSql(text(p.statement))}|isolation=${text(p.isolation).toLowerCase()}|victim=${p.victim === true}|wants=${text(p.waits_mode)} on ${normName(text(p.waits_on))}|relation=${text(p.relation).toLowerCase()}`);
-  for (const r of resources) parts.push(`resource|${text(r.type)}|object=${normName(text(r.object))}|index=${text(r.index).toLowerCase()}|mode=${text(r.mode)}`);
-  const s = parts.sort().join('\n');
-  return '0x' + [fnv(s, 0x811c9dc5), fnv(s, 0x050c5d1f)].map(h => h.toString(16).toUpperCase().padStart(8, '0')).join('');
-}
-
 const PG_DEADLOCK_INSTANCES = 25;
 async function loadDeadlocks(ctx: Ctx, s: Scope): Promise<{ list: Dl[]; notes: string[] }> {
   const w = window_(ctx);
@@ -202,8 +184,7 @@ async function loadDeadlocks(ctx: Ctx, s: Scope): Promise<{ list: Dl[]; notes: s
     const objects = engine === 'postgres'
       ? [...new Set(procs.map(p => text(p.relation)).filter(Boolean))].sort().join(', ') || text(r.relations)
       : [...new Set(procs.map(p => text(p.waits_on)).concat(res.map(x => text(x.object))).filter(Boolean))].sort().join(', ') || text(r.object_names);
-    // a deadlock whose processes were not taken apart is its own row, never one signature for all of them
-    const signature = procs.length ? deadlockSignature(procs, res) : `not parsed (${engine === 'sqlserver' ? 'SQL Server' : 'PostgreSQL'} ${text(r.event_key).slice(0, 12)})`;
+    const signature = deadlockKey(engine, procs, res, text(r.event_key));
     list.push({ n: 0, instance_id: Number(r.instance_id), instance: text(r.instance), engine, event_at: text(r.event_at), event_key: text(r.event_key),
       has_graph: r.has_graph === true, processes: procs, resources: res, signature, objects,
       procedures: [...new Set(procs.map(p => text(p.proc)).filter(Boolean))].sort().join(', '),
@@ -258,7 +239,7 @@ async function graphPanel(ctx: Ctx, d: Dl, panel: HTMLElement) {
   panel.replaceChildren(el('h4', { tabindex: '-1' }, `Deadlock #${d.n}: ${d.instance}, ${fmtTime(d.event_at)}`),
     el('p', { class: 'meta' }, `${d.processes.length} process(es), victim ${d.victim ? text(d.victim.spid ?? d.victim.process) : 'not named'}; signature ${d.signature}. `,
       el('a', { href: href(ctx, { tab, instance: d.instance_id, tag: undefined }) }, 'The instance\'s Deadlocks tab'), ' ', save),
-    g ? el('div', { class: 'deadlock-graph-box grid-wrap', tabindex: '0' }, deadlockSvg(g)) : el('p', { class: 'empty' }, 'No process to draw: the deadlock\'s detail is not stored (the query_text policy).'));
+    g ? el('div', { class: 'deadlock-graph-box grid-wrap', tabindex: '0' }, deadlockSvg(g)) : el('p', { class: 'empty' }, 'No process to draw: the deadlock\'s detail is not stored under this setting (query_text), or was cut short.'));
   (panel.firstElementChild as HTMLElement).focus();
 }
 

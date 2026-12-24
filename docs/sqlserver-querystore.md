@@ -62,6 +62,12 @@ The instance's `query_text` policy applies before anything leaves the collector:
 | `normalized` | literals replaced by `?`, comments dropped | not stored: a showplan carries the statement and the compiled parameter values |
 | `none` | not stored | not stored |
 
+Under `normalized` SQL Server's text is read by T-SQL's own rules, everywhere pgvigil stores or shows it (the
+collectors, DBA Dash's import, the findings and their alerts, the pages): a `[...]` name (`]]` a `]` inside it) is kept
+whole, and a double-quoted run is cut to `?` like a string - under `QUOTED_IDENTIFIER OFF` it is one, and pgvigil
+reads no session setting to tell. The cost: two statements that differ only in a double-quoted name fold into one
+shape and one history key.
+
 The query hash and the plan hash are SQL Server's own and are stored under every policy; they carry no text. A policy tightened later takes effect at each database's next read: the stored query texts are replaced, and every plan XML stored for the database under the wider policy is dropped (its download then answers 404). Under `normalized` and `none` the collector still reads a plan's XML from the server once a day to look at it, and discards it.
 
 ## The Query Store tab

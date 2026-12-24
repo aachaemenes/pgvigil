@@ -299,21 +299,58 @@ const exclCols = (endWhy: (r: Row) => string, after: () => void, noteOf: (r: Row
   { key: 'level', fmt: v => v === 'root' ? 'every instance' : 'this instance' },
   { key: 'match_on', label: 'on' }, { key: 'pattern', fmt: v => el('code', {}, text(v)) },
   { key: 'jobs_taken', label: 'jobs it takes here', num: true, fmt: fmtNum }, { key: 'jobs', label: 'which', wide: true },
+  // its state on this instance (0741 4c): applied by a read, waiting for the next, or no result here
+  { key: 'applied', label: 'on this instance', wide: true },
   { key: 'note', wide: true }, { key: 'created_by', label: 'by' }, { key: 'created_at', label: 'since', fmt: fmtTime },
   {
-    key: 'exclusion_id', label: 'end', fmt: (v, r) => {
+    key: 'exclusion_id', label: 'end or change', fmt: (v, r) => {
       const b = el('button', { type: 'button', style: 'font-size:12px;padding:0 .4rem' }, 'End');
       const why = endWhy(r);
+      // off: End stands off with its reason, as before; Change is drawn only where End is on (the same write)
       if (why) { offBeside(b, why, noteOf(r)); return needControl(b, 'jobs/exclusions'); }
       b.setAttribute('aria-label', `End exclusion ${text(v)}`);
       b.addEventListener('click', async () => {
         b.textContent = '...';
         try { await post('jobs/exclusions', { op: 'end', exclusion_id: Number(v) }); after(); } catch (e) { b.replaceWith(errorBox(e)); }
       });
-      return needControl(b, 'jobs/exclusions');   // the role (B24f): a job exclusion needs admin
+      const cell = el('span', {}, needControl(b, 'jobs/exclusions'), ' ', changeControl(Number(v), r, after));   // the role (B24f): a job exclusion needs admin
+      return cell;
     },
   },
 ];
+
+// changeControl: an edit of one exclusion - its field, pattern and note - sent as ONE replace: the server ends this row
+// and names the new one its successor, so the jobs it took stay left out until each instance's next jobs read applies
+// the new one; the level and the instance stay the row's (the server does not read them from an edit)
+function changeControl(id: number, r: Row, after: () => void): HTMLElement {
+  const b = needControl(el('button', { type: 'button', style: 'font-size:12px;padding:0 .4rem', 'aria-label': `Change exclusion ${id}` }, 'Change'), 'jobs/exclusions');
+  b.addEventListener('click', () => {
+    const on = el('select', { 'aria-label': 'match on' }, el('option', { value: 'name' }, 'the job\'s name'), el('option', { value: 'command' }, 'the job\'s command'));
+    on.value = String(r.match_on ?? 'name');
+    const pat = el('input', { type: 'text', maxlength: '300', 'aria-label': 'pattern', autocomplete: 'off' });
+    pat.value = String(r.pattern ?? '');
+    const note = el('input', { type: 'text', maxlength: '500', 'aria-label': 'note', placeholder: 'why (optional)' });
+    note.value = r.note == null ? '' : String(r.note);
+    const save = el('button', { type: 'submit' }, 'Save');
+    const cancel = el('button', { type: 'button' }, 'Cancel');
+    const msg = el('span', { class: 'meta', role: 'status' });
+    const f = el('form', { class: 'excl-change' }, on, ' like ', pat, ' ', note, ' ', save, ' ', cancel, ' ', msg);
+    cancel.addEventListener('click', () => { f.replaceWith(b); b.focus(); });
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      msg.textContent = 'Writing...';
+      try {
+        await post('jobs/exclusions', { op: 'replace', exclusion_id: id, match_on: on.value, pattern: pat.value, note: note.value });
+        after();
+      } catch (e) {
+        msg.replaceChildren(badge('not changed', 'warn'), ' ', e instanceof Error ? e.message : String(e));
+      }
+    });
+    b.replaceWith(f);
+    pat.focus();
+  });
+  return b;
+}
 
 // the form that adds an exclusion
 // rootWhy: why an exclusion on every instance is not added here ('' = it is). Then 'every instance' is natively
@@ -442,6 +479,7 @@ export async function jobsRunningPanel(ctx: Ctx, stopNote?: HTMLElement): Promis
     const noteOf = (r: Row) => r.level === 'root' && rootOff ? rootOff : exclOff;
     box.append(
       el('p', { class: 'meta' }, 'A job whose name or command is like a pattern (* any text, ? one character, any case) is left out of the job checks: its status, the Summary\'s Jobs cell, the overview\'s failed-job check and the job findings. The grids still list it and its runs.'),
+      el('p', { class: 'meta' }, 'A pattern is stored, listed and exported as typed: write a job\'s words, never a person\'s data or a password. Adding, changing or ending one takes the admin role. A command pattern takes a job at the instance\'s next jobs read; under query_text none an admin can still test one against a command pgvigil does not store, by adding it and reading which jobs it took.'),
       grid(ex_, exclCols(endWhy, redraw, noteOf), 'No exclusion: every pg_cron and pgAgent job is checked.'),
       ...(rootOff ? [rootOff] : []),
       instWhy ? exclOff! : exclusionForm(ctx, redraw, rootWhy));

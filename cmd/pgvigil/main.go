@@ -401,6 +401,7 @@ func runScheduler(ctx context.Context, log *slog.Logger, args []string) error {
 	}()
 	// TEXT-NOW: the alert sends follow each instance's query_text policy as the file states it now
 	alerts.SetTextPolicy(alerts.PolicyOfConfig(cfg.QueryText, queryTextByName(cfg)))
+	alerts.SetTextEngine(alerts.EngineOfConfig(engineByName(cfg)))
 	go func() {
 		if err := alerts.Run(ctx, log, alertsDSN, ast.Channels); err != nil {
 			log.Warn("alert loop stopped", "err", err)
@@ -454,6 +455,16 @@ func queryTextByName(cfg *config.Config) map[string]string {
 	m := map[string]string{}
 	for _, in := range cfg.Instances {
 		m[in.Name] = in.QueryText
+	}
+	return m
+}
+
+// engineByName is the file's instances' engines, by name (the alert sends normalize a quoted statement by its own
+// engine's rules; an instance the file does not name reads "", the stricter rules).
+func engineByName(cfg *config.Config) map[string]string {
+	m := map[string]string{}
+	for _, in := range cfg.Instances {
+		m[in.Name] = in.Engine
 	}
 	return m
 }

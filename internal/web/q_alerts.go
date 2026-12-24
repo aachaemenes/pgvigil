@@ -140,7 +140,9 @@ SELECT DISTINCT ON (fx.finding_key) fx.finding_key, fx.fix AS "fix@ffix", fx.sug
  WHERE fx.fix IS NOT NULL OR fx.suggested IS NOT NULL
  ORDER BY fx.finding_key, fx.sev DESC`
 
-// The alert's page (k=<finding key>): the finding as it stands now (none = gone from the findings) with its fix
+// The alert's page (k=<finding key>): the finding as it stands now (none = gone from the findings) with its fix. A
+// failed sign-ins finding's detail stores the marks, its names shown by the read rule (pgaudit_detail_shown): $2, $3
+// are failedLoginArgs; the fix reads the stored detail.
 const sqlAlertCard = `
 WITH f AS MATERIALIZED (
   SELECT pgvigil.alert_key(y.instance_id, y.source, y.setting, y.value) AS finding_key, y.instance_id, y.severity,
@@ -151,7 +153,8 @@ WITH f AS MATERIALIZED (
          r.setting, r.value, r.suggested, r.detail, r.at, r.is_set
     FROM pgvigil.alert_rule_findings r
 )
-SELECT f.finding_key, f.instance_id AS "instance_id@inst", coalesce(i.name, 'pgvigil') AS instance, f.severity, f.source, f.setting AS "setting@fcheck", f.value AS "value@fvalue", f.suggested, f.detail AS "detail@fdetail",
+SELECT f.finding_key, f.instance_id AS "instance_id@inst", coalesce(i.name, 'pgvigil') AS instance, f.severity, f.source, f.setting AS "setting@fcheck", f.value AS "value@fvalue", f.suggested,
+       pgvigil.pgaudit_detail_shown(f.instance_id, f.source, f.setting, f.detail, $2, $3) AS "detail@fdetail",
        f.at, i.engine, f.is_set, pgvigil.finding_fix(i.engine, f.source, f.instance_id, f.setting, f.is_set, f.suggested, f.detail) AS "fix@ffix",
        CASE WHEN f.source = 'alert rule' THEN substring(f.value FROM '^((?:above|below) [^ ]+)') ELSE f.suggested END AS threshold
   FROM f
@@ -207,8 +210,13 @@ func (s *Server) Alerts(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("k must be an alert's key (32 hexadecimal digits)"))
 			return
 		}
+		allFull, full, err := s.failedLoginArgs(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 		s.multiPart(w, r, []part{
-			{"card", sqlAlertCard, []any{k}},
+			{"card", sqlAlertCard, []any{k, allFull, full}},
 			{"occurrences", sqlAlertOccurrences, []any{k}},
 			{"sends", sqlAlertSends, []any{k}},
 			{"notes", sqlAlertNotes, []any{k}},

@@ -87,7 +87,7 @@ function stackedHours(ctx: Ctx, rows: Row[]): HTMLElement {
 function textCell(_v: unknown, r: Row): Node {
   const digest = r.digest == null ? '' : String(r.digest);
   const whole = r.full_text == null ? '' : String(r.full_text);
-  if (!digest && !whole) return document.createTextNode('(no text: the query_text policy is none, or PI returned none)');
+  if (!digest && !whole) return document.createTextNode('(no text: the query_text policy keeps none, or PI returned none)');
   const head = digest.length > 120 ? digest.slice(0, 120) + '...' : digest;
   const body = whole || digest;
   return el('details', {}, el('summary', {}, head || '(whole text)'), el('pre', { class: 'sql', style: 'white-space:pre-wrap' }, body));
@@ -96,7 +96,7 @@ function textCell(_v: unknown, r: Row): Node {
 const textStatus: Record<string, string> = {
   whole: 'whole (under the 500-byte cut)', AVAILABLE: 'whole (fetched)', PROCESSING: 'cut (PI still processing)',
   UNAVAILABLE: 'cut (PI has no whole text)', 'no statement id': 'cut (no statement of it in the read)', error: 'cut (the fetch failed)',
-  'not asked (call cap)': 'cut (not asked yet: the hourly call cap)', 'not asked (query_text none)': 'cut (query_text is none)',
+  'not asked (call cap)': 'cut (not asked yet: the hourly call cap)', 'not asked (query_text none)': 'cut (query_text is none)', 'not asked (query_text)': 'no text (the query_text policy)',
 };
 
 const sqlCols: Col[] = [
@@ -149,7 +149,7 @@ export async function loadView(ctx: Ctx): Promise<HTMLElement> {
   sec.append(stackedHours(ctx, rowsOf(d.waits)));
   sec.append(el('h3', {}, 'Top SQL by load'),
     el('p', { class: 'meta' }, 'PI cuts a statement at 500 bytes; the whole text of a cut digest is fetched once (GetDimensionKeyDetails). '
-      + 'The text is stored under the instance\'s query_text policy (normalized: no literals; none: no text).'),
+      + 'The text is stored under the instance\'s query_text policy (kept under full alone: the text is a live session\'s).'),
     grid(rowsOf(d.sql), sqlCols, 'No SQL digest in this window.'));
   return sec;
 }

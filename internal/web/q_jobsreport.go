@@ -25,10 +25,10 @@ SELECT c.instance_id, c.severity, c.check_name, c.object, c.at, c.detail
 // jobReportCols are the job report's columns, shared by the instance and the fleet grids.
 const jobReportCols = `
        r.scheduler, r.job_id, r.job_name, r.schedule, r.active, r.is_present, r.datname, r.run_as,
-       r.last_status, r.last_start, r.last_end, r.last_duration_secs, r.last_running, r.last_message,
+       r.last_status, r.last_start, r.last_end, r.last_duration_secs, r.last_running, r.last_message AS "last_message@jobmsg",
        r.runs_7d, r.failures_7d, r.avg_7d_secs, r.max_7d_secs, r.runs_30d, r.failures_30d, r.avg_30d_secs, r.max_30d_secs,
        r.last_ok, r.fail_streak, r.base_avg_secs, r.over_average, r.missed, r.next_run, r.prior_due, r.schedule_note,
-       left(r.command, 1000) AS command, r.snapshot_at`
+       left(r.command, 1000) AS "command@stmt", r.snapshot_at`
 
 // sqlJobReport is one instance's jobs, the ones with a problem first.
 const sqlJobReport = `
@@ -52,13 +52,13 @@ SELECT to_timestamp(floor(extract(epoch FROM r.start_time) / $4) * $4) AS snapsh
 
 // sqlJobReportChecks are the instance's job report checks now.
 const sqlJobReportChecks = `
-SELECT severity, check_name, object, at, detail FROM pgvigil.job_report_checks WHERE instance_id = $1
+SELECT severity, check_name AS "check_name@fcheck", object, at, detail AS "detail@fdetail" FROM pgvigil.job_report_checks WHERE instance_id = $1
  ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, check_name, object`
 
 // sqlJobFleet is every active instance's job with a problem: failing now (the last finished run failed),
 // missed or over its average; the worst first.
 const sqlJobFleet = `
-SELECT r.instance_id, r.instance, r.platform,` + jobReportCols + `
+SELECT r.instance_id AS "instance_id@inst", r.instance, r.platform,` + jobReportCols + `
   FROM pgvigil.job_report r JOIN pgvigil.instances i USING (instance_id)
  WHERE i.is_active AND r.is_present AND coalesce(r.active, true) AND (r.fail_streak > 0 OR r.missed OR r.over_average)
  ORDER BY (r.fail_streak >= 3 OR r.missed) DESC, r.fail_streak DESC, r.instance, r.scheduler, r.job_name NULLS LAST`

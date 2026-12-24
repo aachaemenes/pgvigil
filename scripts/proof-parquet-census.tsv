@@ -24,7 +24,7 @@ alert_anchor_checks	state							match,source,name,kind
 alert_channel_quota	left-out							
 alert_channels	state				destination			name,kind,destination,min_severity,instances,tags,quiet_hours,timezone,templates,link_base
 alert_dismissals	state					created_by,client,ended_by		finding_key,instance_name,source,setting,reason,created_by,client,ended_by
-alert_held	state			detail				hold_kind,channel,finding_key,instance_name,severity,source,setting,value,detail,anchor_key
+alert_held	state			detail	held_users,held_dbs			hold_kind,channel,finding_key,instance_name,severity,source,setting,value,detail,anchor_key,held_users,held_dbs
 alert_log	window	snapshot_at			destination,error			channel,kind,destination,outcome,error,keys
 alert_rule_baseline	state							database
 alert_rule_fired	state							last_instance
@@ -131,6 +131,8 @@ investigation_journal	window	at	audit					event,login,outcome
 investigations	state		audit		claim_hash			kind,instance_name,setting,finding_value,finding_source,finding_key,severity,asked_by,client,state,claimed_by,claimed_login,claim_hash,verdict,closed_by
 iostats	window	snapshot_at						backend_type,object,context
 job_exclusions	state					created_by,client,ended_by		level,match_on,pattern,note,created_by,client,ended_by
+job_exclusions_read	state							
+job_read_baseline	state							scheduler,job_id,text_setting,command_hash
 job_runs	window	start_time		command,return_message				scheduler,datname,run_as,command,status,return_message,failed_step
 job_stats_defer	left-out							
 job_stats_dirty	left-out							

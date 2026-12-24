@@ -18,7 +18,12 @@ func TestNormalizeSQL(t *testing.T) {
 		{"select col2, 3.5e10 from s.t2 where x in (1, 2,3) and y = $1", "select col2, ? from s.t2 where x in (?) and y = $1"},
 		{"insert into a values (E'it''s', 'o''k', -7)", "insert into a values (?, ?, -?)"},
 		{"do $body$ begin perform 1; end $body$; select $$raw 'x'$$", "do ?; select ?"},
-		{"ALTER ROLE app PASSWORD '<masked>' VALID UNTIL '2030-01-01'", "ALTER ROLE app PASSWORD ? VALID UNTIL ?"},
+		// a text a mask went over is read up to its first <masked>: what follows may stand inside out
+		{"ALTER ROLE app PASSWORD '<masked>' VALID UNTIL '2030-01-01'", "ALTER ROLE app PASSWORD ?"},
+		{"update u set password=<masked> Roe',city='New York' where id = 7", "update u set password=<masked>"},
+		// after a number or a parameter the lexer starts anew
+		{"insert into note values (1$$Jane Roe$$, $1$$Jane Roe$$, 1E'a\\'Jane')", "insert into note values (??, $1?, ??)"},
+		{"select e1$a$, x1 from t$1 where a.b2 = 3", "select e1$a$, x1 from t$1 where a.b2 = ?"},
 		{"select   *\n  from  t\twhere a = 1  ", "select * from t where a = ?"},
 		{"select ts - interval '1 day', 0.5 * price, ip = '10.0.0.1'::inet from o", "select ts - interval ?, ? * price, ip = ?::inet from o"},
 		// shapes that desynchronised the regex chain
@@ -27,6 +32,14 @@ func TestNormalizeSQL(t *testing.T) {
 		{"-- don't log this\nselect 'secret-7' from t", "select ? from t"},
 		{`select "it's" from t where k = 'secret-8'`, `select "it's" from t where k = ?`},
 		{"select $a$ x $b$ secret-10 $a$", "select ?"},
+		// PostgreSQL's lexer (scan.l): a carriage return ends a -- comment, an E'..' literal goes on at a quote on a later
+		// line with its escapes, a dollar quote's tag may hold any character past ASCII; an unclosed one runs to the end
+		{"select 1 -- it's\r, 'secret-20\nsecret-21' from t", "select ? , ? from t"},
+		{`select E'a'` + "\n" + `'it\'s secret-22' , 1`, "select ? , ?"},
+		{`select E'a' -- c` + "\n" + `'it\'s secret-23' , 1`, "select ? , ?"},
+		{`select E'a' 'b\' , secret_col`, `select ? ? , secret_col`},
+		{"select $\u00a7$ secret-24 $\u00a7$, 1", "select ?, ?"},
+		{"select $x$ secret-25", "select ?"},
 		{"select .5, a-1, t.col3, 2.", "select ?, a-?, t.col3, ?"},
 		{"/* outer /* nested 'x' */ still comment */ select 1", "select ?"},
 		{"select U&'d\\0061t\\+000061' , B'1010', x'FF', n'txt' , nope'", "select ? , ?, ?, ? , nope?"},
@@ -107,7 +120,8 @@ func TestApplyTextPolicy(t *testing.T) {
 }
 
 // The log reader's rows under the policy, on the real lab batch: normalized leaves no quoted literal
-// and no standalone number in any statement or detail; none leaves no text at all.
+// and no standalone number in any statement or detail; none leaves no text at all. A deadlock's detail alone keeps the
+// server's own lines under both.
 func TestTextPolicyOnLogRows(t *testing.T) {
 	raw, err := os.ReadFile("testdata/aurora-lab-events.json")
 	if err != nil {
@@ -128,23 +142,43 @@ func TestTextPolicyOnLogRows(t *testing.T) {
 	rows := logRows(evs, "cloudwatch:/g", evs[0].Time, time.UTC, false)
 	applyTextPolicy(rows, "normalized")
 	literal := regexp.MustCompile(`'|(^|[^A-Za-z0-9_$.])\d`)
-	texts := 0
+	// a deadlock's detail keeps the server's own lines with the numbers the server computes, these three and no other
+	// (logparse.DeadlockDetail); its statement lines keep no literal, as every other text here
+	const dlWaits = "Process 1091 waits for ShareLock on transaction 86517; blocked by process 1092.\n" +
+		"Process 1092 waits for ShareLock on transaction 86516; blocked by process 1091."
+	const dlContext = "\nCONTEXT: while updating tuple (?,?) in relation \"<relation>\""
+	texts, deadlocks := 0, 0
 	for _, r := range rows {
 		for _, k := range []string{"statement", "detail"} {
 			if s, ok := r[k].(string); ok {
 				texts++
+				if k == "detail" && r["kind_of"] == "deadlock" {
+					deadlocks++
+					st, a := strings.CutPrefix(s, dlWaits)
+					st, b := strings.CutSuffix(st, dlContext)
+					if !a || !b {
+						t.Errorf("the deadlock's detail does not hold the server's own lines: %q", s)
+					}
+					s = strings.NewReplacer("\nProcess 1091: ", "\n", "\nProcess 1092: ", "\n").Replace(st)
+				}
 				if literal.MatchString(s) {
 					t.Errorf("%s still carries a literal: %q", k, s)
 				}
 			}
 		}
 	}
-	if texts == 0 {
-		t.Fatal("no text rows in the fixture")
+	if texts == 0 || deadlocks == 0 {
+		t.Fatalf("%d text rows and %d deadlocks in the fixture, want some of each", texts, deadlocks)
 	}
 	rows = logRows(evs, "cloudwatch:/g", evs[0].Time, time.UTC, false)
 	applyTextPolicy(rows, "none")
 	for _, r := range rows {
+		if r["kind_of"] == "deadlock" {
+			if r["statement"] != nil || r["detail"] != dlWaits+dlContext {
+				t.Errorf("none kept more or less than the deadlock's own lines: %v", r)
+			}
+			continue
+		}
 		if r["statement"] != nil || r["detail"] != nil {
 			t.Errorf("none kept text: %v", r)
 		}
@@ -527,7 +561,7 @@ func TestMaskXMLProcessingInstruction(t *testing.T) {
 		}
 		all["plan"] = map[string]any{"Plan": map[string]any{"Filter": cmd, "Output": []any{cmd}}}
 		rows := []Row{all, {"statement": "\r\n " + cmd, "message": "\ufeff" + cmd}}
-		ApplyTextPolicy(rows, mode)
+		ApplyTextPolicy(rows, mode, "postgres")
 		for i, r := range rows {
 			for k, v := range r {
 				if j, _ := json.Marshal(v); strings.Contains(string(j), "Pi1secret") {
@@ -603,7 +637,7 @@ func TestMaskXML(t *testing.T) {
 	}
 	// the row: an XML value takes MaskXML, a statement MaskCredentials (its <masked> raw), PostgreSQL's <IDLE> stays
 	rows := []Row{{"graph": "<deadlock><inputbuf>PWD=Rg1secret;</inputbuf></deadlock>", "statement": "ALTER LOGIN a WITH PASSWORD = 'Rs1secret'", "query": "<IDLE>"}}
-	ApplyTextPolicy(rows, "full")
+	ApplyTextPolicy(rows, "full", "postgres")
 	if g := rows[0]["graph"]; g != "<deadlock><inputbuf>PWD=&lt;masked&gt;;</inputbuf></deadlock>" {
 		t.Errorf("graph: %q", g)
 	}

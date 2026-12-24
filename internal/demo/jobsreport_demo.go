@@ -61,7 +61,8 @@ func (g *Gen) jobReportRows(t, prev time.Time) []Row {
 			j.command = "CALL billing.export_ledger(full_refresh => false)"
 		}
 		out = append(out, Row{"kind": "job", "scheduler": "pg_cron", "job_id": j.id, "job_name": j.name, "schedule": j.schedule,
-			"command": j.command, "datname": s.DBs[0], "run_as": "postgres", "active": true, "nodename": "localhost", "nodeport": 5432})
+			"command": j.command, "datname": s.DBs[0], "run_as": "postgres", "active": true, "nodename": "localhost", "nodeport": 5432,
+			"text_setting": "full"}) // the command kept whole: its change is a version (0741 4d)
 		// the slow run: the latest scheduled start whose 6x run still ends by the anchor
 		slowAt := g.end.Add(-6 * j.dur).Truncate(j.every).Add(j.offset)
 		if slowAt.After(g.end.Add(-6 * j.dur)) {

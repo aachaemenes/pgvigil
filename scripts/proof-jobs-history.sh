@@ -36,7 +36,9 @@
 #     T0 jobs 1 'nightly' (pg_cron '0 3 * * *', SELECT 1) and 2 'agent' (pgAgent, a definition with one step) ->
 #     one version each; T1 job 1's schedule -> '30 3 * * *' and job 2's step command changed -> version 2 of each with
 #     exactly the one field ('schedule'; 'steps / s1 #1 / command'); T2 job 2 not listed -> version 3 dropped; T3
-#     job 2 listed again -> version 4 with 'job: dropped -> present'. A pgAgent failed run carries failed_step 's1'
+#     job 2 listed again -> version 4 with 'job: dropped -> present'. Job 3 'legacy', first read unmarked (a version
+#     kept with no setting, as before 0741), then under full with its command unchanged (no version: the version takes
+#     the setting) and then changed -> version 2 'command: SELECT 3 -> SELECT 4'. A pgAgent failed run carries failed_step 's1'
 #     and step_result 1. A payload older than the newest read changes nothing.
 #  F. pgAgent's SQL over the stand-in schema, read by the collector (jobs -once): one job row whose definition has
 #     its schedule (minutes '0', hours '3', weekdays 'any') and its step (kind SQL, on error fail) with the
@@ -196,22 +198,28 @@ echo "--- E. PostgreSQL over imported rows (pg_cron and pgAgent are not installe
 IP=$(q "select pgvigil.ensure_instance('proof-jobhist-pg-$SUF', 'onprem', 'x', 170000, false, '{}', 'postgres')")
 NOW=$(date -u +%s); ts() { date -u -d "@$1" +%FT%TZ; }
 T0=$(ts $((NOW - 4000))); T1=$(ts $((NOW - 3000))); T2=$(ts $((NOW - 2000))); T3=$(ts $((NOW - 1000)))
-cron() { echo "{\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":1,\"job_name\":\"nightly\",\"schedule\":\"$1\",\"command\":\"SELECT 1\",\"datname\":\"app\",\"run_as\":\"postgres\",\"active\":true}"; }
-agent() { echo "{\"kind\":\"job\",\"scheduler\":\"pgagent\",\"job_id\":2,\"job_name\":\"agent\",\"active\":true,\"definition\":{\"name\":\"agent\",\"enabled\":true,\"steps\":{\"s1 #1\":{\"kind\":\"SQL\",\"command\":\"$1\"}}}}"; }
+cron() { echo "{\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":1,\"job_name\":\"nightly\",\"schedule\":\"$1\",\"command\":\"SELECT 1\",\"datname\":\"app\",\"run_as\":\"postgres\",\"active\":true,\"text_setting\":\"full\"}"; }
+# each job row marked as the collector marks it since 0741 (kept under full: its command is compared)
+agent() { echo "{\"kind\":\"job\",\"scheduler\":\"pgagent\",\"job_id\":2,\"job_name\":\"agent\",\"active\":true,\"text_setting\":\"full\",\"definition\":{\"name\":\"agent\",\"enabled\":true,\"steps\":{\"s1 #1\":{\"kind\":\"SQL\",\"command\":\"$1\"}}}}"; }
+# job 3 'legacy': first read unmarked, as a collector before 0741 reads it (its version kept with no setting), then
+# read under full with the same command (the version takes that setting) and then with a changed one (a version)
+legacy() { echo "{\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":3,\"job_name\":\"legacy\",\"schedule\":\"0 5 * * *\",\"command\":\"$1\",\"datname\":\"app\",\"run_as\":\"postgres\",\"active\":true$2}"; }
 imp() { q "select pgvigil.import_jobs($IP, '$1', \$j\$[$2]\$j\$::jsonb)" >/dev/null; }
 # runs of job 1 (durations 10,10,10,10,50 s succeeded, one failed) and a failed pgAgent run
 RUNS=""; RID=0
 for d in 10 10 10 10 50; do RID=$((RID + 1)); st=$((NOW - 3600 + RID * 300)); RUNS+=",{\"kind\":\"run\",\"scheduler\":\"pg_cron\",\"job_id\":1,\"run_id\":$RID,\"status\":\"succeeded\",\"return_message\":\"SELECT 1\",\"start_time\":\"$(ts $st)\",\"end_time\":\"$(ts $((st + d)))\",\"duration_secs\":$d}"; done
 RUNS+=",{\"kind\":\"run\",\"scheduler\":\"pg_cron\",\"job_id\":1,\"run_id\":9,\"status\":\"failed\",\"return_message\":\"ERROR:  relation \\\"x\\\" does not exist\",\"start_time\":\"$(ts $((NOW - 600)))\",\"end_time\":\"$(ts $((NOW - 599)))\",\"duration_secs\":1}"
 RUNS+=",{\"kind\":\"run\",\"scheduler\":\"pgagent\",\"job_id\":2,\"run_id\":7,\"status\":\"failed\",\"return_message\":\"ERROR: boom\",\"failed_step\":\"s1\",\"step_result\":1,\"start_time\":\"$(ts $((NOW - 500)))\",\"end_time\":\"$(ts $((NOW - 498)))\",\"duration_secs\":2}"
-imp "$T0" "$(cron '0 3 * * *'),$(agent 'SELECT a()')"
-imp "$T1" "$(cron '30 3 * * *'),$(agent 'SELECT b()')"
-imp "$T2" "$(cron '30 3 * * *')"
-imp "$T3" "$(cron '30 3 * * *'),$(agent 'SELECT b()')$RUNS"
+FULL=',"text_setting":"full"'
+imp "$T0" "$(cron '0 3 * * *'),$(agent 'SELECT a()'),$(legacy 'SELECT 3' '')"
+imp "$T1" "$(cron '30 3 * * *'),$(agent 'SELECT b()'),$(legacy 'SELECT 3' "$FULL")"
+imp "$T2" "$(cron '30 3 * * *'),$(legacy 'SELECT 4' "$FULL")"
+imp "$T3" "$(cron '30 3 * * *'),$(agent 'SELECT b()'),$(legacy 'SELECT 4' "$FULL")$RUNS"
 imp "$T0" "$(cron '15 3 * * *')"   # older than the newest read: no version
 pv() { q "select string_agg(v.version_no || ':' || v.dropped || ':' || coalesce((select string_agg(c->>'field' || '=' || coalesce(c->>'old', '-') || '>' || coalesce(c->>'new', '-'), ',') from jsonb_array_elements(v.changes) c), 'first'), ' ' order by v.valid_from) from pgvigil.job_versions v where v.instance_id=$IP and v.scheduler='$1' and v.job_id='$2'"; }
-R1=$(pv pg_cron 1); R2=$(pv pgagent 2); echo "  pg_cron 1: $R1"; echo "  pgagent 2: $R2"
+R1=$(pv pg_cron 1); R2=$(pv pgagent 2); R3=$(pv pg_cron 3); echo "  pg_cron 1: $R1"; echo "  pgagent 2: $R2"; echo "  pg_cron 3: $R3"
 [ "$R1" = "1:false:first 2:false:schedule=0 3 * * *>30 3 * * *" ] || fail "E: pg_cron's versions"
+[ "$R3" = "1:false:first 2:false:command=SELECT 3>SELECT 4" ] || fail "E: the version kept before 0741, then a changed command under full"
 [ "$R2" = "1:false:first 2:false:steps / s1 #1 / command=SELECT a()>SELECT b() 3:true:job=present>dropped 4:false:job=dropped>present" ] || fail "E: pgAgent's versions"
 [ "$(q "select failed_step || '|' || step_result from pgvigil.job_runs where instance_id=$IP and scheduler='pgagent' and run_id=7")" = "s1|1" ] || fail "E: the pgAgent run's failed step"
 echo "E: OK"

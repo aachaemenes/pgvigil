@@ -126,6 +126,15 @@ func cqStoredSize(b []byte) int {
 	return len(b) + bytes.Count(b, []byte{','}) + bytes.Count(b, []byte{':'})
 }
 
+// cqRunLine is a finished queued run's outcome line: the tool, the instance, its sets and rows - or, for a result the
+// instance's policy withholds (censusRun), that it is withheld: not shown, never a count of zero.
+func cqRunLine(t *communityTool, name string, run *instanceRun) string {
+	if run.Withheld != "" {
+		return fmt.Sprintf("%s on %s: its result withheld by the instance's query_text policy", t.Name, name)
+	}
+	return fmt.Sprintf("%s on %s: %d set(s), %d row(s)", t.Name, name, len(run.Sets), run.Rows)
+}
+
 // cqSets is a stored result: the run's sets and its words, one shape in both modes ({sets: [{columns, rows, ...}]}).
 // Over cqResultMax as stored the rows are cut from the end (the last set first) until it fits, each cut set marked
 // truncated and the cut said: 'cut at <n> rows: queue mode keeps 8 MB' (the direct run's reply stops at 24 MB). The
@@ -137,6 +146,9 @@ func cqSets(run instanceRun) map[string]any {
 		cq.MaskRows(run.Sets[i].Rows)
 	}
 	out := map[string]any{"sets": run.Sets, "declined": run.Declined, "error": run.Error, "duration_ms": run.DurationMS}
+	if run.Withheld != "" {
+		out["withheld"] = run.Withheld // the census withheld the tool whole: the sentence the page draws in its place
+	}
 	if b, err := json.Marshal(out); err != nil || cqStoredSize(b) <= cqResultMax {
 		return out
 	}
@@ -206,15 +218,25 @@ func (cqCommunityRun) Run(ctx context.Context, env *cq.Env, r cq.Request) cq.End
 		row := refused.row
 		row["outcome"], row["detail"] = "refused", refused.err.Error()
 		row["params"] = cqParams(env, r, &in)
-		return cq.End{State: "refused", Refusal: refused.err.Error(), Audit: cqAuditRow(row)}
+		return cq.End{State: "refused", Refusal: refused.err.Error(), Audit: cqAuditRow(communityAuditByPolicy(row, t, env.Instance.QueryText))}
 	}
 	row := run.audit(map[string]any{"op": "community_run", "ui_user": r.UIUser, "client": r.Client, "tool": t.ID,
 		"report_name": in.QueryName, "instance": name, "outcome": run.Outcome, "detail": run.Error,
 		"rows": run.Rows, "duration_ms": run.DurationMS, "statement": stmt, "params": cqParams(env, r, &in)})
-	end := cq.End{State: run.Outcome, Rows: run.Rows, Result: cqSets(run), Audit: cqAuditRow(row)}
+	return cqRunEnd(t, env.Instance.QueryText, name, run, row)
+}
+
+// cqRunEnd is a queued community run's end: the census by the instance's policy, before the result is stored, then the
+// end the worker stores with the run's audit row. The row is the caller's, made before the census, so it keeps the
+// run's real count; a withheld result's end sends no count (cq.End.Withheld: rows_out NULL, 'not shown'), never a 0
+// that the export or a report on the store would read as a run that found nothing.
+func cqRunEnd(t *communityTool, policy, name string, run instanceRun, row map[string]any) cq.End {
+	censusRun(t, policy, &run) // the census by the instance's policy, before it is stored
+	end := cq.End{State: run.Outcome, Rows: run.Rows, Withheld: run.Withheld != "", Result: cqSets(run),
+		Audit: cqAuditRow(communityAuditByPolicy(row, t, policy))}
 	switch run.Outcome {
 	case "done":
-		end.Outcome = fmt.Sprintf("%s on %s: %d set(s), %d row(s)", t.Name, name, len(run.Sets), run.Rows)
+		end.Outcome = cqRunLine(t, name, &run)
 	case "refused":
 		end.Refusal = run.Error
 	default:

@@ -181,7 +181,7 @@ func TestCorruptionConstructed(t *testing.T) {
 	// policy's normalizer), the rest stays in Detail
 	pl := c[len(c)-3]
 	if strings.Contains(pl.Detail, "123-45-6789") || !strings.Contains(pl.Detail, "CONTEXT: PL/pgSQL function load_accounts() line 4 at PERFORM") ||
-		pl.Statement != "SELECT secret FROM accounts WHERE ssn = '123-45-6789'\nselect load_accounts()" {
+		pl.Statement != "SELECT secret FROM accounts WHERE ssn = '123-45-6789';\nselect load_accounts()" {
 		t.Errorf("statement text in a CONTEXT: detail %q statement %q", pl.Detail, pl.Statement)
 	}
 	// COPY's context keeps the position and loses the quoted row data; postgres_fdw's remote SQL goes to Statement
@@ -190,7 +190,7 @@ func TestCorruptionConstructed(t *testing.T) {
 		t.Errorf("COPY context: detail %q statement %q", cp.Detail, cp.Statement)
 	}
 	fd := c[len(c)-1]
-	if strings.Contains(fd.Detail, "987-65-4321") || fd.Statement != "SELECT secret FROM accounts WHERE ssn = '987-65-4321'\nselect * from remote_accounts" {
+	if strings.Contains(fd.Detail, "987-65-4321") || fd.Statement != "SELECT secret FROM accounts WHERE ssn = '987-65-4321';\nselect * from remote_accounts" {
 		t.Errorf("postgres_fdw context: detail %q statement %q", fd.Detail, fd.Statement)
 	}
 	if c[2].Statement != "select * from pg_statistic" || c[2].Database != "app" {

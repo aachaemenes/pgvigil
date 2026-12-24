@@ -893,7 +893,7 @@ func batchMonths(batch []map[string]any) []time.Time {
 // of the keys it names under normalized and none. The names (instance, job, step, database, drive) are kept as DBADash
 // holds them, as the collector keeps its own.
 func maskBatch(batch []map[string]any, mode string) {
-	collect.ApplyTextPolicy(batch, mode)
+	collect.ApplyTextPolicy(batch, mode, config.EngineSQLServer) // DBA Dash's text is SQL Server's
 }
 
 // textMode is the query_text mode Import stores a pgvigil instance's rows under: opt.QueryText's answer for the name,

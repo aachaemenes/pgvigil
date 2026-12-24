@@ -65,7 +65,7 @@ func (s *Server) Waiting(w http.ResponseWriter, r *http.Request) {
 		{"snapshots", `SELECT * FROM pgvigil.mssql_waiting_snapshots($1, $2, $3)`, []any{id, from, to}},
 		{"tasks", `SELECT * FROM pgvigil.mssql_waiting_at($1, $2, $3) w WHERE $4::boolean OR NOT w.hide /* text: statement=stmt */`, []any{id, at, wait, own}},
 		{"bytype", `SELECT * FROM pgvigil.mssql_waiting_by_type($1, $2, $3, $4)`, []any{id, from, to, own}},
-		{"pg", `SELECT * FROM pgvigil.pg_waiting_at($1, $2, $3) w WHERE $4::boolean OR NOT w.hide /* text: query=stmt */`, []any{id, at, wait, own}},
+		{"pg", `SELECT * FROM pgvigil.pg_waiting_at($1, $2, $3) w WHERE $4::boolean OR NOT w.hide /* text: query=livestmt */`, []any{id, at, wait, own}},
 		{"pgbytype", `SELECT * FROM pgvigil.pg_waiting_by_type($1, $2, $3, $4)`, []any{id, from, to, own}},
 		{"own_hidden", sqlWaitingOwnHidden, []any{id, at, wait, own}},
 	})

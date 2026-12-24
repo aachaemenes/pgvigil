@@ -973,7 +973,7 @@ func (g *Gen) jobRows(t, prev time.Time) []Row {
 		}
 		out = append(out, Row{"kind": "job", "scheduler": "pg_cron", "job_id": j.id, "job_name": j.name, "schedule": j.schedule,
 			"command": j.command, "datname": s.DBs[0], "run_as": "postgres", "active": true, "nodename": "localhost", "nodeport": 5432,
-			"next_run": last.Add(j.every), "last_run": last})
+			"next_run": last.Add(j.every), "last_run": last, "text_setting": "full"}) // the command kept whole (0741 4d)
 		// runs that ended in (prev, t]: a run is stored once it has finished
 		for st := prev.Add(-j.dur).Truncate(j.every).Add(j.offset); !st.After(t); st = st.Add(j.every) {
 			failed := s.CronFail && j.id == 2 && ((!st.Before(g.end.Add(-7*time.Hour)) && st.Before(g.end.Add(-5*time.Hour))) ||

@@ -51,7 +51,7 @@ function openDeadlock(d: Row, panel: HTMLElement, focus = false) {
   panel.replaceChildren(h, head);
   if (focus) h.focus();
   if (d.parsed !== true || !g) {
-    panel.append(el('p', { class: 'empty' }, 'This deadlock has no DETAIL lines to draw: the instance\'s query_text policy is none (no detail is stored), or the log entry was cut short.'));
+    panel.append(el('p', { class: 'empty' }, 'This deadlock has no DETAIL lines to draw: not stored under this setting (an earlier version kept none under query_text none), or the log entry was cut short.'));
     return;
   }
   panel.append(

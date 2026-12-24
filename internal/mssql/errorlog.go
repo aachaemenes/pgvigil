@@ -278,12 +278,19 @@ func judgeErrorLogLine(text string, severity int, search errorLogSearch) errorLo
 	rank := len(errorLogClassOrder) - 1
 	shipped := false
 	if !search.only {
+		opens := strings.TrimLeft(lower, " \t")
 		for _, m := range errorLogMatches {
-			if !strings.Contains(lower, strings.ToLower(m.s)) {
+			ml := strings.ToLower(m.s)
+			if !strings.Contains(lower, ml) {
 				continue
 			}
 			shipped = true
 			v.matched = append(v.matched, m.s)
+			// the startup and availability classes are the server's own sentences: the match opens the line, never a
+			// word inside one (a statement or an application's text that holds 'detected' or 'resumed') (F9)
+			if (m.class == "startup" || m.class == "availability") && !strings.HasPrefix(opens, ml) {
+				continue
+			}
 			for i, c := range errorLogClassOrder {
 				if c == m.class && i < rank {
 					rank = i
@@ -313,6 +320,29 @@ type errorLogShred struct {
 	kept    int64     // the kept lines newer than the cursor (the overlap read again is not counted)
 	after   time.Time // the cursor the read started from, as an instant (zero: the first read)
 	newest  time.Time // the newest line passed over, as an instant
+	// a deadlock graph the trace flags write (F9): its process and the instant of its first line
+	dlProcess string
+	dlAt      time.Time
+	dlOpen    bool
+}
+
+// inDeadlock reports whether a line is a deadlock graph's that trace flag 1222 ('deadlock-list') or 1204 ('Deadlock
+// encountered .... Printing deadlock information') writes into the log, one line an entry: the first line opens the
+// block, and every line of its process within a second of it is the graph's - its statement lines too, which carry no
+// marker of their own (F9).
+func (s *errorLogShred) inDeadlock(l errorLogLine) bool {
+	if t := strings.TrimLeft(l.text, " \t"); strings.HasPrefix(t, "deadlock-list") || strings.HasPrefix(t, "Deadlock encountered") {
+		s.dlProcess, s.dlAt, s.dlOpen = l.process, l.at, true
+		return true
+	}
+	if !s.dlOpen || l.process != s.dlProcess {
+		return false
+	}
+	d := l.at.Sub(s.dlAt)
+	if d < 0 {
+		d = -d
+	}
+	return d <= time.Second
 }
 
 // localText is the server's local time as the log wrote it, to the millisecond.
@@ -355,7 +385,11 @@ func (s *errorLogShred) add(l errorLogLine) []collect.Row {
 		s.pending = &l
 		return out
 	}
+	dl := s.inDeadlock(l)
 	if row := s.row(l, nil); row != nil {
+		if dl {
+			row["deadlock"] = true // the policy stores no message of it under normalized
+		}
 		out = append(out, row)
 	}
 	return out
@@ -619,7 +653,12 @@ func (errorLogCollector) RunBatches(ctx context.Context, conn *sql.Conn, info In
 	nowInstant := localNow.Add(-offset)
 	var batch []collect.Row
 	sinceEmit := 0
+	tmpls := map[int64]string{} // B3: each number's English template, read once a run
+	var tmplErr error
 	send := func() error {
+		if err := errorLogTemplates(ctx, conn, batch, tmpls); err != nil && tmplErr == nil {
+			tmplErr = err
+		}
 		rows := batch
 		if !sh.newest.IsZero() {
 			// never past the server's now: after a clock set back, the hour read again carries instants an hour ahead
@@ -710,9 +749,52 @@ func (errorLogCollector) RunBatches(ctx context.Context, conn *sql.Conn, info In
 	if sh.newest.IsZero() && cur.Found {
 		state["newest_at"] = instantText(cur.LastEventAt)
 	}
+	if tmplErr != nil {
+		notes = append(notes, fmt.Sprintf("the messages' templates could not be read (%v): under normalized a numbered line stored no message", tmplErr))
+	}
 	state["note"] = strOrNil(strings.Join(notes, "; "))
 	batch = append(batch, state)
 	return send()
+}
+
+// errorLogTemplates puts each numbered line's English template (sys.messages, numbers 1 to 49999) beside its message
+// as message_template, read once a run for each number (B3: under normalized a numbered line keeps the server's own
+// template, never its filled text); a number with no row there gets none. The numbers are the read's own integers.
+func errorLogTemplates(ctx context.Context, conn *sql.Conn, rows []collect.Row, seen map[int64]string) error {
+	var ask []string
+	for _, r := range rows {
+		if n, ok := r["error_number"].(int64); ok && n >= 1 && n <= 49999 {
+			if _, done := seen[n]; !done {
+				seen[n] = ""
+				ask = append(ask, strconv.FormatInt(n, 10))
+			}
+		}
+	}
+	if len(ask) > 0 {
+		rs, err := conn.QueryContext(ctx, `SELECT message_id, CAST(text AS nvarchar(4000)) FROM sys.messages
+ WHERE language_id = 1033 AND message_id IN (`+strings.Join(ask, ",")+`)`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rs.Close() }()
+		for rs.Next() {
+			var id int32
+			var text string
+			if err := rs.Scan(&id, &text); err != nil {
+				return err
+			}
+			seen[int64(id)] = text
+		}
+		if err := rs.Err(); err != nil {
+			return err
+		}
+	}
+	for _, r := range rows {
+		if n, ok := r["error_number"].(int64); ok && seen[n] != "" {
+			r["message_template"] = seen[n]
+		}
+	}
+	return nil
 }
 
 // errErrorLogNoRight: neither read of a log file is allowed to the login.

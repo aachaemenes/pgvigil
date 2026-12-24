@@ -30,6 +30,9 @@ func events(rows []Row) (map[string]Row, Row) {
 			cur = r
 			continue
 		}
+		if r["kind"] != "event" {
+			continue
+		}
 		out[r["event_key"].(string)] = r
 	}
 	return out, cur

@@ -28,6 +28,11 @@ SELECT i.instance_id, i.name, i.platform, i.server_version, i.is_replica, coales
  WHERE i.is_active
  ORDER BY i.name`
 
+// overviewColumns are the daily checks' reply columns (web.go's overview merges every check's rows into them).
+// A row is placed by its instance and a finding's detail follows its check's read rule (textread.go: inst, fcheck,
+// fdetail), so a check that quotes a statement or a job's message follows the instance's policy here too.
+var overviewColumns = []string{"severity", "instance", "instance_id@inst", "check_name@fcheck", "object", "at", "detail@fdetail", "check_group"}
+
 // overviewChecks are the daily checks, each its own statement so a slow or failing check
 // costs only its own rows. Every one returns instance_id, severity, check_name, object, at, detail.
 // $1 (stale only) = {"defaults": {collection: secs}, "instances": {name: {collection: secs}}};
@@ -103,7 +108,7 @@ SELECT s.pid, s.backend_start, s.leader_pid, s.backend_type, s.datname, s.usenam
        extract(epoch FROM s.snapshot_at - s.query_start)::int AS query_secs,
        extract(epoch FROM s.snapshot_at - s.xact_start)::int  AS xact_secs,
        extract(epoch FROM s.snapshot_at - s.state_change)::int AS state_secs,
-       s.backend_xmin_age, s.xid_assigned, s.query_id, q.query AS "query@stmt"
+       s.backend_xmin_age, s.xid_assigned, s.query_id, q.query AS "query@livestmt"
   FROM pgvigil.activity_sample s
   LEFT JOIN pgvigil.query_text q ON q.query_hash = s.query_hash
  WHERE s.instance_id = $1 AND s.snapshot_at = $2
@@ -140,7 +145,7 @@ SELECT s.pid, s.backend_start, s.leader_pid, s.backend_type, s.datname, s.usenam
        extract(epoch FROM s.snapshot_at - s.query_start)::int AS query_secs,
        extract(epoch FROM s.snapshot_at - s.xact_start)::int  AS xact_secs,
        extract(epoch FROM s.snapshot_at - s.state_change)::int AS state_secs,
-       s.backend_xmin_age, s.xid_assigned, s.query_id, q.query AS "query@stmt", s.is_own,
+       s.backend_xmin_age, s.xid_assigned, s.query_id, q.query AS "query@livestmt", s.is_own,
        ` + ownHidePg + ` AS hide,
        s.query_start AS order_query_start
   FROM pgvigil.activity_sample s
@@ -151,7 +156,7 @@ SELECT s.pid, s.backend_start, s.leader_pid, s.backend_type, s.datname, s.usenam
 // reason shows them (B24 OWN; the activity handler's WIRING uses it); sqlSessionsOwnHidden counts what the default hid.
 const sqlSessionsOwn = `SELECT x.pid, x.backend_start, x.leader_pid, x.backend_type, x.datname, x.usename, x.application_name, x.client,
        x.state, x.wait_event_type, x.wait_event, x.blocking_pids, x.is_blocker, x.query_secs, x.xact_secs, x.state_secs,
-       x.backend_xmin_age, x.xid_assigned, x.query_id, x."query@stmt", x.is_own
+       x.backend_xmin_age, x.xid_assigned, x.query_id, x."query@livestmt", x.is_own
   FROM (` + sqlSessionsOwnInner + `) x
  WHERE $3::boolean OR NOT x.hide
  ORDER BY x.is_blocker DESC, cardinality(x.blocking_pids) > 0 DESC, x.order_query_start NULLS LAST`
@@ -283,7 +288,7 @@ const replSeriesCap = 20000
 const sqlJobs = `
 SELECT j.scheduler, j.job_id, j.job_name, j.schedule, j.datname, j.run_as, j.active, j.next_run, j.last_run,
        lr.status AS last_status, lr.start_time AS last_start, lr.duration_secs AS last_duration_secs,
-       j.command, j.is_present, j.snapshot_at
+       j.command AS "command@stmt", j.is_present, j.snapshot_at
   FROM pgvigil.jobs j
   LEFT JOIN LATERAL (SELECT r.status, r.start_time, r.duration_secs FROM pgvigil.job_runs r
                       WHERE r.instance_id = j.instance_id AND r.scheduler = j.scheduler AND r.job_id = j.job_id
@@ -294,7 +299,7 @@ SELECT j.scheduler, j.job_id, j.job_name, j.schedule, j.datname, j.run_as, j.act
 // sqlJobRuns are the runs that started in the window, newest first.
 const sqlJobRuns = `
 SELECT r.start_time, r.end_time, r.duration_secs, r.scheduler, r.job_id, j.job_name, r.run_id, r.status,
-       r.datname, r.run_as, left(r.return_message, 1000) AS return_message, left(r.command, 1000) AS command
+       r.datname, r.run_as, left(r.return_message, 1000) AS "return_message@jobmsg", left(r.command, 1000) AS "command@stmt"
   FROM pgvigil.job_runs r
   LEFT JOIN pgvigil.jobs j ON j.instance_id = r.instance_id AND j.scheduler = r.scheduler AND j.job_id = r.job_id
  WHERE r.instance_id = $1 AND r.start_time > $2 AND r.start_time <= $3
@@ -310,10 +315,16 @@ SELECT kind, count(*) AS events, max(snapshot_at) AS last_at
  ORDER BY kind`
 
 // sqlLogEvents are the window's log events ($4 = one kind or NULL), newest first; the checkpoint lines (two per
-// checkpoint, 0079) only on their own sub-tab, so 'all' keeps its 1000 rows for the events.
+// checkpoint, 0079) only on their own sub-tab, so 'all' keeps its 1000 rows for the events. $5, $6 are failedLoginArgs:
+// a failed login's user and database by the read rule (0759 failed_login_shown).
 const sqlLogEvents = `
-SELECT snapshot_at AS at, kind AS "kind@logkind", pid, datname, usename, client, duration_ms,
-       left(statement, 2000) AS "statement@stmt", left(detail, 1000) AS "detail@logdetail", source
+SELECT snapshot_at AS at, kind AS "kind@logkind", pid,
+       CASE WHEN kind = 'auth_fail' THEN pgvigil.failed_login_shown(instance_id, 'database', datname, $5, $6) ELSE datname END AS datname,
+       CASE WHEN kind = 'auth_fail' THEN pgvigil.failed_login_shown(instance_id, 'role', usename, $5, $6) ELSE usename END AS usename,
+       client, duration_ms,
+       left(statement, 2000) AS "statement@livestmt", left(detail, 1000) AS "detail@logdetail", road_stored AS "@logroad", source,
+       level AS "@loglevel", pid AS "@logpid",
+       (coalesce(usename, '') <> '' OR coalesce(datname, '') <> '' OR coalesce(client, '') <> '') AS "@logsession"
   FROM pgvigil.log_events
  WHERE instance_id = $1 AND snapshot_at > $2 AND snapshot_at <= $3
    AND (kind = $4 OR ($4::text IS NULL AND kind <> 'checkpoint'))
@@ -395,10 +406,11 @@ SELECT d.datname, d.user_tables, d.never_vacuumed, d.never_analyzed, d.big_table
  ORDER BY d.datname`
 
 // sqlFindings lists the findings of every instance ($1 NULL) or one, the most severe first; finding_key is the key of
-// the finding's own page (#/alert?k=: pgvigil.alert_key, the key sqlAlertCard finds it by).
+// the finding's own page (#/alert?k=: pgvigil.alert_key, the key sqlAlertCard finds it by). A failed sign-ins finding's
+// detail stores the marks, its names shown by the read rule (pgaudit_detail_shown): $2, $3 are failedLoginArgs.
 const sqlFindings = `
 SELECT f.instance_id AS "instance_id@inst", i.name AS instance, i.platform, f.severity, f.setting AS "setting@fcheck", f.value AS "value@fvalue", f.is_set, f.suggested, f.platforms,
-       f.detail AS "detail@fdetail", f.source, f.at, f.alert_first_sent, f.alert_last_sent, f.alert_sends, f.alert_channels,
+       pgvigil.pgaudit_detail_shown(f.instance_id, f.source, f.setting, f.detail, $2, $3) AS "detail@fdetail", f.source, f.at, f.alert_first_sent, f.alert_last_sent, f.alert_sends, f.alert_channels,
        pgvigil.alert_key(f.instance_id, f.source, f.setting, f.value) AS finding_key
   FROM pgvigil.findings_alerts f JOIN pgvigil.instances i USING (instance_id)
  WHERE i.is_active AND ($1::int IS NULL OR f.instance_id = $1)

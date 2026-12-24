@@ -541,6 +541,9 @@ func (w *Worker) runOne(ctx context.Context, r Request, raw []byte) End {
 // refusal) then shows a refusal's words (CQ-LIVEMASK).
 func endBody(end End, took time.Duration, keep string) map[string]any {
 	body := map[string]any{"state": end.State, "rows": end.Rows, "duration_ms": took.Milliseconds(), "keep": keep}
+	if end.Withheld {
+		body["rows"] = nil // no count: 0200 stores rows_out NULL, 'not shown: the run's result was withheld'
+	}
 	if end.Outcome != "" {
 		body["outcome"] = end.Outcome
 	}

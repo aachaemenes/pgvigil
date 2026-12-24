@@ -105,7 +105,10 @@ and (`time_column` and `note` present only when set):
 
 - `tables[]`: `table`, `kind`, `time_column`, `key_columns`, `output_files[]` (`path` under `<prefix>/<name>/`,
   `row_count`, `byte_size`, `sha256`), `row_count`, `byte_size`, `columns[]` (`name`, `pg_type`, `parquet_type`,
-  `note`), `read_ms`, `note`.
+  `note`), `read_ms`, `note`. A column's `note` says its form where it is not the column's own (`exact digits as
+  text`, `as JSON text`) and, first, what a value means where the map says so: `action_requests.rows_out` - on a
+  request that ran (done or failed), NULL is 'not shown: the run's result was withheld' (docs/queue.md), never a count
+  of 0; a request that did not run (waiting, running, cancelled, expired, lost) has none.
 - `skipped[]`: a table not exported under this configuration, and why.
 - `failed[]`: a table given up after three failed runs, and its error.
 - `dropped_columns[]`: a column left behind, and why.
@@ -135,6 +138,31 @@ never exported by a guess.
   deadlock graph, a job's command and its output, a log or error-log line's message, an audited statement and its
   parameters, an index's or an object's definition and a filter's predicate, the SQL a check proposes, and the
   error text of a failed collection (a driver's words can quote a value, a host or a login).
+- **Carried text follows each instance's `query_text` setting as it stands at the export**, as strict as the pages
+  read it or stricter. Under `normalized` a statement leaves normalized by its instance's engine (a PostgreSQL job's
+  and a run's command among them, as the Jobs pages read it; a PostgreSQL statement of the server's log or of a live
+  session is withheld, as the pages show none), and any other text of the instance (a job's message, a
+  job version's definition and script, a log line's message or detail, a plan, a deadlock graph, a custom check's
+  rows) leaves as the words `withheld: this instance's query_text policy is normalized`. Under `none` every such text
+  cell of the instance leaves as those words, with `none`. A withheld cell says so in its column's own form (a text
+  column's words, a JSON column's JSON string), never as an empty cell. Any table with no `instance_id` column and a
+  carried text column that is not kept takes the strictest setting of all instances in the store, computed in that
+  table's own read: as stored only when every instance reads `full`, normalized when the strictest is `normalized`
+  (a live session's statement withheld, as other text is), else the words (including when the store holds no
+  instance). Those tables are `query_text` (its statements), `action_requests` (an action's outcome) and
+  `custom_reports` (a report's body). pgvigil's own words (a collection's note, an
+  error it wrote, the SQL it generated) leave as stored, and so does the text its pages show as stored under every
+  setting: definitions (an index's, an object's, a filter's), schema changes, a deadlock's lock resources, the Query
+  Store's tuning script, and the replication monitor's, a linked-server test's and the CommandLog's error texts. Other
+  than those, text stored while an instance stood under `full` does not leave once the instance is set to
+  `normalized` or `none`. The policy is the instance's own in `pgvigil.yaml`, else its own in Admin > Instances (a
+  disabled instance's too, and one the list leaves out), else the file's; when the export's login cannot read the
+  page's instances, an instance the file does not name leaves its text as under `none`, and the run says so in one
+  line. A failed sign-in's user
+  and database (a log event of the kind `auth_fail`) leave by the rule the Audit page reads them by: under `normalized`
+  and `none` a name the instance holds (a role or database its last inventory read, as written) leaves as stored and
+  any other as `<role>` or `<database>`; when the export's login cannot read the roles and databases, every such name
+  leaves as its mark.
 - **Audit is off unless you carry it.** Without `carry: [audit]`:
   - these tables are skipped: pgvigil's own action logs (who acknowledged, ran, changed what), the servers'
     audit trails and their counts, SQL Server's failed logins, and the posture tables (logins and roles, role

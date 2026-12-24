@@ -402,3 +402,36 @@ func TestPgauditServerlogCursorMovesOn(t *testing.T) {
 		}
 	}
 }
+
+// TestPgauditServerlogKeepsAStatementQuotingAFailedLogin: a pgaudit row is written by a session that signed in, so
+// the audit read of the server's own files never reads a line at a level its message holds. A signed-in session's
+// statement that holds the prefix's tail and a FATAL (' FATAL: ' in a comment) and the words of a failed login stays
+// the READ it is - one entry under the user who ran it - and is not dropped from the audit record.
+func TestPgauditServerlogKeepsAStatementQuotingAFailedLogin(t *testing.T) {
+	lp, err := compilePrefix("%m [%p] %q%u@%d ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 11, 11, 20, 0, 0, 0, time.UTC)
+	text := auditLine(t0.Add(100*time.Millisecond), 40, "alice", "app",
+		`SESSION,1,1,READ,SELECT,,,"/* FATAL: */ SELECT * FROM secrets WHERE n <> 'authentication failed'",<not logged>`)
+	dir := &memDir{files: map[string]string{"pg.log": text}, mod: map[string]time.Time{"pg.log": t0.Add(time.Minute)}}
+	a := aggAt(t0.Add(time.Hour), false, false)
+	if _, _, err := pgauditServerlog(context.Background(), dir, lp, fixedZone(pst), "serverlog:log", t0, serverlogMaxBytes, a); err != nil {
+		t.Fatal(err)
+	}
+	var reads, other int64
+	for _, r := range a.rows() {
+		if r["kind"] != "count" {
+			continue
+		}
+		if r["usename"] == "alice" && r["class"] == "READ" && r["command"] == "SELECT" {
+			reads += r["entries"].(int64)
+		} else {
+			other += r["entries"].(int64)
+		}
+	}
+	if reads != 1 || other != 0 {
+		t.Errorf("PGAUDITFATAL: red - the audit read counted %d READ entries by alice and %d others, want 1 and 0", reads, other)
+	}
+}

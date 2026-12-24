@@ -172,7 +172,10 @@ function versions(rows: Row[], jobName: string): HTMLElement {
   ];
   box.append(el('p', { class: 'meta' }, `${fmtNum(rows.length)} version(s) kept. Script: the whole job as a script, alone or against the version before `
     + '(side by side or inline). Info: the job as it was at that version. Compare info: that version beside the one before, the changed cells marked. '
-    + 'Fields: the changed fields, old against new.'), grid(list, cols), detail);
+    + 'Fields: the changed fields, old against new.'),
+  el('p', { class: 'meta' }, 'A command is compared by the query_text setting each read kept it under: under normalized by its shape, so a change '
+    + 'only in a literal or a number makes no version (the shape did not change); under none a change of the command is not seen; across a change '
+    + 'of the setting it reads not compared, and only the other fields make a version.'), grid(list, cols), detail);
   show(0, 'script', false);
   return box;
 }

@@ -48,7 +48,7 @@ SELECT i.instance_id AS "instance_id@inst", i.name AS instance, i.engine, a.snap
        extract(epoch FROM now() - a.snapshot_at)::bigint AS age_secs,
        a.total::bigint AS sessions, a.active::bigint AS active, a.idle_in_txn::bigint AS idle_in_txn,
        x.blocked::bigint AS blocked, h.heads::bigint AS heads, x.longest_wait_secs::bigint AS longest_wait_secs,
-       l.secs::bigint AS longest_stmt_secs, l.session AS longest_stmt_session, l.statement AS "longest_stmt@stmt",
+       l.secs::bigint AS longest_stmt_secs, l.session AS longest_stmt_session, l.statement AS "longest_stmt@livestmt",
        x.oldest_txn_secs::bigint AS oldest_txn_secs,
        NULL::bigint AS max_grant_kb, NULL::bigint AS sum_grant_kb, NULL::bigint AS tempdb_waits, NULL::bigint AS tempdb_wait_ms,
        NULL::bigint AS tempdb_alloc_waits, NULL::bigint AS tempdb_alloc_wait_ms
@@ -86,7 +86,7 @@ SELECT i.instance_id, i.name, i.engine, m.snapshot_at,
        extract(epoch FROM now() - m.snapshot_at)::bigint,
        m.sessions::bigint, m.requests::bigint, r.idle_in_txn::bigint,
        m.blocked::bigint, m.heads::bigint, floor(m.longest_wait_ms / 1000.0)::bigint,
-       floor(l.elapsed_ms / 1000.0)::bigint, l.session_id, l.statement AS "longest_stmt@stmt",
+       floor(l.elapsed_ms / 1000.0)::bigint, l.session_id, l.statement AS "longest_stmt@livestmt",
        floor(r.oldest_tran_ms / 1000.0)::bigint,
        r.max_grant_kb::bigint, r.sum_grant_kb::bigint, r.tempdb_waits::bigint, r.tempdb_wait_ms::bigint,
        r.tempdb_alloc_waits::bigint, r.tempdb_alloc_wait_ms::bigint

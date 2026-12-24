@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
 )
 
 // jobsCollector is mssql_jobs: SQL Server Agent from msdb. Per job its owner, enabled flag, schedules and next
@@ -176,9 +177,11 @@ func jobHistorySQL(forward bool) string {
   %s AS duration_s,
   %s AS run_utc,
   h.sql_message_id, h.sql_severity, h.retries_attempted AS retries,
-  CAST(LEFT(h.message, 4000) AS nvarchar(4000)) AS message
+  CAST(LEFT(h.message, 4000) AS nvarchar(4000)) AS message,
+  CAST(m.text AS nvarchar(4000)) AS message_template
 FROM msdb.dbo.sysjobhistory h
 LEFT JOIN msdb.dbo.sysjobs j ON j.job_id = h.job_id
+LEFT JOIN sys.messages m ON m.message_id = h.sql_message_id AND m.language_id = 1033 AND h.sql_message_id BETWEEN 1 AND 49999
 WHERE h.instance_id > @p1 AND h.run_status <> 4
   AND h.run_date >= CAST(CONVERT(char(8), DATEADD(day, -%d, GETDATE()), 112) AS int)
 ORDER BY h.instance_id %s`, jobHistoryBatch, agentSeconds("h.run_duration"), utcText(agentDateTime("h.run_date", "h.run_time")), jobHistoryDays, order)
@@ -225,6 +228,8 @@ func (jobsCollector) RunFrom(ctx context.Context, conn *sql.Conn, info Info, cur
 			st["command"] = cutRunes(collect.MaskJobText(c), jobStepCommandMax)
 		}
 	}
+	// the instance's query_text setting before the scripts are made, so a script carries no command the setting cuts
+	cutStepCommands(steps, info.QueryText)
 	schedules, err := QueryRows(ctx, conn, jobSchedulesSQL)
 	if err != nil {
 		return nil, err
@@ -235,7 +240,8 @@ func (jobsCollector) RunFrom(ctx context.Context, conn *sql.Conn, info Info, cur
 	// the script of each job, from the masked steps and the schedules' own terms
 	for _, j := range rows {
 		id, _ := j["job_id"].(string)
-		j["script"], j["script_format"] = agentScript(j, rowsOfJob(steps, id), rowsOfJob(schedules, id)), AgentScriptFormat
+		j["script"], j["script_format"] = agentScript(j, rowsOfJob(steps, id), rowsOfJob(schedules, id), info.QueryText), AgentScriptFormat
+		j["text_setting"] = collect.JobTextSetting(info.QueryText) // the setting its steps' commands were kept under (0741 4d)
 	}
 	for _, st := range steps {
 		st["on_success"] = stepAction(st["on_success_action"], st["on_success_step_id"])
@@ -355,6 +361,26 @@ func rowsOfJob(rows []collect.Row, jobID string) []collect.Row {
 	return out
 }
 
+// cutStepCommands keeps each step's command as the instance's query_text setting stores it (D2 and F7 of the personal
+// data mask, collect.JobStepCommand): under full as read; under normalized a T-SQL step's shape by T-SQL's normalizer
+// and no command of a step of another subsystem (CmdExec, PowerShell, SSIS, ANALYSISQUERY and the rest: a command line
+// can carry a password or a person's data in a form no SQL normalizer reads); under none no command. A command not
+// stored is NULL; the step's name, subsystem, database and actions stay.
+func cutStepCommands(steps []collect.Row, mode string) {
+	for _, st := range steps {
+		c, ok := st["command"].(string)
+		if !ok {
+			continue
+		}
+		sub, _ := st["subsystem"].(string)
+		if s, kept := collect.JobStepCommand(mode, config.EngineSQLServer, strings.EqualFold(sub, "TSQL"), c); kept {
+			st["command"] = s
+		} else {
+			st["command"] = nil
+		}
+	}
+}
+
 // tsqlN is a text as a T-SQL Unicode literal.
 func tsqlN(v any) string {
 	s, _ := v.(string)
@@ -370,7 +396,7 @@ var oneLine = strings.NewReplacer("\r", " ", "\n", " ")
 // stays <masked> in the script), a command longer than the 8,000 characters read says so, and nothing that moves
 // without a change to the job (ids, dates of creation and change, the last run) is in it. A schedule is written as
 // the job's own (sp_add_jobschedule), also when msdb shares it between jobs.
-func agentScript(job collect.Row, steps, schedules []collect.Row) string {
+func agentScript(job collect.Row, steps, schedules []collect.Row, mode string) string {
 	var b strings.Builder
 	name := tsqlN(job["name"])
 	n := func(v any) int64 { x, _ := num(v); return x }
@@ -416,8 +442,16 @@ func agentScript(job collect.Row, steps, schedules []collect.Row) string {
 	for _, st := range steps {
 		stepName, _ := st["step_name"].(string)
 		fmt.Fprintf(&b, "\n-- step %d: %s\n", n(st["step_id"]), oneLine.Replace(stepName))
+		// a command the setting cuts (cutStepCommands): its words, and NULL for one not stored
+		sub, _ := st["subsystem"].(string)
+		words, command := collect.JobCommandWords(mode, strings.EqualFold(sub, "TSQL"), st["command"]), tsqlN(st["command"])
+		cut := words != "" && st["command"] == nil
+		if cut {
+			command = "NULL"
+		}
+		b.WriteString(words)
 		// the length of the command as stored (masking lengthens the text read, never what was cut)
-		if n(st["command_chars"]) > 8000 {
+		if n(st["command_chars"]) > 8000 && !cut {
 			fmt.Fprintf(&b, "-- the command is %d characters long: the first 8,000 are below\n", n(st["command_chars"]))
 		}
 		p := []string{"@job_name = " + name, fmt.Sprintf("@step_id = %d", n(st["step_id"])), "@step_name = " + tsqlN(st["step_name"]),
@@ -425,7 +459,7 @@ func agentScript(job collect.Row, steps, schedules []collect.Row) string {
 		if d, ok := text(st["database_name"]); ok {
 			p = append(p, "@database_name = "+tsqlN(d))
 		}
-		p = append(p, "@command = "+tsqlN(st["command"]),
+		p = append(p, "@command = "+command,
 			fmt.Sprintf("@on_success_action = %d", n(st["on_success_action"])), fmt.Sprintf("@on_success_step_id = %d", n(st["on_success_step_id"])),
 			fmt.Sprintf("@on_fail_action = %d", n(st["on_fail_action"])), fmt.Sprintf("@on_fail_step_id = %d", n(st["on_fail_step_id"])),
 			fmt.Sprintf("@retry_attempts = %d", n(st["retry_attempts"])), fmt.Sprintf("@retry_interval = %d", n(st["retry_interval"])),

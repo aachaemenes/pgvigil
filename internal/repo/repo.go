@@ -427,6 +427,42 @@ func (r *Repo) InventoryGeneration(ctx context.Context) (int64, error) {
 	return g, err
 }
 
+// JobExclusion is a live command exclusion that reaches an instance: its id and its pattern as typed (F8's road).
+type JobExclusion struct {
+	ID      int64
+	Pattern string
+}
+
+// JobCommandExclusions reads the live command exclusions that reach an instance - its own and the fleet's (0741's
+// import_job_command_exclusions, SECURITY DEFINER: the collector's door) - for the collector to match each job's command as
+// read, before the instance's text policy cuts it.
+func (r *Repo) JobCommandExclusions(ctx context.Context, instanceID int) ([]JobExclusion, error) {
+	rows, err := r.pool.Query(ctx, `SELECT exclusion_id, pattern FROM pgvigil.import_job_command_exclusions($1)`, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JobExclusion
+	for rows.Next() {
+		var e JobExclusion
+		if err := rows.Scan(&e.ID, &e.Pattern); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// NamesHeld answers, for one instance, whether each name is held under its type ('role': a role its roles collection
+// read; 'database': a database its databases collection read), in order - the store's membership function
+// pgvigil.import_names_held, SECURITY DEFINER: the collector's door, which answers held or not and never hands back a list.
+// The collector's mask of a failed login's user and database (collect.FailedLoginNames) is its caller.
+func (r *Repo) NamesHeld(ctx context.Context, instanceID int, types, names []string) ([]bool, error) {
+	var held []bool
+	err := r.pool.QueryRow(ctx, `SELECT pgvigil.import_names_held($1, $2, $3)`, instanceID, types, names).Scan(&held)
+	return held, err
+}
+
 // Inventory is the page's instance list and its generation, read in one statement (0193's admin_inventory(),
 // SECURITY DEFINER: the collector holds no SELECT; one row of NULLs beside the generation when the list is empty) and
 // one scan shared with serve's reader (config.InventorySQL / ScanInventory), with each instance's own

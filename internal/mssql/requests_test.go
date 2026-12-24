@@ -158,7 +158,7 @@ func TestShapeRequests(t *testing.T) {
 		t.Errorf("a row without a handle keeps offsets: %v", reqs[2])
 	}
 	// the policy: none drops the text and keeps the key; normalized rewrites the text in the text row
-	collect.ApplyTextPolicy(out, "none")
+	collect.ApplyTextPolicy(out, "none", "sqlserver")
 	if texts[0]["statement"] != nil || texts[0]["sql_handle"] != "0x02AB" {
 		t.Errorf("under none the text row = %v", texts[0])
 	}

@@ -138,8 +138,43 @@ The fleet Jobs page's 7-day columns (succeeded in 24 hours and 7 days, the longe
 
 The grids still list the job and its runs, marked. The exclusions are written from the Jobs page (Leave out of the checks;
 End) through `pgvigil.import_job_exclusion`, by the UI login and the actions door's audit login, as acknowledgements are; a
-pattern of wildcards alone and a second copy of a live one are refused. A row is never changed: End closes it with who and
-when (`pgvigil.job_exclusions` is its own history). PostgreSQL jobs only: SQL Server Agent's findings do not read them.
+pattern of wildcards alone and a second copy of a live one are refused. A row is never changed in place: End closes it
+with who and when, and Change (its field, pattern and note) is one replace - in one transaction the row is ended and
+names its successor, a new row on its level and instance; a row already ended and a pattern already in force are
+refused, and Change is offered only where End is (`pgvigil.job_exclusions` is its own history). PostgreSQL jobs only:
+SQL Server Agent's findings do not read them.
+
+A pattern is text an administrator types, and it is stored, listed and exported as typed (its surrounding white space
+trimmed): it names a job's words, never a person's data or a password. Adding, changing or ending one takes the admin
+role (docs/roles.md). A command pattern is matched by the collector at each jobs read, against the command as read
+after the password mask (so a pattern never
+takes a password the mask cuts, and its result says only what the masked command shows) and before the instance's
+`query_text` setting cuts the command (docs/jobs.md). The ids of the exclusions that took each job's and each run's
+command are stored with them (`jobs.command_exclusions`, `job_runs.command_exclusions`, migration 0741), and the checks
+read that stored result; a result that names a changed row is read by the live end of its chain. So a command exclusion
+added or changed takes a job, or gives it back, at the instance's next jobs read (every minute by default); an ended
+one gives its jobs back at once (the checks read live exclusions only); a name pattern is read when the checks are, at
+once. Where no result is stored - a job stored before 0741 until its next
+read, a collector not yet upgraded, a command over 16,384 characters (the most the match reads) - the checks match the
+stored command as before 0741: under `normalized` that is the command's shape (white space folded, literals, numbers
+and comments gone), which can answer otherwise than the command as read, and under `none` no command, so no command
+pattern takes the job. A read whose list of exclusions could not be read keeps each job's last result, said in the
+collector's log; a job that read returns for the first time has no last result, so the checks match its stored
+command as above (under `none`, no command pattern takes it). A jobs read imported after a newer one changes no stored
+result. A named limit: under `none` an admin can still test a pattern against a command pgvigil does not
+store, by adding an exclusion, waiting one read and reading which jobs it took.
+
+Each exclusion's row on an instance's Jobs page says where it stands there (`on this instance`): a command pattern
+`applied by the read of <time> UTC` when the instance's last jobs read that matched commands matched against it,
+`waiting for the next read` when it did not - an exclusion added or changed since, and also one added after that read
+fetched its list, until its end (the read fetches the list after its jobs query and is stamped with its start, so one
+added during the jobs query is applied by that read and reads `applied by the read of` a time before it was added); a
+changed exclusion is read by its own row, so it waits
+for a read of its own even where the row it replaced was applied - and `no result on this instance` while no read of
+this release has matched there (an older collector, or no read since the upgrade), when the checks match the stored
+command. A read whose list of exclusions could not be read changes nothing there. A name pattern reads `matched as the
+page reads`: it is matched when the checks are read. The state is kept per instance in `pgvigil.job_exclusions_read`
+(migration 0741), the list of exclusions and the time of the last read that matched.
 
 ## Deadlocks
 
@@ -168,10 +203,14 @@ What the log does not carry, and what pgvigil does instead:
   activity samples: the pid seen from 90 seconds before the deadlock to 5 seconds after; "not sampled" otherwise (a deadlock between short
   transactions is often not sampled: the activity collection reads once a minute). The victim's user and database are
   the log line's own.
-- **The query-text policy.** Under `normalized` every number of the DETAIL lines is `?` and the lines are joined into one:
-  pgvigil splits them again, names the processes by their place in the cycle (`process #1`, the victim the first) and
-  keeps one lock per holder. Under `none` no detail is stored: a deadlock is its time, the victim's pid, user, database
-  and sampled application, and it is not drawn.
+- **The query-text policy.** The graph is drawn under every setting. Under `normalized` and `none` pgvigil keeps the
+  `waits for` lines where each is the server's sentence whole and together they close a cycle, with the numbers the server computes (process ids, transaction
+  ids, OIDs, pages and tuples) and the lock mode; an advisory or user lock's fields are the application's own numbers
+  and are stored as `<field>`, so two such locks are told apart by their holders, not by their keys. The CONTEXT line's
+  relation is stored as `<relation>` and named by the page from the lock or the statement instead. No statement
+  is stored under either: a deadlock's statements come from the server's log ([logs](logs.md)). A deadlock stored by an
+  earlier version under `normalized` shows its graph alone: its numbers are `?` and its processes are named by their place
+  in the cycle (`process #1`, the victim the first); under `none` it has no detail and is not drawn.
 - **A function's inner statement.** A deadlock inside a PL/pgSQL function shows the function call in DETAIL; the inner
   statement that took the lock is in the event's statement (the CONTEXT line's `SQL statement "..."`).
 

@@ -156,12 +156,15 @@ SELECT i.instance_id, i.name AS instance, count(*) AS deadlocks
 const repFailedCTE = `
 WITH f AS (
   SELECT i.instance_id, i.name AS instance, 'sqlserver' AS engine, f.logged_at AS at, f.login_name, f.client,
-         NULL::text AS database_name, f.reason, f.message, NULL::text AS kind
+         NULL::text AS database_name, f.reason, f.message, NULL::text AS kind,
+         NULL::boolean AS road_stored, NULL::text AS level, NULL::integer AS pid, NULL::boolean AS session
     FROM pgvigil.mssql_failed_logins f JOIN pgvigil.instances i ON i.instance_id = f.instance_id
    WHERE ` + repScope + ` AND i.engine = 'sqlserver' AND f.logged_at > now() - make_interval(days => $2)
   UNION ALL
-  SELECT i.instance_id, i.name, 'postgres', l.snapshot_at, l.usename, l.client, l.datname,
-         nullif(regexp_replace(coalesce(l.detail, ''), '"[^"]*"', '"..."', 'g'), ''), l.detail, l.kind
+  SELECT i.instance_id, i.name, 'postgres', l.snapshot_at, pgvigil.failed_login_shown(l.instance_id, 'role', l.usename, $3, $4),
+         l.client, pgvigil.failed_login_shown(l.instance_id, 'database', l.datname, $3, $4),
+         nullif(regexp_replace(coalesce(l.detail, ''), '"[^"]*"', '"..."', 'g'), ''), l.detail, l.kind,
+         l.road_stored, l.level, l.pid, (coalesce(l.usename, '') <> '' OR coalesce(l.datname, '') <> '' OR coalesce(l.client, '') <> '')
     FROM pgvigil.log_events l JOIN pgvigil.instances i ON i.instance_id = l.instance_id
    WHERE ` + repScope + ` AND coalesce(i.engine, 'postgres') = 'postgres' AND l.kind = 'auth_fail'
      AND l.snapshot_at > now() - make_interval(days => $2)
@@ -196,13 +199,15 @@ func sqlRepFailedBy(col string) string {
 	return repFailedCTE + `
 SELECT ` + col + ` AS "value` + tag + `", count(*) AS failed_logins, count(DISTINCT instance_id) AS instances, min(at) AS first_failed, max(at) AS last_failed,
        CASE WHEN count(DISTINCT instance_id) = 1 THEN min(instance_id) END AS "@inst",
-       CASE WHEN count(DISTINCT kind) = 1 THEN min(kind) END AS "@logkind"
+       CASE WHEN count(DISTINCT kind) = 1 THEN min(kind) END AS "@logkind",
+       bool_and(coalesce(road_stored, false)) AS "@logroad"
   FROM f GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 5000`
 }
 
 const sqlRepFailedDetail = repFailedCTE + `
 SELECT f.instance_id AS "instance_id@inst", f.instance, f.engine, f.at, f.login_name, f.client, f.database_name,
-       f.reason AS "reason@logdetail", f.message AS "message@logdetail", f.kind AS "@logkind"
+       f.reason AS "reason@logdetail", f.message AS "message@logdetail", f.kind AS "@logkind",
+       f.road_stored AS "@logroad", f.level AS "@loglevel", f.pid AS "@logpid", f.session AS "@logsession"
   FROM f ORDER BY at DESC LIMIT 5000`
 
 const sqlRepFlushed = `
@@ -242,7 +247,7 @@ const sqlRepActions = sqlRepActionsCols + `
 
 const sqlRepAudit = `
 SELECT i.instance_id AS "instance_id@inst", i.name AS instance, e.snapshot_at AS at, e.usename, e.datname, e.client, e.class, e.command,
-       e.object_type, e.object_name, e.target_role, e.statement AS "statement@stmt"
+       e.object_type, e.object_name, e.target_role, e.statement AS "statement@livestmt"
   FROM pgvigil.pgaudit_events e JOIN pgvigil.instances i ON i.instance_id = e.instance_id
  WHERE ` + repScope + ` AND e.class IN ('ROLE', 'DDL') AND e.snapshot_at > now() - make_interval(days => $2)
  ORDER BY e.snapshot_at DESC
@@ -487,12 +492,19 @@ func (s *Server) Reports(w http.ResponseWriter, r *http.Request) {
 			{"pg", sqlRepPgDeadlocks, []any{ids, from, to}},
 		})
 	case "failed":
+		// $3, $4: a PostgreSQL failed login's user and database by the read rule (0759 failed_login_shown)
+		allFull, full, err := s.failedLoginArgs(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		fa := []any{ids, days, allFull, full}
 		s.multi(w, r, []part{
-			{"server", sqlRepFailedServer, []any{ids, days}},
-			{"logins", sqlRepFailedBy("login_name"), []any{ids, days}},
-			{"clients", sqlRepFailedBy("client"), []any{ids, days}},
-			{"messages", sqlRepFailedBy("reason"), []any{ids, days}},
-			{"failed", sqlRepFailedDetail, []any{ids, days}},
+			{"server", sqlRepFailedServer, fa},
+			{"logins", sqlRepFailedBy("login_name"), fa},
+			{"clients", sqlRepFailedBy("client"), fa},
+			{"messages", sqlRepFailedBy("reason"), fa},
+			{"failed", sqlRepFailedDetail, fa},
 		})
 	case "flushed":
 		s.multi(w, r, []part{{"flushed", sqlRepFlushed, []any{ids, days}}})

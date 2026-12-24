@@ -111,11 +111,15 @@ start and starts anyway. Behind PgBouncer, the reports login's startup settings 
 `track_extra_parameters` line).
 
 A report on the repository is the admin's own door to the stored statement text: its SQL reads the text as it was
-kept, whatever an instance's `query_text` setting is now. The pages, the exports, the report mails, the alerts and the
-MCP door apply the setting as it stands when they read; a report's own SQL cannot. While any instance's setting is not
-`full`, the Custom reports page says so: 'A store report reads stored statement text whatever an instance's query_text
-policy is now: its SQL reads the repository's tables as the reports login (an admin's grant), not through the pages'
-rule (docs/security.html).'
+kept, whatever an instance's `query_text` setting is now - and so are a failed sign-in's user and database names
+(`log_events.usename` and `datname`, the failed sign-ins rule's `sample_users` and `sample_dbs`, and a held
+failed sign-ins finding's `alert_held.held_users` and `held_dbs`), which hold the names as typed where they were
+stored under `full`. The pages, the exports, the report mails, the alerts and the MCP door apply the setting as it
+stands when they read; a report's own SQL cannot. The export never writes `alert_held.held_users` or `held_dbs`,
+whatever its carry. While any instance's setting is not
+`full`, the Custom reports page says so: 'A store report reads stored statement text, and a failed sign-in's user and
+database names, as they were stored, whatever an instance's query_text policy is now: its SQL reads the repository's
+tables as the reports login (an admin's grant), not through the pages' rule (docs/security.html).'
 
 SQL Server has no read-only session. What keeps a report from writing there is the read login's rights:
 [the login](sqlserver.md#the-login) (`VIEW SERVER STATE`, `VIEW ANY DEFINITION`, `CONNECT ANY DATABASE`, `ALTER
@@ -180,8 +184,14 @@ the timeout you give (at most 60 s).
 **Glenn Berry's diagnostic queries** carry no licence that lets pgvigil ship them, so pgvigil ships none of their
 text. Download the script for the server's version from his site and pick the file on the page: the server cuts it at
 its `-- ... (Query n) (name)` lines (each query runs to the next `------` line; `GO` lines dropped) and keeps nothing.
-Pick a query to run it on the instance's read login, as written, in a transaction that is rolled back, audited with
-its full text. A database-level query runs in the database you name on the page.
+Pick a query to run it on the instance's read login, as written, in a transaction that is rolled back, and audited.
+The audit row holds the query's text by the instance's `query_text` setting: whole under `full`, normalized under
+`normalized`, and none under `none`. Any tool's parameter values are kept in the audit row under `full` only; their
+names and the database are always kept. A shipped tool's own statement is pgvigil's words and is kept whole. A
+database-level query runs in the database you name on the page. Its results show under the
+instance's `query_text` setting `full` only: under `normalized` and `none` the run is withheld whole, and the page
+says so by the script's name, because the columns of his queries are not classed for the personal data mask. A
+withheld run shows no row count: its result is not shown, which is not the same as no rows.
 
 The read login needs `EXECUTE` on each procedure where it is installed, besides its standing rights, and on every
 procedure of a kit you installed, not only the ones the page lists: a kit's procedures call each other (sp_Blitz runs

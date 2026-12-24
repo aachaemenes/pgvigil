@@ -20,7 +20,7 @@
 #  N. none: no reply string, on any route, is a stored text or the start of one; the .sqlplan and .xdl downloads answer
 #     404 with 'not shown: this instance's query_text policy is "none"'.
 #  Z. normalized: no reply string is a stored text that holds a literal (a quoted string or a number), or the start of
-#     one; at least one reply shows a statement with '?' in a literal's place (the normalized form is served, not NULL).
+#     one, nor any text of a PostgreSQL server's log or a live session, with a literal or without; at least one reply shows a statement with '?' in a literal's place (the normalized form is served, not NULL).
 #  M. mixed: no reply string is a stored text of erp01 or sql01 (their own routes and the fleet's: Running, Slow
 #     queries, Reports); the fleet routes still show a stored text of another instance (the rule places each row by
 #     its own instance, it does not hide the fleet).
@@ -105,6 +105,15 @@ MSI=$(q "select instance_id from pgvigil.instances where name = 'demo-onprem-sql
 [[ -n "$PGI" && -n "$MSI" ]] || fail "the demo has no demo-onprem-erp01 or demo-onprem-sql01"
 AFI=$(q "select instance_id from pgvigil.log_events where kind = 'auth_fail' order by instance_id limit 1")   # P1's instance
 
+# L. the texts of a PostgreSQL server's log and its live sessions carry a word no other text holds: under full it shows,
+#    under normalized and none no reply, download or alert file holds it (collect.LiveTextKept)
+LIVEWORD=zqlive7731
+q "update pgvigil.query_text set query = 'select $LIVEWORD from $LIVEWORD where ' || query;
+   update pgvigil.log_events set statement = 'select $LIVEWORD from $LIVEWORD where ' || statement where statement is not null and kind <> 'autovacuum';
+   update pgvigil.log_events set detail = detail || E'\nProcess 1: select $LIVEWORD from t' where kind = 'deadlock' and detail not like '%CONTEXT:%';
+   update pgvigil.pgaudit_events set statement = 'select $LIVEWORD from $LIVEWORD where ' || statement where statement is not null;
+   update pgvigil.pi_sql set digest = 'select $LIVEWORD from $LIVEWORD where ' || digest where digest is not null;
+   update pgvigil.plans set query = 'select $LIVEWORD from $LIVEWORD where ' || coalesce(query, '') where source = 'auto_explain'" || fail "the live word"
 echo "== the stored texts (every site of TestStoredTextTagged's list the seed filled)"
 python3 - "$WORK/sites.sql" <<'EOF'
 import re, sys
@@ -322,6 +331,11 @@ for l in open(f"{work}/texts.tsv", encoding="utf-8", errors="replace"):
     if len(p) == 3: texts.append((p[0], "" if p[1] == "\\N" else p[1], re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}.get(m.group(1), m.group(1)), p[2])))
 by = collections.defaultdict(list)
 for t in texts: by[t[2][:24]].append(t)
+# the sites of a PostgreSQL server's log and its live sessions (collect.LiveTextKept); a text some other site holds too is
+# that site's (a parsed statement of pg_stat_statements, a SQL Server one)
+LIVE = {"query_text.query", "log_events.statement", "slow_events.statement", "pgaudit_events.statement", "vacuum_running.query",
+        "vacuum_xmin_holders.detail", "pi_sql.full_text"}
+parsed = {t[2] for t in texts if t[0] not in LIVE}
 lit = re.compile(r"'[^']+'|(?<![\w$])\d+(?![\w])")
 # a plan's expression keys (internal/plans/mask.go exprKeys): only these carry the statement's literals
 ek = {"Filter", "Index Cond", "Recheck Cond", "Hash Cond", "Merge Cond", "Join Filter", "TID Cond", "One-Time Filter", "Output",
@@ -400,8 +414,13 @@ for c in walk["calls"]:
             shown[site] += 1
             ov = t if s.startswith(t, i) else s[i:]   # the part of the stored text this string shows
             # mixed: erp01's and sql01's own routes show no stored text at all; the fleet's rows are judged by their instance below
-            if pol == "none" or (pol == "normalized" and has_lit(site, ov)) or (pol == "mixed" and c["who"] in ("pg", "ms")):
+            # under normalized a text of the log or a live session shows nowhere, a literal in it or not
+            live = pol == "normalized" and site in LIVE and t not in parsed
+            if pol == "none" or live or (pol == "normalized" and has_lit(site, ov)) or (pol == "mixed" and c["who"] in ("pg", "ms")):
                 leaks.append(f"{c['path']} [{c['who']}] shows {site} of instance {inst or '?'}: {t[:80]!r}")
+word = [f"{c['path']} [{c['who']}] shows a text of the log or a live session: {s[:90]!r}" for c in walk["calls"] for s in c.get("strings", []) if "zqlive7731" in s]
+if pol in ("none", "normalized"): leaks += word
+print(f"   L: {len(word)} reply strings hold the live word under {pol}")
 print(f"== {pol}: {sum(shown.values())} reply strings are stored texts; sites shown: {dict(shown)}")
 print(f"   strings holding a stored text after their own words (findings, Summary lines, alert details): {sum(embedded.values())} on {dict(embedded.most_common(8))}")
 print(f"   skipped (4xx): {len(walk['skipped'])}; downloads: {walk['downloads']}")
@@ -452,12 +471,13 @@ if pol != "full":
 alert_files = sum(c.get("files", 0) for c in walk["calls"] if c["who"] == "alert")
 if pol == "none" and any(c["who"] == "alert" for c in walk["calls"]) and alert_files == 0: bad.append("A: no alert file dropped under none (the sends were not exercised)")
 if pol == "full":
+    if not word: undecided.append("L: no reply shows the live word under full")
     if not ptxt or "acme" not in ptxt.lower(): undecided.append("J1: no JSON plan text with its literal under full")
     if not any(r.get("value") is not None for r in custom): undecided.append("S1: no custom SET value shown under full")
     if not signins or not any("password authentication failed" in (r.get("detail") or "") for r in signins): undecided.append("P1: no signin detail shown under full")
 elif pol == "normalized":
-    if not ptxt: bad.append("J1: the JSON plan's text is empty under normalized (blanked, not masked)")
-    elif "acme" in ptxt.lower(): bad.append("J1: the JSON plan keeps its literal under normalized")
+    # an auto_explain plan comes from the log and is not shown; another source's is masked
+    if ptxt and "acme" in ptxt.lower(): bad.append("J1: the JSON plan keeps its literal under normalized")
 else:
     if ptxt: bad.append(f"J1: the JSON plan's text shown under {pol}")
 if pol != "full":

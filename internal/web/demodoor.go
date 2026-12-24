@@ -332,9 +332,10 @@ func scopeOfCHThreshold(pay map[string]any) writeScope {
 	return writeScope{Route: doorCHThreshold, InstanceID: id, AnyInstance: id <= 0 && payText(pay["instance_id"]) == "", OneInstance: payText(pay["instance_id"]) != "" && id <= 0}
 }
 
-// scopeOfExclusion: a job exclusion's end goes by its row, an add by its level.
+// scopeOfExclusion: a job exclusion's end goes by its row, an add by its level. A replace goes by its row too: it ends
+// that row, and import_job_exclusion gives the new row that row's level and instance, never the request's.
 func scopeOfExclusion(pay map[string]any) writeScope {
-	if payText(pay["op"]) == "end" {
+	if op := payText(pay["op"]); op == "end" || op == "replace" {
 		return writeScope{Route: doorJobExclusion, Row: &doorRowRef{"job_exclusions", payRow(pay["exclusion_id"])}}
 	}
 	return scopeOfLevel(doorJobExclusion, pay)

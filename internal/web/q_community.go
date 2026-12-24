@@ -1629,27 +1629,28 @@ func (s *Server) CommunityRun(w http.ResponseWriter, r *http.Request) {
 	dsn, kind, no := ds.readLogin(t.Engine, name)
 	run := instanceRun{InstanceID: in.InstanceID, Instance: name, Engine: t.Engine, Door: kind, DoorGen: ds.Gen}
 	if demo, err := s.demoWithoutDoor(ctx, ds, in.InstanceID, name, t.Engine); err == nil && demo {
-		s.refuseRun(w, r, run.audit(map[string]any{"op": "community_run", "ui_user": user, "client": clientIP(r), "tool": t.ID,
-			"instance_id": in.InstanceID, "instance": name, "params": map[string]any{"values": in.Params, "database": in.Database}}),
+		s.refuseRun(w, r, communityAuditByPolicy(run.audit(map[string]any{"op": "community_run", "ui_user": user, "client": clientIP(r), "tool": t.ID,
+			"instance_id": in.InstanceID, "instance": name, "params": map[string]any{"values": in.Params, "database": in.Database}}), t, ds.planPolicy(name)),
 			fmt.Errorf("%s is a demo instance: pgvigil demo invented its data and no server stands behind it, so no tool runs here", name))
 		return
 	}
 	run, stmt, refused := communityExec(ctx, t, &in, name, dsn, no, run, user, clientIP(r))
 	if refused != nil {
-		s.refuseRun(w, r, refused.row, refused.err)
+		s.refuseRun(w, r, communityAuditByPolicy(refused.row, t, ds.planPolicy(name)), refused.err)
 		return
 	}
 	run.Statement = stmt
 	actx, acancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditBudget)
 	defer acancel()
-	if err := s.auditRun(actx, run.audit(map[string]any{"op": "community_run", "ui_user": user, "client": clientIP(r), "tool": t.ID,
+	if err := s.auditRun(actx, communityAuditByPolicy(run.audit(map[string]any{"op": "community_run", "ui_user": user, "client": clientIP(r), "tool": t.ID,
 		"report_name": in.QueryName, "instance_id": in.InstanceID, "instance": name, "outcome": run.Outcome, "detail": run.Error,
-		"rows": run.Rows, "duration_ms": run.DurationMS, "statement": stmt, "params": map[string]any{"values": in.Params, "database": in.Database}})); err != nil {
+		"rows": run.Rows, "duration_ms": run.DurationMS, "statement": stmt, "params": map[string]any{"values": in.Params, "database": in.Database}}), t, ds.planPolicy(name))); err != nil {
 		s.log.Error("community tool: the run's audit row was not written", "tool", t.ID, "instance", name, "user", user, "err", err)
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("the run's audit row could not be written (%v): its rows are withheld", err))
 		return
 	}
 	s.log.Info("community tool: run", "tool", t.ID, "instance", name, "user", user, "outcome", run.Outcome)
+	censusRun(t, ds.planPolicy(name), &run) // the census by the instance's policy now
 	s.reply(w, r, struct {
 		Tool  string        `json:"tool"`
 		RanAt time.Time     `json:"ran_at"`

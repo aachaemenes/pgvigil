@@ -642,6 +642,7 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 	}
 	info.LinkedServerTest = linkedServerTest(in) // task 409
 	info.ReadAutoCloseDatabases = in.Reads != nil && in.Reads.AutoCloseDatabases
+	info.QueryText = in.QueryText // the jobs read keeps a step's command by it (cutStepCommands)
 	info.CheckBackupFiles = in.Reads != nil && in.Reads.BackupFiles
 	if info.CheckBackupFiles && name == Prefix+"backup_checks" {
 		// the file check's own pool (run 301bp4: the collection's is capped at its one connection); a pool that does
@@ -744,7 +745,7 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 		}
 		return out
 	}
-	collect.ApplyTextPolicy(rows, in.QueryText)
+	collect.ApplyTextPolicy(rows, in.QueryText, config.EngineSQLServer)
 	var imp collect.Result // the run's import time (B6g-1, N27: the Import call alone, apart from the read)
 	ictx, icancel := context.WithTimeout(context.WithoutCancel(ctx), repoTimeout)
 	err = imp.TimedImport(func() error { return r.Import(ictx, instanceID, name, start, rows) })
