@@ -1,6 +1,6 @@
 module github.com/aachaemenes/pgvigil/app
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808

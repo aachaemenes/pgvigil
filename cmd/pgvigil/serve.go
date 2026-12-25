@@ -140,6 +140,9 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 			return &configError{err} // exit 3: a unit with RestartPreventExitStatus=3 does not loop on it
 		}
 	}
+	if err := serveReady(ctx, d); err != nil {
+		return err
+	}
 	// bind first: the accepted Host values follow the bound port (-listen 127.0.0.1:0 picks one, as demo does)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

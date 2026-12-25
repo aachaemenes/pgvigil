@@ -78,7 +78,7 @@ func (s *Server) NewActions(ctx context.Context, c *ActionsConfig) (*Actions, er
 	}
 	pc.ConnConfig.ConnectTimeout = 10 * time.Second
 	rp := pc.ConnConfig.RuntimeParams
-	rp["application_name"] = "pgvigil-serve-audit"
+	rp["application_name"] = repo.ServeAuditName
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "2000"
 	pc.MaxConns = 2

@@ -509,9 +509,11 @@ func dmsPending(p *dmstypes.ReplicationPendingModifiedValues) any {
 	return out
 }
 
-// dmsText masks credentials in text DMS reports (a failure message can quote a connection string) and caps it.
+// dmsText masks credentials in text DMS reports (a failure message can quote a connection string) and caps it. The
+// mask reads the whole text (maskTextWhole): the Go collector alone writes it, so no server copy's word-holding bound
+// applies.
 func dmsText(s string) string {
-	s = maskText(s)
+	s = maskTextWhole(s)
 	if len(s) > dmsTextMax {
 		s = strings.ToValidUTF8(s[:dmsTextMax], "")
 	}

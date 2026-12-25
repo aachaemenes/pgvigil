@@ -288,7 +288,7 @@ func osRelease() string {
 // engine, a platform, an interval, a switch, a threshold. A value under any other key is written as <masked>, so a
 // key this list does not know (a new one, a misspelt one) is masked, never shown.
 var keepKeys = map[string]bool{
-	"engine": true, "platform": true, "query_text": true, "interval": true, "explain_analyze": true, "hypo_index": true,
+	"engine": true, "platform": true, "query_text": true, "mask_settings": true, "interval": true, "explain_analyze": true, "hypo_index": true,
 	"histogram": true, "index_fragmentation": true,
 	"audit_text": true, "explain_timeout": true, "archive_warn_minutes": true, "latency_warn_secs": true, "region": true, "read_tools": true,
 	// doors: (the page door's switch, on or off; task 403b K5: the Slack door's switch)
@@ -319,7 +319,7 @@ var keepTrees = map[string]bool{"schedules": true, "mssql_thresholds": true, "di
 // collect.CustomCheck, and custom: itself; TestReportKnowsEveryConfigKey holds the list to them). A key that is not
 // one of them is written as <masked-key-N>: a name of the reader's own making can name the site.
 var knownKeys = map[string]bool{
-	"repository": true, "dsn": true, "instances": true, "views": true, "shared_editors": true, "schedules": true, "query_text": true, "ui": true, "dbadash": true,
+	"repository": true, "dsn": true, "instances": true, "views": true, "shared_editors": true, "schedules": true, "query_text": true, "mask_settings": true, "ui": true, "dbadash": true,
 	"password_secret": true, "ref": true,
 	"web": true, "readyz_without_login": true, // B6.4: the probes
 	"doors": true, "page_instance_reads": true, "reports_dsn": true,

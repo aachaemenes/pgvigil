@@ -101,6 +101,18 @@ what happens in the other order, and what the project's own proof showed (`scrip
   rule); from this version they count every session, background being the system sessions (the server's
   `is_user_process` flag, one rule on the whole page), so on the same server the total and background read higher
   after the upgrade. Reads stored before it keep their numbers.
+- **The text already stored is masked by `migrate`.** After its files, `pgvigil migrate` reads the text a release before
+  v0.3.2 stored for each instance the configuration names, masks the passwords in it, and rewrites it to the instance's
+  `query_text` and `mask_settings`; it prints one line per pass and instance. It works in ranges, each committed alone, so
+  a stopped run goes on where it was. Run it with the configuration file of every collector host: `pgvigil run`,
+  `collect` and `serve` refuse to start for an instance whose text still waits, and name it. An instance no file names is
+  done with `pgvigil migrate -config <file> -rewrite <name> -query-text <full|normalized|none> -mask-settings <on|off>`.
+  `migrate` refuses to start while an older pgvigil is connected to the repository. What the passes read, and
+  what they cannot recover, is in [upgrade-v0.3.2.md](upgrade-v0.3.2.md).
+- **Text v0.3.2 kept under `normalized` or `none`.** `migrate` removes `auto_explain` plans under `normalized` and
+  pgAgent's step output under both. A statement an earlier version read from the server's log or from a live session under
+  `normalized`, which this one does not keep, stays until the retention removes it, or until
+  `scripts/clear-stored-definitions.sql` clears it ([schema.md](schema.md)).
 - **Files and stored rows.** The config file and the env file are kept byte for byte. On the demo's rows no migration
   from v0.3.0 to this version changes a stored row: the proof compares, table by table, the row count and a hash of the
   rows before and after. Two migrations rewrite text that can hold a password, where they find it: a connection error
@@ -160,6 +172,11 @@ There is no downgrade migration. The way back is the dump taken before the upgra
   so is it not snapshotted.
 - **A body that names a password or a secret** (the DDL log's own test) is kept as its hash with the words "body text
   not kept", under every policy.
+- **A password in a definition** (a connection string in a view, in a column's or an argument's default) is masked by the
+  schema read itself. v0.3.2 masked it at `migrate` alone: its next read stored it again and recorded a change.
+  `migrate` masks the stored definitions, their history and the indexes' once more, for every instance, and the first read
+  after it records no change - except for a definition cut at 20,000 characters
+  whose kept part held one, which records one 'definition changed' row.
 - **One false row.** A `query_text` change made between two reads in which an object's owner or ACL also changed
   records one 'definition changed' row for it (the hash line becomes the text, or back); so does a database crossing
   the 160 MB fall-back between two such reads. On the Diff page, an object changed and changed back across the upgrade

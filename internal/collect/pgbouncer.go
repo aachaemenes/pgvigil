@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -170,7 +171,7 @@ func (pgBouncerCollector) RunInstance(ctx context.Context, _ *pgx.Conn, _ platfo
 	if err != nil {
 		return fail(err)
 	}
-	out := pgBouncerRows(version, pools, stats, dbs, users, conf)
+	out := maskPoolerConfig(pgBouncerRows(version, pools, stats, dbs, users, conf), in.MaskSettings)
 	clients, cerr := show(pgBouncerCommands.Clients)
 	servers, serr := show(pgBouncerCommands.Servers)
 	if cerr == nil && serr == nil {
@@ -302,6 +303,34 @@ func bWall(v any) (time.Time, string, bool) {
 	}
 	return t, strings.TrimSpace(s[19:]), true
 }
+
+// maskPoolerConfig is the settings mask over PgBouncer's SHOW CONFIG rows: under mask_settings on (the default) a key
+// the mask covers by its name (settingNameCovered: a name holding key, pass, secret, token or pwd, or ending in
+// command) keeps its key and shows the masked value - client_tls_key_file reads masked though its value is a path -
+// and so does a value that holds a credential word under any key (poolerValueWordRE, or a value the password mask
+// changes): PgBouncer 1.25's auth_ldap_options can hold the LDAP bind password (ldapbindpasswd). The cost, named: a
+// value that names a password without holding one (auth_query's default reads rolpassword) reads masked too. Off keeps
+// every value as the pooler gives it.
+func maskPoolerConfig(rows []Row, maskSettings string) []Row {
+	if maskSettings == "off" {
+		return rows
+	}
+	for _, r := range rows {
+		if r["kind"] != "config" || r["value"] == nil {
+			continue
+		}
+		k, _ := r["key"].(string)
+		v, _ := r["value"].(string)
+		if settingNameCovered(k) || poolerValueWordRE.MatchString(v) || maskPasswords(v) != v {
+			r["value"] = maskedSetting
+		}
+	}
+	return rows
+}
+
+// poolerValueWordRE is a credential word inside a pooler setting's value (the settings mask's name words less key,
+// which a value holds in a path or a name without a secret).
+var poolerValueWordRE = regexp.MustCompile(`(?i)pass|pwd|secret|token`)
 
 // pgBouncerRows shapes the SHOW results into the collection's rows (a pure function: the test feeds it the columns
 // of PgBouncer 1.18 to 1.24, whose names moved: reserve_pool / reserve_pool_size, maxwait_us since 1.8).

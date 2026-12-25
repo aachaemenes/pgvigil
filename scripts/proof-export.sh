@@ -179,6 +179,7 @@
 set -euo pipefail
 . "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_export_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""
 fail() { echo "FAIL: $*" >&2; exit 1; }

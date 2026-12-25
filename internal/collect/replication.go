@@ -61,7 +61,10 @@ SELECT 'sender' AS kind, r.pid, r.usename::text AS usename, r.application_name, 
 // the standby side: one row when this server is in recovery. The replay delay
 // is 0 when everything received has been replayed: behind an idle primary the
 // last replayed commit's timestamp never moves, which is not lag.
-const receiverSQL = `
+//
+// The receiver's conninfo (the server already obfuscates its security-sensitive fields) passes the password mask's
+// connection pair (pwPairRE) as well.
+var receiverSQL = `
 SELECT 'receiver' AS kind, w.pid, w.status, w.sender_host, w.sender_port, w.slot_name,
        w.written_lsn::text, w.flushed_lsn::text, w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time,
        pg_last_wal_receive_lsn()::text AS receive_lsn,
@@ -70,7 +73,7 @@ SELECT 'receiver' AS kind, w.pid, w.status, w.sender_host, w.sender_port, w.slot
        CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0
             ELSE extract(epoch FROM clock_timestamp() - pg_last_xact_replay_timestamp()) END AS replay_delay_secs,
        pg_is_wal_replay_paused() AS replay_paused,
-       regexp_replace(w.conninfo, '(password|passfile|sslkey|sslpassword)=\S+', '\1=<masked>', 'gi') AS conninfo
+       regexp_replace(w.conninfo, ` + sqlLit(pwPairRE) + `, E'\\1=<masked>', 'gi') AS conninfo
   FROM pg_stat_wal_receiver w`
 
 // the server's recovery state, one row while it is in recovery (none on a primary): whether a WAL receiver runs, whether

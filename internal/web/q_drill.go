@@ -126,6 +126,7 @@ func (s *Server) DrillJob(w http.ResponseWriter, r *http.Request) {
 	s.multi(w, r, []part{
 		{"job", sqlDrillJob, []any{id, sched, job}},
 		{"runs", sqlDrillJobRuns, []any{id, sched, job, from, to}},
+		s.policyPart(id),
 	})
 }
 

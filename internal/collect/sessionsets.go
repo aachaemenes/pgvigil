@@ -20,9 +20,10 @@ import (
 //
 // The rows exist only while pg_stat_statements.track_utility is on (the default); with it off, or the extension
 // absent from the connected database, the read stores one state row 'not available' with the reason, and nothing
-// else (a row present is evidence; no row is inconclusive). PostgreSQL 17 and later normalize a SET's value to $1 in
-// the text (SET enable_hashjoin = $1): the setting's name is still known, the value then is not, and the row says
-// so. Everything read is visible to pg_monitor (pg_read_all_stats shows every role's statement text).
+// else (a row present is evidence; no row is inconclusive). PostgreSQL 18 and later parameterize a SET's value in the
+// text (SET enable_hashjoin = $1; release-18's notes: 'Allow the parameterization of SET values in
+// pg_stat_statements'): the setting's name is still known, the value then is not, and the row says so; 13 to 17 keep
+// the value in the text. Everything read is visible to pg_monitor (pg_read_all_stats shows every role's statement text).
 //
 // Rows by kind:
 //
@@ -49,6 +50,19 @@ func (sessionSetsCollector) Run(context.Context, *pgx.Conn, platform.Info) ([]Ro
 // sessionSetsMaxRows bounds one read: an application that sets a per-request value (SET app.tenant = 'x' on PG 16
 // and older, one row per value) could otherwise send thousands of rows an hour.
 const sessionSetsMaxRows = 2000
+
+// sessionSetsSQL reads pg_stat_statements' SET and RESET rows; its three verbs are the toplevel column (or its
+// stand-in), the extension's schema and sessionSetsMaxRows.
+const sessionSetsSQL = `
+SELECT s.dbid::bigint, d.datname::text, s.userid::bigint, r.rolname::text, s.queryid, %s, s.calls, left(s.query, 2000),
+       s.userid = (SELECT oid FROM pg_roles WHERE rolname = current_user) AS own
+  FROM %s.pg_stat_statements s
+  LEFT JOIN pg_database d ON d.oid = s.dbid
+  LEFT JOIN pg_roles r ON r.oid = s.userid
+ WHERE s.query ~* E'^\\s*(/\\*.*?\\*/\\s*|--[^\\n]*\\n\\s*)*(set|reset)\\y' AND s.queryid IS NOT NULL
+ ORDER BY (s.query ~* E'(set|reset)\\s+((local|session)\\s+)?"?(enable_|[a-z_]*_cost\\y|work_mem\\y|jit\\y|geqo|join_collapse_limit|from_collapse_limit|plan_cache_mode|default_statistics_target|effective_cache_size|hash_mem_multiplier|max_parallel_workers_per_gather)') DESC,
+          s.calls DESC
+ LIMIT %d`
 
 func (sessionSetsCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info platform.Info, in config.Instance, _ CursorFunc) ([]Row, error) {
 	notAvailable := func(reason string, tu any) []Row {
@@ -90,16 +104,7 @@ SELECT n.nspname,
 	// application's own SET of one of those settings under the shared login is lost with them). Under the cap the rows
 	// that name a planner setting come first: a per-request SET of a custom setting (one row per value on PG 16 and
 	// older) must not push them out.
-	rows, err := conn.Query(ctx, fmt.Sprintf(`
-SELECT s.dbid::bigint, d.datname::text, s.userid::bigint, r.rolname::text, s.queryid, %s, s.calls, left(s.query, 2000),
-       s.userid = (SELECT oid FROM pg_roles WHERE rolname = current_user) AS own
-  FROM %s.pg_stat_statements s
-  LEFT JOIN pg_database d ON d.oid = s.dbid
-  LEFT JOIN pg_roles r ON r.oid = s.userid
- WHERE s.query ~* '^\s*(/\*.*?\*/\s*|--[^\n]*\n\s*)*(set|reset)\y' AND s.queryid IS NOT NULL
- ORDER BY (s.query ~* '(set|reset)\s+((local|session)\s+)?"?(enable_|[a-z_]*_cost\y|work_mem\y|jit\y|geqo|join_collapse_limit|from_collapse_limit|plan_cache_mode|default_statistics_target|effective_cache_size|hash_mem_multiplier|max_parallel_workers_per_gather)') DESC,
-          s.calls DESC
- LIMIT %d`, toplevel, quoteIdent(schema), sessionSetsMaxRows))
+	rows, err := conn.Query(ctx, fmt.Sprintf(sessionSetsSQL, toplevel, quoteIdent(schema), sessionSetsMaxRows))
 	if err != nil {
 		return nil, fmt.Errorf("pg_stat_statements utility rows: %w", err)
 	}
@@ -121,6 +126,12 @@ SELECT s.dbid::bigint, d.datname::text, s.userid::bigint, r.rolname::text, s.que
 		if p.Hidden || p.Command == "RESET" || (!p.Planner && in.QueryText != "" && in.QueryText != "full") {
 			value = nil // an empty literal ('') is a value and is kept
 		}
+		if in.MaskSettings != "off" && p.Command != "RESET" && settingNameCovered(p.Setting) {
+			// the settings mask (mask_settings: on): a covered setting's value is not kept, and the statement that set it
+			// is pgvigil's words, never the text with its value
+			value = nil
+			query = p.Command + " " + p.Setting + " = " + maskedSetting
+		}
 		out = append(out, Row{
 			"kind": "set", "dbid": dbid, "datname": datname, "userid": userid, "rolname": rolname,
 			"queryid": queryid, "toplevel": top, "command": p.Command, "setting": p.Setting, "value": value,
@@ -135,7 +146,7 @@ type sessionSet struct {
 	Command string // SET | SET LOCAL | RESET
 	Setting string // lower case; 'all' for RESET ALL
 	Value   string // as written, quotes removed, comments dropped; empty for RESET or a hidden value
-	Hidden  bool   // the value carries a $n (pg_stat_statements on PostgreSQL 17 and later normalizes it)
+	Hidden  bool   // the value carries a $n (pg_stat_statements on PostgreSQL 18 and later parameterizes it)
 	Planner bool
 }
 

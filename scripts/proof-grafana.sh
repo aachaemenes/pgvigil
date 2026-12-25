@@ -36,6 +36,7 @@
 set -euo pipefail
 . "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 IMAGE=${PGVIGIL_GRAFANA_IMAGE:-grafana/grafana-oss:12.4.3}
 DBHOST=${PGVIGIL_GRAFANA_DBHOST:-127.0.0.1:5432}

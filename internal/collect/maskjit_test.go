@@ -84,6 +84,7 @@ var maskJITReads = map[string]string{
 	"pgagentOutputSQL":               "builder",
 	"cronMessageSQL":                 "builder",
 	"cronRunsSQLFor":                 "builder",
+	"rewriteCronText":                "cronPairs", // migrate's stored pg_cron text, on the repository
 }
 
 // TestMaskedReadsGoThroughTheHelper reads this package's sources (not its tests) for every declaration that mentions
@@ -186,7 +187,7 @@ func TestMaskedReadsGoThroughTheHelper(t *testing.T) {
 		})
 		return found
 	}
-	helpers := map[string]bool{"maskSQL": true, "maskSQLBound": true, "readMasked": true, "queryMasked": true}
+	helpers := map[string]bool{"maskSQL": true, "maskSQLBound": true, "readMasked": true, "queryMasked": true, "cronPairs": true}
 	tainted := map[string]bool{"maskSQL": true, "maskSQLBound": true}
 	sends := map[string]decl{}
 	for changed := true; changed; {

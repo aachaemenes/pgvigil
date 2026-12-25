@@ -105,7 +105,7 @@ if [[ "$PART" == *B* ]]; then
     rss=$(awk '/VmRSS/{print $2}' /proc/$CPID/status); thr=$(awk '/Threads/{print $2}' /proc/$CPID/status)
     cpu=$(awk '{print $14+$15}' /proc/$CPID/stat); rch=$(awk '/rchar/{print $2}' /proc/$CPID/io); wch=$(awk '/wchar/{print $2}' /proc/$CPID/io)
     tc=$(psql "$SCALE_TARGET_DSN" -XAtq -c "select count(*) from pg_stat_activity where application_name = 'pgvigil'")
-    rc=$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "select count(*) from pg_stat_activity where datname = '$PDB' and application_name = 'pgvigil-repo'")
+    rc=$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "select count(*) from pg_stat_activity where datname = '$PDB' and application_name like 'pgvigil-repo %'")
     echo "$(( $(date +%s) - t0 )),$rss,$thr,$cpu,$rch,$wch,$tc,$rc" >> "$OUT/samples.csv"
     sleep 5
   done

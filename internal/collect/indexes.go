@@ -47,7 +47,9 @@ import (
 // classes, sort options and collations); the shorter index's sort options and collations must lead the longer's
 // (the original compares columns and operator classes only); a partition's index left out (it cannot be dropped alone; it follows its
 // parent's); a unique index counted redundant only to a primary key on the same columns (the original lets a unique
-// index through whenever the other is a primary key, so its DROP removed a uniqueness rule). The invalid read:
+// index through whenever the other is a primary key, so its DROP removed a uniqueness rule); supports_fk set by an
+// enforced foreign key of the redundant index's own table whose columns lead the index, where the original sets it
+// for an index of the table a key references (the rule and its reasons at indexesRedundantSQL). The invalid read:
 // limited to non-catalog schemas, and a partitioned index left out (an index built ON ONLY the parent stays invalid
 // until every partition's index is attached: a staged build, and neither CONCURRENTLY line would run on it).
 // The unused read is pgvigil's own (postgres_dba's i1 comes from pgx_scripts, whose licence was not read); an unused
@@ -91,7 +93,7 @@ SELECT 'index' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = cur
        s.idx_scan, NULL::text AS covered_by, NULL::text AS covered_by_def, pg_get_indexdef(s.indexrelid) AS index_def,
        NULL::boolean AS supports_fk,
        format('DROP INDEX CONCURRENTLY %s;', s.indexrelid::regclass::text) AS drop_sql,
-       regexp_replace(pg_get_indexdef(s.indexrelid), '^CREATE (UNIQUE )?INDEX', 'CREATE \1INDEX CONCURRENTLY') || ';' AS undo_sql
+       regexp_replace(pg_get_indexdef(s.indexrelid), '^CREATE (UNIQUE )?INDEX', E'CREATE \\1INDEX CONCURRENTLY') || ';' AS undo_sql
   FROM pg_stat_user_indexes s
   JOIN pg_index i ON i.indexrelid = s.indexrelid
   JOIN pg_class c ON c.oid = s.indexrelid
@@ -101,29 +103,26 @@ SELECT 'index' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = cur
    AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = s.indexrelid)`
 
 // indexesRedundantSQL is postgres_dba's sql/i2_redundant_indexes.sql (BSD-3, Copyright (c) 2017, Nikolay
-// Samokhvalov) with pgvigil's output columns and a duplicate flag.
+// Samokhvalov) with pgvigil's output columns and a duplicate flag, and one rule of pgvigil's own that departs from it:
+// supports_fk. postgres_dba sets it when the redundant index's table is the one some foreign key REFERENCES; pgvigil
+// sets it when an enforced foreign key of the redundant index's OWN table has its columns as the index's leading key
+// columns, in any order, and the index is neither partial nor has any expression column. PostgreSQL's own page
+// (https://www.postgresql.org/docs/18/ddl-constraints.html, 'Foreign Keys') gives the reason as advice: the
+// referenced columns 'always have an index to allow efficient lookups', and 'a DELETE of a row from the referenced
+// table or an UPDATE of a referenced column will require a scan of the referencing table for rows matching the old
+// value, it is often a good idea to index the referencing columns too'. The shape (leading key columns, any order,
+// no predicate, no expression column) is pgvigil's own rule, not the page's. An INCLUDE column is not a key column:
+// only the first indnkeyatts entries of indkey count (catalog-pg-index.html: indnkeyatts is 'The number of key
+// columns in the index, not counting any included columns'). An expression column never counts, wherever it stands
+// (the same page: 'A zero in this array indicates that the corresponding index attribute is an expression over the
+// table columns, rather than a simple column reference'; a key's conkey holds plain columns only). A key declared
+// NOT ENFORCED (PostgreSQL 18) is never checked (sql-createtable.html: 'If the constraint is NOT ENFORCED, the
+// database system will not check the constraint'), so it marks nothing; on 13 to 17 pg_constraint has no
+// conenforced and every key is enforced. The key is matched by its table's oid and its columns' numbers (conrelid,
+// conkey), never by a name; a key cloned to a partition is the partition's own row, so a partition's own index counts.
+// Not read: an index whose collation or operator class differs from its column's is marked by its columns alone.
 const indexesRedundantSQL = `
-with fk_indexes as (
-  select
-    n.nspname as schema_name,
-    ci.relname as index_name,
-    cr.relname as table_name,
-    (confrelid::regclass)::text as fk_table_ref,
-    array_to_string(indclass, ', ') as opclasses
-  from pg_index i
-  join pg_class ci on ci.oid = i.indexrelid and ci.relkind = 'i'
-  join pg_class cr on cr.oid = i.indrelid and cr.relkind = 'r'
-  join pg_namespace n on n.oid = ci.relnamespace
-  join pg_constraint cn on cn.conrelid = cr.oid
-  left join pg_stat_user_indexes si on si.indexrelid = i.indexrelid
-  where
-     contype = 'f'
-     and i.indisunique is false
-     and conkey is not null
-     and ci.relpages > 0
-     and si.idx_scan < 10
-),
-index_data as (
+with index_data as (
   select
     *,
     (select string_agg(lpad(i, 3, '0'), ' ') from unnest(string_to_array(indkey::text, ' ')) i) as columns,
@@ -178,13 +177,19 @@ index_data as (
 ), redundant_indexes_fk as (
   select
     ri.*,
-    (
-      select count(1)
-      from fk_indexes fi
-      where
-        fi.fk_table_ref = ri.table_name
-        and fi.opclasses like (ri.opclasses || '%')
-     ) > 0 as supports_fk
+    -- pgvigil: an enforced foreign key of the index's own table whose columns are the index's leading key columns, in
+    -- any order; a partial index or one with any expression column never counts
+    exists (
+      select 1
+        from pg_index ix
+        join pg_constraint cn on cn.conrelid = ix.indrelid and cn.contype = 'f'
+       where ix.indexrelid = ri.index_id
+         and coalesce((to_jsonb(cn) ->> 'conenforced')::boolean, true)
+         and ix.indpred is null and ix.indexprs is null
+         and ix.indnkeyatts >= cardinality(cn.conkey)
+         and (select array_agg(ix.indkey[p] order by ix.indkey[p]) from generate_series(0, cardinality(cn.conkey) - 1) p)
+             = (select array_agg(k order by k) from unnest(cn.conkey) k)
+    ) as supports_fk
   from redundant_indexes ri
 ),
 redundant_indexes_tmp_num as (
@@ -226,7 +231,7 @@ select
   index_def,
   supports_fk,
   format('DROP INDEX CONCURRENTLY %s;', index_id::regclass::text) as drop_sql,
-  regexp_replace(index_def, '^CREATE (UNIQUE )?INDEX', 'CREATE \1INDEX CONCURRENTLY') || ';' as undo_sql
+  regexp_replace(index_def, '^CREATE (UNIQUE )?INDEX', E'CREATE \\1INDEX CONCURRENTLY') || ';' as undo_sql
 from redundant_indexes_cut_grouped
 group by
   index_id,
@@ -262,7 +267,7 @@ select
     pg_get_indexdef(pidx.indexrelid) as index_def,
     NULL::boolean as supports_fk,
     format('DROP INDEX CONCURRENTLY %s;', pidx.indexrelid::regclass::text) as drop_sql,
-    regexp_replace(pg_get_indexdef(pidx.indexrelid), '^CREATE (UNIQUE )?INDEX', 'CREATE \1INDEX CONCURRENTLY') || ';' as undo_sql
+    regexp_replace(pg_get_indexdef(pidx.indexrelid), '^CREATE (UNIQUE )?INDEX', E'CREATE \\1INDEX CONCURRENTLY') || ';' as undo_sql
 from pg_index pidx
 join pg_class as pci on pci.oid = pidx.indexrelid
 join pg_class as pct on pct.oid = pidx.indrelid

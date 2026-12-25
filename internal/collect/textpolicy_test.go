@@ -39,7 +39,7 @@ func TestNormalizeSQL(t *testing.T) {
 		{"select 1 -- it's\r, 'secret-20\nsecret-21' from t", "select ? , ? from t"},
 		{`select E'a'` + "\n" + `'it\'s secret-22' , 1`, "select ? , ?"},
 		{`select E'a' -- c` + "\n" + `'it\'s secret-23' , 1`, "select ? , ?"},
-		{`select E'a' 'b\' , secret_col`, `select ? ? , secret_col`},
+		{`select E'a' 'b\' , secret_col`, `select ? ?`}, // 'b\' reads two ways: the rest goes with it (sqllex.Normalize)
 		{"select $\u00a7$ secret-24 $\u00a7$, 1", "select ?, ?"},
 		{"select $x$ secret-25", "select ?"},
 		{"select .5, a-1, t.col3, 2.", "select ?, a-?, t.col3, ?"},

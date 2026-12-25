@@ -17,6 +17,7 @@ import { storageFleetView } from './storage';
 import { dbinfoFleetView, dbLink } from './dbinfo';
 import { sessionSetsSection } from './sessionsets';
 import { pgConfigSection } from './pgconfig';
+import { settingsMaskNote } from './policy';
 import { backupsFleetView } from './backups';
 import { corruptionFleetView } from './corruption';
 import { extensionsFleetView } from './extensions';
@@ -932,7 +933,7 @@ export async function logs(ctx: Ctx): Promise<HTMLElement> {
 
 export async function config(ctx: Ctx): Promise<HTMLElement> {
   const need = needInstance(ctx); if (need) return need;
-  const d = await get<Record<'state' | 'settings' | 'extensions' | 'history' | 'history_total', Table>>('config', { instance: ctx.instance, ...range(ctx) });
+  const d = await get<Record<'state' | 'settings' | 'extensions' | 'history' | 'history_total' | 'policy', Table>>('config', { instance: ctx.instance, ...range(ctx) });
   const st = rowsOf(d.state)[0];
   const sec = el('section', {}, el('h2', {}, 'Configuration'));
   if (!st) { sec.append(el('p', { class: 'empty' }, 'No instance snapshot yet.')); return sec; }
@@ -962,7 +963,7 @@ export async function config(ctx: Ctx): Promise<HTMLElement> {
                 { key: 'new_value', label: 'new', wide: true, fmt: v => v == null ? '(default)' : String(v) }],
          'No setting changed in this range.'));
   // the settings with their unit, default, source, what a change needs and pending restart (pgconfig.ts, task 132)
-  sec.append(await pgConfigSection(ctx, changed));
+  sec.append(settingsMaskNote(d.policy), await pgConfigSection(ctx, changed));
   sec.append(await sessionSetsSection(ctx));
   return sec;
 }

@@ -161,8 +161,16 @@ async function planView(ctx: Ctx, id: number): Promise<HTMLElement> {
   out.append(await suggestBox({ instance: ctx.instance!, plan: id }));
   const viewer = el('div', { class: 'pev2-host', style: 'height:70vh;min-height:420px;border:1px solid var(--line);background:#fff' });
   const raw = el('details', {}, el('summary', {}, 'The plan as captured'), el('pre', { style: 'white-space:pre;overflow:auto;max-height:50vh' }, String(p.plan_text ?? '')));
-  out.append(el('h3', {}, 'Plan'), viewer, raw, el('p', { class: 'meta' }, 'Plan viewer: pev2 (Dalibo, PostgreSQL licence).'));
-  void mountPev2(viewer, String(p.plan_text ?? ''), String(p.query ?? '')).catch(e => viewer.replaceChildren(errorBox(e)));
+  // a plan whose text is stored as <masked> (its statement set a setting pgvigil masks) is drawn from its stored nodes
+  // and figures, whose conditions, outputs and parameters read <masked>
+  const fromJSON = String(p.plan_text ?? '') === '<masked>' && p.plan_json != null;
+  out.append(el('h3', {}, 'Plan'));
+  if (fromJSON) {
+    out.append(el('p', { class: 'meta' }, 'This plan\'s text is not kept: its statement sets a setting whose value pgvigil masks. ' +
+      'The plan below is drawn from its stored nodes and figures; its conditions, outputs and parameters read <masked>.'));
+  }
+  out.append(viewer, raw, el('p', { class: 'meta' }, 'Plan viewer: pev2 (Dalibo, PostgreSQL licence).'));
+  void mountPev2(viewer, fromJSON ? String(p.plan_json) : String(p.plan_text ?? ''), String(p.query ?? '')).catch(e => viewer.replaceChildren(errorBox(e)));
   return out;
 }
 

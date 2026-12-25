@@ -10,6 +10,7 @@ import { fleet } from './fleet';
 import { Ctx, href, window_, rangeLabel } from './router';
 import { dbLink, grownTxt, hashParam, hrefWith, link, tableLink } from './dbinfo';
 import { schemaDbSection } from './schema';
+import { jobsPolicyNote } from './policy';
 import { badge, Col, el, fmtBytes, fmtNum, fmtSecs, fmtTime, grid, props, tile } from './ui';
 
 type Parts<K extends string> = Record<K, Table | null>;
@@ -183,7 +184,7 @@ export async function tablePage(ctx: Ctx): Promise<HTMLElement> {
 export async function jobPage(ctx: Ctx): Promise<HTMLElement> {
   const sched = hashParam('scheduler'), job = hashParam('job');
   if (!sched || !job) return missing('a job (scheduler=, job=)');
-  const d = await get<Parts<'job' | 'runs'>>('drill/job', { instance: ctx.instance, scheduler: sched, job, ...window_(ctx) });
+  const d = await get<Parts<'job' | 'runs' | 'policy'>>('drill/job', { instance: ctx.instance, scheduler: sched, job, ...window_(ctx) });
   const j = rowsOf(d.job)[0];
   if (!j) return el('section', {}, await crumbs(ctx), el('p', { class: 'empty' }, `No ${sched} job ${job} on this instance.`));
   const runs = rowsOf(d.runs);
@@ -205,7 +206,9 @@ export async function jobPage(ctx: Ctx): Promise<HTMLElement> {
     ['failing in a row', fmtNum(j.fail_streak)], ['over its average', j.over_average ? 'yes: the last run took over twice the average' : 'no'],
     ['first seen', fmtTime(j.first_seen)], ['read', fmtTime(j.snapshot_at)],
   ]));
-  sec.append(el('h3', {}, 'Command'), pre(j.command));
+  const kept = sched === 'pg_cron' || sched === 'pgagent' ? jobsPolicyNote(d.policy) : null; // what the instance's query_text did not keep
+  sec.append(el('h3', {}, 'Command'), kept && j.command == null ? kept : pre(j.command));
+  if (kept && j.command != null) sec.append(kept);
   const chartRows = runs.filter(r => r.duration_secs != null).map(r => ({ snapshot_at: r.start_time, duration_secs: r.duration_secs }))
     .sort((a, b) => Date.parse(String(a.snapshot_at)) - Date.parse(String(b.snapshot_at)));
   sec.append(el('div', { class: 'charts' }, lineChart('Run duration', chartRows as Row[], [{ key: 'duration_secs', label: 'seconds' }], v => fmtSecs(v))));

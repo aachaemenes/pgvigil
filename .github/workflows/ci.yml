@@ -39,7 +39,7 @@ jobs:
           PGVIGIL_REPO_DSN: postgres://postgres:pgvigil@localhost:5432/pgvigil?sslmode=disable
           PGVIGIL_DSNWORDS_SERVER_DSN: "host=localhost port=5432 user=postgres password=pgvigil dbname=postgres sslmode=disable"
           PGVIGIL_DSNWORDS_REQUIRED: "1"   # the connection-string rows fail here where they would skip
-        run: go test ./...
+        run: go test -p 1 ./...   # one package at a time: they share one repository, and one's cleanup deadlocks with another's import
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)
         env:
@@ -129,6 +129,22 @@ jobs:
           go test ./...
           golangci-lint run ./... && GOOS=windows golangci-lint run ./...
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o /tmp/pgvigil-app.exe .
+  dbadash-off-linux:
+    # the DBA Dash read's connection-string rows on the two other systems pgvigil ships for: the authenticators the
+    # build registers differ there (winsspi on Windows alone; ntlm on every system), and the rows read no store and
+    # no server, so a runner with Go alone runs them; -v keeps the authenticator row's list in the log
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./internal/dbadash/
+      - run: go test -count=1 -v ./internal/dbadash/
   lint:
     # the root module on both targets, as the app job lints app/: the *_windows.go files are read only under GOOS=windows
     runs-on: ubuntu-latest

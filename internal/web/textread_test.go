@@ -653,11 +653,15 @@ func TestLiveStatementsAtRead(t *testing.T) {
 		}
 	}
 	tr := &textRule{byID: map[int]string{1: "normalized"}, engineOf: map[int]string{1: "postgres"}, def: "normalized"}
-	const plan = "Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)"
-	for src, shown := range map[string]bool{"auto_explain": false, "pg_store_plans": true} {
-		v := tr.row(1, []string{"pgq", "pgplantext", "pgfmt", "pgsrc"}, []any{"select 1", plan, "text", src})
-		if (v[1] != nil) != shown || (v[0] != nil) != shown {
-			t.Errorf("LIVEREAD: red - a plan of %s under normalized shows %v", src, v[:2])
+	const text, js = "Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)", `{"Plan": {"Node Type": "Seq Scan", "Relation Name": "t"}}`
+	for _, c := range []struct {
+		src, format, plan string
+		shown             bool
+	}{{"auto_explain", "text", text, false}, {"auto_explain", "json", js, false},
+		{"pg_store_plans", "text", text, false}, {"pg_store_plans", "json", js, true}} { // no text plan is kept under normalized (plans.Mask)
+		v := tr.row(1, []string{"pgq", "pgplantext", "pgfmt", "pgsrc"}, []any{"select 1", c.plan, c.format, c.src})
+		if (v[1] != nil) != c.shown || (v[0] != nil) != c.shown {
+			t.Errorf("LIVEREAD: red - a %s plan of %s under normalized shows %v", c.format, c.src, v[:2])
 		}
 	}
 }

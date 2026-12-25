@@ -1,6 +1,10 @@
 package web
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/aachaemenes/pgvigil/internal/repo"
+)
 
 // TestUIPoolConfig reads the UI pool's configuration as Open builds it (uiPoolConfig): every session setting serve
 // sends at connect, plan_cache_mode = force_custom_plan among them (the proof's PREPARE rows set the mode
@@ -11,7 +15,7 @@ func TestUIPoolConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"application_name":              "pgvigil-serve",
+		"application_name":              repo.ServeName, // not an older release's name: migrate tells the two apart by it
 		"default_transaction_read_only": "on",
 		"statement_timeout":             "15000",
 		"plan_cache_mode":               "force_custom_plan",

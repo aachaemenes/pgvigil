@@ -341,7 +341,21 @@ SQL
   } | docker exec -i "$REPO" psql -U postgres -d "$RDB" -XAtq -v ON_ERROR_STOP=1 > "$1" || return 1
   [[ -s "$1" ]] && ! grep -qvE '^[a-z0-9_]+\|([0-9a-f]{32}|empty)$' "$1"
 }
+# changed_rows <columns file> <table>...: the rows of each table that differ between the dump taken before the migrate and
+# the store after it, in the old columns, 12 lines of each table ('<' before, '>' after); a table without a column list
+# (the dump gone, a restore that fails) prints its reason and no row
+changed_rows() {
+  local cf=$1 t c; shift
+  docker exec "$REPO" psql -U postgres -XAtq -c "create database pgvigil_before owner pgvigil_owner" >/dev/null 2>&1
+  docker exec "$REPO" pg_restore -U postgres -d pgvigil_before /tmp/pgvigil-before.dump >/dev/null 2>&1 || echo "  the dump's restore for the look ended with an error"
+  for t in "$@"; do
+    c=$(sed -n "s/^$t|//p" "$cf"); [[ -n "$c" ]] || { echo "  $t: no column list"; continue; }
+    diff <(RDB=pgvigil_before rq "select to_jsonb(x)::text from (select $c from pgvigil.$t) x order by 1") <(RDB=pgvigil rq "select to_jsonb(x)::text from (select $c from pgvigil.$t) x order by 1") | grep '^[<>]' | cut -c1-1500 | sed "s/^/  $t /" | head -n 12
+  done
+}
 rq "select c.relname || '|' || string_agg(quote_ident(a.attname), ',' order by a.attnum) from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where n.nspname = 'pgvigil' and c.relkind in ('r', 'p') and not c.relispartition group by c.relname order by 1" > "$WORK/before.cols"
+# the record of the settings an instance's text is in is migrate's own to write: read by itself below
+sed -i '/^instance_text_settings|/d' "$WORK/before.cols"
 hashes "$WORK/before.hash" "$WORK/before.cols" || fail "the row hashes before the upgrade"
 [[ "$(wc -l < "$WORK/before.hash")" == "$(wc -l < "$WORK/before.cols")" ]] || fail "the row hashes before the upgrade cover $(wc -l < "$WORK/before.hash") of $(wc -l < "$WORK/before.cols") tables"
 counts "$WORK/before.all" 0 || fail "the row counts before the upgrade"
@@ -366,7 +380,7 @@ grep -q 'repository schema is current.*applied=0' "$WORK/m2.out" || fail "a seco
 counts "$WORK/after.all" 0 || fail "the row counts after the migrate"
 hashes "$WORK/after.hash" "$WORK/before.cols" || fail "the row hashes after the migrate (a column of $OLD that is gone or cannot be read fails here)"
 # schema_version alone may differ (it holds the files applied more); every other table: the same rows in the columns it had
-diff <(grep -v '^schema_version|' "$WORK/before.hash") <(grep -v '^schema_version|' "$WORK/after.hash") >"$WORK/hash.diff" || fail "stored rows changed over the migrate, in the columns $OLD had: $(sed -n 's/^[<>] \([a-z0-9_]*\)|.*/\1/p' "$WORK/hash.diff" | sort -u | tr '\n' ' ')"
+diff <(grep -v '^schema_version|' "$WORK/before.hash") <(grep -v '^schema_version|' "$WORK/after.hash") >"$WORK/hash.diff" || { mapfile -t CHG < <(sed -n 's/^[<>] \([a-z0-9_]*\)|.*/\1/p' "$WORK/hash.diff" | sort -u); changed_rows "$WORK/before.cols" "${CHG[@]}" >&2; fail "stored rows changed over the migrate, in the columns $OLD had: $(sed -n 's/^[<>] \([a-z0-9_]*\)|.*/\1/p' "$WORK/hash.diff" | sort -u | tr '\n' ' ')"; }
 NHASH=$(grep -vc '|empty$' "$WORK/before.hash" || true); NEMPTY=$(grep -c '|empty$' "$WORK/before.hash" || true)
 # compare <before> <after> <mode> <applied> [<seed>] [<derived>]: strict = every old table the same count, a new table
 # exactly what this build's migrations leave in an EMPTY repository (<seed>: reference rows a migration writes, 0100's
@@ -407,8 +421,19 @@ docker exec "$REPO" psql -U postgres -XAtq -v ON_ERROR_STOP=1 -c "create databas
 insys sh -c "PGVIGIL_REPO_DSN='postgres://pgvigil_owner:$OPW@$REPO:5432/pgvigil_seedcount?sslmode=disable' /root/pgvigil migrate -config /etc/pgvigil/pgvigil.yaml" >"$WORK/m0.out" 2>&1 || fail "this build's migrate of an empty repository: $(tail -n 3 "$WORK/m0.out")"
 RDB=pgvigil_seedcount counts "$WORK/seed.all" 0 || fail "the row counts of the empty repository after its migrate"
 docker exec "$REPO" psql -U postgres -XAtq -c "drop database pgvigil_seedcount with (force)" >/dev/null || fail "dropping the empty repository of the seeded counts"
-got=$(compare "$WORK/before.all" "$WORK/after.all" strict "$APPLIED" "$WORK/seed.all" "$WORK/derived.all" 2>&1) || fail "row counts changed over the migrate: $got"
+REC=$(rq "select string_agg(concat_ws(' ', query_text, mask_settings, set_by, passwords_masked, definitions_masked), ', ') from pgvigil.instance_text_settings where instance_id = $TID")
+[[ "$REC" == "full on migrate t t" ]] || fail "migrate's record of the live instance's settings: '$REC', wanted full, on, by migrate, both passes done"
+for f in before.all after.all seed.all; do grep -v '^instance_text_settings|' "$WORK/$f" >"$WORK/$f.rest" || true; done
+got=$(compare "$WORK/before.all.rest" "$WORK/after.all.rest" strict "$APPLIED" "$WORK/seed.all.rest" "$WORK/derived.all" 2>&1) || fail "row counts changed over the migrate: $got"
 ok "migrate applied $APPLIED files in $MIGMS ms (the store's $OLDFILES to this tree's $NFILES), a second one 0; this build refused to run before it (exit 1); row counts kept: $got; the rows themselves, in the columns $OLD had: the same md5 per table in all $NHASH tables that hold rows ($NEMPTY hold none)"
+# the demo's instances stand in no file: where the old store recorded no settings for them (a release before v0.3.2) each
+# is rewritten by its name, as docs/upgrade.md says, or 'serve' refuses to start; their row counts are read again in H
+mapfile -t OWED < <(rq "select i.name from pgvigil.instances i where not exists (select 1 from pgvigil.instance_text_settings s where s.instance_id = i.instance_id) order by 1")
+for i in "${OWED[@]}"; do
+  insys sh -c "PGVIGIL_REPO_DSN='$OWNER_DSN' /root/pgvigil migrate -config /etc/pgvigil/pgvigil.yaml -rewrite '$i' -query-text full -mask-settings on" >"$WORK/rw.out" 2>&1 || fail "the rewrite of $i: $(tail -n 3 "$WORK/rw.out")"
+done
+[[ "$(rq "select count(*) filter (where passwords_masked and definitions_masked) || ' of ' || (select count(*) from pgvigil.instances) from pgvigil.instance_text_settings")" == "13 of 13" ]] || fail "an instance's stored text still waits after the rewrites"
+ok "the settings recorded for the live instance by migrate, and for the ${#OWED[@]} instance(s) no file names by 'migrate -rewrite <name>'"
 # the stamp BEFORE the install restarts the unit (stopped since the start of E, so nothing else writes in between): each
 # collection first runs at a random moment in min(its interval, 5 min) after the start, and 'install' returns half a
 # second or more after it, so a stamp read after it would miss a collection that had already run

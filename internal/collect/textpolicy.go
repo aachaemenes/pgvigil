@@ -1057,10 +1057,16 @@ func applyTextPolicyFor(rows []Row, mode, engine string) {
 	if mode == "" || mode == "full" {
 		for _, r := range rows {
 			delete(r, "road_form") // under full a log event stores its message as read
+			if engine == config.EnginePostgres {
+				maskIndexTexts(r)
+			}
 		}
 		return
 	}
 	for _, r := range rows {
+		if engine == config.EnginePostgres { // SQL Server's schema read keeps its own (internal/mssql/schema.go)
+			applyDefinitionPolicy(r, mode)
+		}
 		// the detail of a corruption event and of the pganalyze classes' events is the server's own message (a damaged
 		// page, a temp file's size, a crash's signal, a conflict's reason: logparse keeps any statement text out of it,
 		// in "statement", which follows the policy below), so it stays whole; a plan carries the statement's text and
@@ -1127,6 +1133,7 @@ func roadText(r Row) {
 		return
 	}
 	delete(r, "road_form")
+	delete(r, logEventMaskedKey) // the key below is over the stored columns
 	form, _ := v.(string)
 	kind, _ := r["kind_of"].(string)
 	if form == "" {

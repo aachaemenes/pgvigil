@@ -74,12 +74,21 @@ SELECT 'run' AS kind, 'pg_cron' AS scheduler, r.jobid::bigint AS job_id, r.runid
  WHERE r.start_time > now() - interval '1 day' OR r.end_time IS NULL`
 }
 
+// cronMessageWordRE is a pg_cron command the password pass picks: the pass's own words, read from the one list
+// (pwPickWords in stored_pwpass.go) and never copied here, so a command whose password the mask can change is always one
+// of them, and a word added to the pick reaches the run's message with it. The stored rewrite reads it too.
+var cronMessageWordRE = pwPickWordsSQL
+
+// regexEscape is r as the server's regular expression escape for one character by its code: a backslash (0x5c), 'u'
+// and four hexadecimal digits.
+func regexEscape(r rune) string { return fmt.Sprintf("%cu%04x", 0x5c, r) }
+
 // cronMessageSQL is a run's return_message in SQL, given its command's and its message's expressions: '<masked>' whole
-// beside a command that holds one of the password mask's words (pwPickWordsSQL), since the server's message can quote
+// beside a command that holds one of the password mask's words (cronMessageWordRE), since the server's message can quote
 // any word of the command - a refused command's 'syntax error at or near "<word>"', a cast's 'invalid input syntax for
 // type integer: "<value>"' - and the masked message beside any other.
 func cronMessageSQL(cmd, msg string) string {
-	return `(CASE WHEN ` + msg + ` IS NOT NULL AND ` + cmd + ` ~* ` + sqlLit(pwPickWordsSQL) + ` THEN '<masked>' ELSE ` + maskSQL(msg) + ` END)`
+	return `(CASE WHEN ` + msg + ` IS NOT NULL AND ` + cmd + ` ~* ` + sqlLit(cronMessageWordRE) + ` THEN '<masked>' ELSE ` + maskSQL(msg) + ` END)`
 }
 
 // pgagentOutputSQL is a pgAgent step's output in SQL, given its step's kind and code: an SQL step's as a pg_cron run's

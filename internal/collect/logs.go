@@ -2,8 +2,6 @@ package collect
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sort"
@@ -230,7 +228,6 @@ func LogEventRow(p logparse.Event, source, stream string) Row {
 	if m := maskLogText(p.Statement); m != p.Statement {
 		line = maskQuotedWords(line, p.Statement, m)
 	}
-	sum := md5.Sum([]byte(string(p.Kind) + "\x00" + stream + "\x00" + line))
 	detail := p.Detail
 	if logparse.DetailIsMessage(p.Kind) {
 		detail = maskText(detail)
@@ -239,9 +236,15 @@ func LogEventRow(p logparse.Event, source, stream string) Row {
 		"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
 		"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
 		"statement": nilIfEmpty(p.Statement), "detail": nilIfEmpty(detail),
-		"source": source + ":" + stream, "event_key": hex.EncodeToString(sum[:]),
+		"source": source + ":" + stream, "event_key": logEventKey(string(p.Kind), stream, line),
 		"level": nilIfEmpty(p.Level), "message": nilIfEmpty(maskText(p.Message)),
 		"road_form": nilIfEmpty(p.Road),
+	}
+	// where the settings mask changes that line further, the key over it rides beside it (a key, never text):
+	// applySettingsMask takes it under mask_settings on and drops it in every mode, and the road, which keys an event
+	// over its stored columns under normalized and none, drops it first (roadText)
+	if m, did := maskCoveredSettings(line); did {
+		r[logEventMaskedKey] = logEventKey(string(p.Kind), stream, m)
 	}
 	// the session span when it holds more than one '@', and a doubt about where the prefix ends: the session-columns
 	// step (FailedLoginNames) reads and removes both before the text policy; neither is imported
@@ -269,15 +272,20 @@ var (
 	pwKeyBlockOpenRegexp = regexp.MustCompile(pwKeyBlockOpenRE)
 
 	// a plan's two rules (maskPlanText): a password in a literal of its own, one the text ends inside of too, and a
-	// connection pair up to its blank
-	planPasswordRE    = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`)
-	planPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(E?'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
-	planConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
+	// connection pair up to its blank or to the quote that closes the text around it. A value whose quotes are doubled stands inside another literal (a condition on a
+	// statement's text: note = 'ALTER ROLE r PASSWORD ''x'''): it is read first (group 3), to its own doubled close
+	planPasswordRE    = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(?:(E''(?:[^'\\]|''''|\\+(?:''|[^']))+''|''(?:[^']|'''')+'')|'(?:[^']|'')*'|E'(?:[^'\\]|''|\\(?s:.))*'|\$[0-9]+)`)
+	planPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(?:(E''(?:[^'\\]|''''|\\+(?:''|[^']))+(?:''|\z)|''(?:[^']|'''')+(?:''|\z))|E'(?:[^'\\]|''|\\(?s:.))*(?:'|\z)|'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
+	planConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=(?:[^\s'"]|''|"")+`)
 )
 
 // maskText applies maskSQL's rules to text the collector reads (a log's, a check's cell), in maskSQL's order
 // (maskPasswords), then the statements text cap.
 func maskText(s string) string { return capStatement(maskPasswords(s)) }
+
+// maskTextWhole is maskText with the token read on the whole text (maskPasswordsWhole, no word-holding bound), then
+// the statements text cap: a text the Go collector alone writes, so no server copy's bound applies.
+func maskTextWhole(s string) string { return capStatement(maskPasswordsWhole(s)) }
 
 // maskPasswords is maskSQL's rules in Go, in maskSQL's order: the word rules on the token read within its bound
 // (masktoken.go's maskWords, the twin of maskWordsSQL), then the pair, URL, T-SQL and key rules on the whole text.
@@ -310,9 +318,21 @@ func maskLogText(s string) string { return maskStored(maskPasswordsWhole(s)) }
 // between a plan's two rules. PostgreSQL's password rules cut a text from a value whose end they cannot tell, and a
 // plan's filter on a column named password (Filter: (password = 'x'::text)) reads as one: the rest of the plan would go.
 func maskPlanText(s string) string {
-	s = maskStored(planPasswordCutRE.ReplaceAllString(s, "${1}'<masked>'"))
-	s = planPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
+	s = maskStored(maskPlanPassword(planPasswordCutRE, s))
+	s = maskPlanPassword(planPasswordRE, s)
 	return planConnRE.ReplaceAllString(s, "${1}=<masked>")
+}
+
+// maskPlanPassword puts the mark in the place of each value re reads, in the value's own quotes: doubled ones stay
+// doubled, so the literal around them still closes where it did.
+func maskPlanPassword(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		g := re.FindStringSubmatch(m)
+		if g[3] != "" {
+			return g[1] + "''" + masked + "''"
+		}
+		return g[1] + "'" + masked + "'"
+	})
 }
 
 // maskQuotedWords is the server's message beside a statement the mask changed (raw, and stmt as it is stored): the

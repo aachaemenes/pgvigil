@@ -343,7 +343,7 @@ func ParseCustomChecksWarn(b []byte, instances []config.Instance) (checks []Cust
 		Custom *[]CustomCheck `yaml:"custom"`
 	}
 	if err := yaml.Unmarshal(b, &f); err != nil {
-		return nil, false, nil, fmt.Errorf("custom: %w", err)
+		return nil, false, nil, fmt.Errorf("custom: %w", config.StarError(b, err))
 	}
 	if f.Custom == nil {
 		return nil, false, nil, nil

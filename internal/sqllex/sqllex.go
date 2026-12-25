@@ -67,17 +67,28 @@ func radixDigit(letter, r rune) bool {
 // pg: PostgreSQL's lexer rules (scan.l, standard_conforming_strings on) where the engines differ or T-SQL's are not known:
 // a carriage return ends a -- comment as a line feed does, an E'..' literal goes on, its backslash escapes too, at a quote
 // on a later line, and a name, a parameter and a number are each a token of their own.
-func Normalize(s string, pg bool) (text, closer string, line bool) {
+//
+// A plain '..' literal (N'..', B'..' and X'..' too) that reads two ways takes the rest of the text with it, and the text
+// ends open: a quote inside it or at its end that an odd run of backslashes stands before is a character under
+// standard_conforming_strings on and an escaped quote under off, where the literal runs on. The normalizer cannot know
+// which the server read, so nothing of either reading is left (it fails closed: under on, a value ending in a backslash,
+// 'C:\', takes a later statement of the text with it). An even run is a backslash either way and reads one way.
+func Normalize(s string, pg bool) (text, closer string, line bool) { return normalize(s, pg, pg) }
+
+// normalize is Normalize; twoWays: a literal that reads two ways takes the rest of the text with it.
+func normalize(s string, pg, twoWays bool) (text, closer string, line bool) {
 	in := []rune(s)
 	var out strings.Builder
 	out.Grow(len(s))
 	n := len(in)
 	space := false // a pending space: emitted before the next token, never doubled or trailing
+	mark := false  // the last rune written is a '?'
 	emit := func(r rune) {
 		if space && out.Len() > 0 {
 			out.WriteByte(' ')
 		}
 		space = false
+		mark = r == '?'
 		out.WriteRune(r)
 	}
 	isIdent := func(r rune) bool { return r == '_' || r == '$' || unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -99,8 +110,29 @@ func Normalize(s string, pg bool) (text, closer string, line bool) {
 		}
 		return end
 	}
+	plain := func(i int) int { // quoted without escapes; the text's end where the literal reads two ways
+		end := quoted(i, false)
+		for k := i + 1; twoWays && k < end; k++ {
+			if in[k] != '\'' {
+				continue
+			}
+			run := 0
+			for j := k - 1; j > i && in[j] == '\\'; j-- {
+				run++
+			}
+			if run%2 == 1 {
+				closer = "'"
+				return n
+			}
+		}
+		return end
+	}
 	for i := 0; i < n; {
 		c := in[i]
+		// afterMark: a literal (or a '?' of a text normalized before) ends right before in[i]. A token starts there,
+		// whatever the literal's last rune was, so a decimal written right after one is cut too ($$a$$.5), and what the
+		// '?' of a second pass would take (the '?x' case below) goes with the first: a text normalized twice is itself
+		afterMark := mark && !space
 		switch {
 		case unicode.IsSpace(c) && (!pg || c < 0x80): // past ASCII a blank is a name's character to PostgreSQL
 			space = true
@@ -150,7 +182,7 @@ func Normalize(s string, pg bool) (text, closer string, line bool) {
 			}
 			i = j + 1
 		case c == '\'':
-			i = quoted(i, false)
+			i = plain(i)
 			emit('?')
 		case (c == 'e' || c == 'E') && i+1 < n && in[i+1] == '\'' && !inName(i): // E'..' with backslash escapes
 			i = quoted(i+1, true)
@@ -163,7 +195,7 @@ func Normalize(s string, pg bool) (text, closer string, line bool) {
 			}
 			emit('?')
 		case (c == 'b' || c == 'B' || c == 'x' || c == 'X' || c == 'n' || c == 'N') && i+1 < n && in[i+1] == '\'' && !inName(i):
-			i = quoted(i+1, false)
+			i = plain(i + 1)
 			emit('?')
 		case (c == 'u' || c == 'U') && i+2 < n && in[i+1] == '&' && in[i+2] == '\'' && !inName(i): // U&'..'
 			i = quoted(i+2, false)
@@ -217,7 +249,13 @@ func Normalize(s string, pg bool) (text, closer string, line bool) {
 			} else {
 				i = radixRun(in, i+1)
 			}
-		case (digit(c) || !pg && unicode.IsDigit(c) || (c == '.' && i+1 < n && unicode.IsDigit(in[i+1]) && !isIdent(prev(i)))) && !inName(i) && prev(i) != '.':
+		case pg && afterMark && strings.ContainsRune("xXoObB", c) && radixAt(in, i-1):
+			i = radixRun(in, i)
+		case pg && afterMark && c == '_' && i+1 < n && unicode.IsDigit(in[i+1]):
+			for i < n && (unicode.IsDigit(in[i]) || in[i] == '_' && i+1 < n && unicode.IsDigit(in[i+1])) {
+				i++
+			}
+		case (digit(c) || !pg && unicode.IsDigit(c) || (c == '.' && i+1 < n && unicode.IsDigit(in[i+1]) && (afterMark || !isIdent(prev(i))))) && !inName(i) && prev(i) != '.':
 			j := i
 			for j < n && (unicode.IsDigit(in[j]) || in[j] == '.' || in[j] == '_' && j+1 < n && unicode.IsDigit(in[j+1])) {
 				j++
@@ -317,8 +355,9 @@ func skipQuoted(in []rune, i int, backslash bool) (end int, closed bool) {
 	return n, false
 }
 
-// Open is how a PostgreSQL text ends (Normalize's closer and line).
+// Open is how a PostgreSQL text ends (Normalize's closer and line), each literal read as under
+// standard_conforming_strings on: where a line of a text goes on, never what of it is kept.
 func Open(s string) (closer string, line bool) {
-	_, closer, line = Normalize(s, true)
+	_, closer, line = normalize(s, true, false)
 	return closer, line
 }

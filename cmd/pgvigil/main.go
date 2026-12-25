@@ -242,13 +242,20 @@ func runMigrate(ctx context.Context, log *slog.Logger, args []string) error {
 	doPrint := fs.Bool("print", false, "print the statements migrate would run on the repository to stdout; nothing is applied")
 	fs.String("once", "", "not used by migrate (accepted as before)")
 	fs.String("instance", "", "not used by migrate (accepted as before)")
+	rw := fs.String("rewrite", "", "rewrite one stored instance's text under -query-text and -mask-settings")
+	rwQT := fs.String("query-text", "", "the settings -rewrite rewrites under: full, normalized or none")
+	rwMS := fs.String("mask-settings", "", "the settings -rewrite rewrites under: on or off")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if (*rw != "" && (*rwQT == "" || *rwMS == "")) || (*rw == "" && (*rwQT != "" || *rwMS != "")) {
+		return &usageError{fmt.Errorf("-rewrite takes both -query-text and -mask-settings")}
 	}
 	cfg, err := loadConfigAt(*path, false)
 	if err != nil {
 		return err
 	}
+	cfg.Flags.Rewrite = config.Instance{Name: *rw, QueryText: *rwQT, MaskSettings: *rwMS}
 	r, err := repo.Open(ctx, cfg.Repository.DSN())
 	if err != nil {
 		return err
@@ -258,16 +265,34 @@ func runMigrate(ctx context.Context, log *slog.Logger, args []string) error {
 		if err := r.MigrateScript(ctx, os.Stdout, versionLine()); err != nil {
 			return err
 		}
-		log.Info("migrate -print: the script is on stdout; nothing was applied")
+		log.Info("migrate -print: the script is on stdout; nothing was applied. After it has run, run migrate without -print once: it rewrites the text already stored, and run and collect wait for that")
 		return nil
 	}
 	r.SetLog(log)
+	// a collector or a web process (serve) of a release before v0.3.2 writes in that release's form what migrate
+	// rewrites: none may be connected when it starts, and lateWriters reads at its end the sessions again and every
+	// instance written since this start read (oldwriter.go)
+	since, err := r.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("the repository's clock: %w", err)
+	}
+	old, err := r.OlderWriters(ctx)
+	if err != nil {
+		return fmt.Errorf("the older-release sessions (pg_stat_activity): %w", err)
+	}
+	if len(old) > 0 {
+		return fmt.Errorf("migrate refused, nothing changed: an older pgvigil is connected to this repository - %s; stop it (its pgvigil service, or its web process), then run migrate again",
+			writerList(old))
+	}
 	n, err := r.Migrate(ctx)
 	if err != nil {
 		return err
 	}
 	log.Info("repository schema is current", "applied", n)
-	return nil
+	// what the store already holds, rewritten to each instance's query_text and mask_settings (v0.3.2)
+	rwErr := rewriteStored(ctx, os.Stdout, cfg.Repository.DSN(), cfg)
+	migrateEnd(ctx)
+	return errors.Join(rwErr, lateWriters(ctx, r, since))
 }
 
 func runCollect(ctx context.Context, log *slog.Logger, args []string) error {
@@ -296,6 +321,9 @@ func runCollect(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer r.Close()
+	if err := storeReady(ctx, r, targets); err != nil {
+		return err
+	}
 	// partitions ahead (0271, N4), as the scheduler does at its start: this run's imports make no partition in the
 	// normal path
 	if res, err := r.PartitionsAhead(ctx, time.Now()); err != nil {
@@ -381,12 +409,8 @@ func runScheduler(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer r.Close()
-	ok, latest, err := r.SchemaCurrent(ctx)
-	if err != nil {
+	if err := storeReady(ctx, r, cfg.Instances); err != nil {
 		return err
-	}
-	if !ok {
-		return fmt.Errorf("repository schema is behind this binary (needs %s): run 'pgvigil migrate' as the repository owner", latest)
 	}
 	// task 201: the heartbeat (the Collector page; many collectors may share a repository, one per host)
 	waitBeat, err := collect.StartHeartbeat(ctx, log, cfg.Repository.DSN(), collect.HeartbeatInfo{Version: version, SendsAlerts: len(ast.Channels) > 0, Probe: cfg.Probe, ProbeEveryMinute: cfg.ProbeEveryMinute})

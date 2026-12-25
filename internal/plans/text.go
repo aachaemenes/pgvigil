@@ -52,6 +52,9 @@ func ParseText(text string) (map[string]any, error) {
 				continue
 			}
 			if at != start {
+				// the root is a whole node line with no arrow (RootLine) outside every literal and comment of the head
+				// (planLines): a line of the statement or of a bound value that only holds a node's group inside it
+				// ('(never executed)', a cost), or a node line with its arrow, is the head's, never the plan's root
 				if inQuery {
 					queryLines = append(queryLines, line)
 				}
@@ -85,7 +88,7 @@ func ParseText(text string) (map[string]any, error) {
 			parseJIT(top["JIT"].(map[string]any), body)
 			continue
 		}
-		if strings.HasPrefix(body, "->") {
+		if strings.HasPrefix(body, "->") && NodeLine(body) {
 			nodeText := strings.TrimSpace(strings.TrimPrefix(body, "->"))
 			nodeCol := col + (len(body) - len(nodeText))
 			for len(stack) > 1 && stack[len(stack)-1].col >= col {
@@ -145,8 +148,10 @@ var (
 	costRE   = regexp.MustCompile(`\(cost=([0-9.]+)\.\.([0-9.]+) rows=([0-9.]+) width=([0-9]+)\)`)
 	actualRE = regexp.MustCompile(`\(actual (?:time=([0-9.]+)\.\.([0-9.]+) )?rows=([0-9.]+) loops=([0-9]+)\)`)
 	neverRE  = regexp.MustCompile(`\(never executed\)`)
-	// SubPlan 1, InitPlan 1 (returns $0), CTE name: the label line above a subplan's node
-	subplanLabel = regexp.MustCompile(`^(SubPlan \d+|InitPlan \d+|CTE \S+)( .*)?$`)
+	// SubPlan 1, InitPlan 1 (returns $0) - 'returns' is gone from 17 on - and CTE name: the header line above a
+	// subplan's node, in its exact form alone. A CTE whose name is no plain identifier, and any other line that opens
+	// so, is no header (a constant printed over several lines can make one).
+	subplanLabel = regexp.MustCompile(`^(?:SubPlan \d+|InitPlan \d+(?: \(returns [$0-9, ]+\))?|CTE [\pL_][\pL\pN_$]*)$`)
 	joinRE       = regexp.MustCompile(`^(Nested Loop|Merge|Hash)(?: (Left|Right|Full|Semi|Anti|Right Semi|Right Anti))? Join$`)
 )
 
@@ -167,6 +172,9 @@ func planLines(text string) (lines []string, start int) {
 	start = -1
 	reads := 0
 	for i, l := range all {
+		if queryHeadLine(l) || !RootLine(strings.TrimSpace(l)) {
+			continue
+		}
 		if bare := quotedNameRE.ReplaceAllString(l, "x"); !rootLineRE.MatchString(bare) || notNodeRE.MatchString(bare) {
 			continue
 		}
@@ -201,6 +209,28 @@ func planLines(text string) (lines []string, start int) {
 	}
 	return lines, start
 }
+
+// SubplanHeader reports whether s (a line, its indentation off) is a subplan's header in its exact form: the one form
+// the parser and the mask's text-plan rule read.
+func SubplanHeader(s string) bool { return subplanLabel.MatchString(s) }
+
+// nodeLineRE is a node line in its whole shape: an optional arrow, a name that opens with a capital letter, then two
+// spaces and its cost group to the line's end (with its actual or 'never executed' group after it, one space before
+// it), or - with costs off - one space and its actual or 'never executed' group alone (explain writes two spaces before
+// '(cost=' and one before '(actual' and '(never executed)': explain.c at REL_13_STABLE L1533 and L1575, REL_16_STABLE
+// L1618 and L1660, REL_18_STABLE L1796 and L1836).
+var nodeLineRE = regexp.MustCompile(`^(?:->  )?[A-Z][^\n]*?(?:  \(cost=[0-9.]+\.\.[0-9.]+ rows=[0-9.]+ width=[0-9]+\)(?: \((?:actual (?:time=[0-9.]+\.\.[0-9.]+ )?rows=[0-9.]+ loops=[0-9]+|never executed)\))?| \((?:actual (?:time=[0-9.]+\.\.[0-9.]+ )?rows=[0-9.]+ loops=[0-9]+|never executed)\))$`)
+
+// NodeLine reports whether s (a line, its indentation and trailing blanks off) is a node line in its whole shape: the
+// one form the parser takes as the plan's root or a child node, planOnly cuts the plan at and the mask's text-plan rule
+// keeps. A line that only holds a node's group inside it, and a line that opens '->' and has neither group, is no node:
+// a statement's or a constant's later line can make one, and its text would be a Node Type.
+func NodeLine(s string) bool { return nodeLineRE.MatchString(s) }
+
+// RootLine reports whether s (a line, its indentation and trailing blanks off) is a node line with no arrow: explain
+// writes '->  ' before every node but the root (explain.c L1621-L1632 at REL_18_STABLE; pg_store_plans' text writer
+// the same, pgsp_json_text.c L358-L359), so the root is the one line of this shape.
+func RootLine(s string) bool { return NodeLine(s) && !strings.HasPrefix(s, "->") }
 
 // nodeTypes in the order they are tried: a longer name before its prefix.
 var nodeTypes = []string{
@@ -339,6 +369,9 @@ var numProps = map[string]bool{
 func parseProp(n map[string]any, body string) {
 	if m := workerRE.FindStringSubmatch(body); m != nil {
 		w := map[string]any{"Worker Number": num(m[1])}
+		if v, ok := strings.CutPrefix(strings.TrimRight(m[2], " "), "Sort Method: "); ok && !KeptTextValue("Sort Method", v) {
+			return
+		}
 		if sm := sortMethodRE.FindStringSubmatch(m[2]); sm != nil {
 			w["Sort Method"], w["Sort Space Type"], w["Sort Space Used"] = sm[1], sm[2], num(sm[3])
 		} else if strings.Contains(m[2], "actual") {
@@ -350,7 +383,8 @@ func parseProp(n map[string]any, body string) {
 	}
 	switch {
 	case strings.HasPrefix(body, "Sort Method:"):
-		if m := sortMethodRE.FindStringSubmatch(body); m != nil {
+		// only in the sort line's own form (KeptTextValue): a constant's later line may open the same way
+		if m := sortMethodRE.FindStringSubmatch(body); m != nil && KeptTextValue("Sort Method", strings.TrimRight(strings.TrimPrefix(body, "Sort Method: "), " ")) {
 			n["Sort Method"], n["Sort Space Type"], n["Sort Space Used"] = m[1], m[2], num(m[3])
 		}
 		return
@@ -380,7 +414,15 @@ func parseProp(n map[string]any, body string) {
 		return
 	}
 	k, v, ok := strings.Cut(body, ": ")
-	if !ok {
+	// a member only under a label explain's TEXT format writes (textLabels: never a name its non-text branches alone
+	// write, such as Command or Join Type): any other 'k: v' line (a constant printed over several lines makes them) is
+	// no property, and its text never becomes a member's name
+	if !ok || !TextLabel(k) {
+		return
+	}
+	// a kept label's member only in a form explain writes for it (KeptTextValue): a kept member is kept whole where the
+	// mask runs, and a constant's later line may open with its label
+	if KeepKey(k) && !KeptTextValue(k, strings.TrimSpace(v)) {
 		return
 	}
 	if numProps[k] {
