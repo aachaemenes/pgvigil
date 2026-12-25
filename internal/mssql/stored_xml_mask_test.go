@@ -49,7 +49,7 @@ func TestStoredXMLStaysXML(t *testing.T) {
 			if c.kindOf != "" {
 				row["kind_of"] = c.kindOf
 			}
-			collect.ApplyTextPolicy([]collect.Row{row}, "full")
+			collect.ApplyTextPolicy([]collect.Row{row}, "full", "sqlserver")
 			got, _ := row[c.key].(string)
 			if err := wellFormed(got); err != nil {
 				t.Fatalf("not XML after the mask: %v\n%s", err, got)

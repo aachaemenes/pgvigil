@@ -64,6 +64,8 @@ type Info struct {
 	// (identity_warn_pct, identity_crit_pct; the runner sets them, 0 = the defaults)
 	IdentityWarnPct float64
 	IdentityCritPct float64
+	// QueryText: the instance's query_text setting (the runner sets it), by which the jobs read keeps a step's command
+	QueryText string
 }
 
 // detectSQL: on Azure SQL Database (engine edition 5) the database is the instance and VIEW DATABASE STATE is the right

@@ -49,7 +49,7 @@ func (s *Server) DrillDB(w http.ResponseWriter, r *http.Request) {
 		{"acl", `SELECT * FROM pgvigil.drill_db_acl($1, $2)`, []any{id, db}},
 		{"jobs", `SELECT scheduler, job_id, job_name, schedule, active, next_run, last_status, last_start, last_duration_secs, last_running,
        runs_7d, failures_7d, fail_streak, missed, over_average FROM pgvigil.drill_db_jobs($1, $2)`, []any{id, db}},
-		{"slow", `SELECT * FROM pgvigil.drill_db_slow($1, $2, $3, $4, $5) /* text: example=stmt */`, []any{id, db, from, to, drillN}},
+		{"slow", `SELECT * FROM pgvigil.drill_db_slow($1, $2, $3, $4, $5) /* text: example=livestmt */`, []any{id, db, from, to, drillN}},
 		{"statements", `SELECT * FROM pgvigil.drill_statements($1, $2, $3, $4, $5) /* text: query=stmt */`, []any{id, db, from, to, drillN}},
 		{"series_meta", `SELECT $1::timestamptz AS from_at, $2::timestamptz AS to_at, $3::int AS bucket_secs`, []any{sfrom, to, bucket}},
 	})
@@ -88,6 +88,24 @@ func (s *Server) DrillTable(w http.ResponseWriter, r *http.Request) {
 // schedulerRe is the scheduler names the jobs collection writes (pg_cron, pgagent, and room for another plain name).
 var schedulerRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
+// sqlDrillJob and sqlDrillJobRuns are the job page's two parts: its report row (job_report's columns, 0027) and its
+// runs in the range (drill_job_runs', 0047), each column named so a job's message carries its read role (jobmsg) and
+// follows the instance's statement-text policy as on the other job pages; the rows are placed by the request's instance.
+const (
+	sqlDrillJob = `
+SELECT r.instance_id, r.instance, r.platform, r.scheduler, r.job_id, r.job_name, r.schedule, r.command AS "command@stmt", r.datname, r.run_as,
+       r.active, r.is_present, r.next_run, r.prior_due, r.schedule_note, r.snapshot_at, r.first_seen,
+       r.last_run_id, r.last_status, r.last_start, r.last_end, r.last_duration_secs, r.last_running,
+       r.last_message AS "last_message@jobmsg",
+       r.runs_7d, r.failures_7d, r.avg_7d_secs, r.max_7d_secs, r.runs_30d, r.failures_30d, r.avg_30d_secs, r.max_30d_secs,
+       r.last_ok, r.fail_streak, r.base_runs, r.base_avg_secs, r.over_average, r.missed
+  FROM pgvigil.drill_job($1, $2, $3) r`
+	sqlDrillJobRuns = `
+SELECT r.run_id, r.status, r.start_time, r.end_time, r.duration_secs, r.running, r.failed, r.datname, r.run_as, r.job_pid,
+       r.return_message AS "return_message@jobmsg", r.command AS "command@stmt"
+  FROM pgvigil.drill_job_runs($1, $2, $3, $4, $5) r`
+)
+
 // DrillJob is the job page: its report row (command, schedule, next run, the 7- and 30-day figures) and its runs.
 func (s *Server) DrillJob(w http.ResponseWriter, r *http.Request) {
 	id, from, to, err := params(r, true)
@@ -106,8 +124,8 @@ func (s *Server) DrillJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.multi(w, r, []part{
-		{"job", `SELECT * FROM pgvigil.drill_job($1, $2, $3)`, []any{id, sched, job}},
-		{"runs", `SELECT * FROM pgvigil.drill_job_runs($1, $2, $3, $4, $5)`, []any{id, sched, job, from, to}},
+		{"job", sqlDrillJob, []any{id, sched, job}},
+		{"runs", sqlDrillJobRuns, []any{id, sched, job, from, to}},
 	})
 }
 

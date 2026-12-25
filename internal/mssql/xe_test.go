@@ -254,7 +254,7 @@ func TestParseDeadlock(t *testing.T) {
 func TestParseDeadlockTextPolicy(t *testing.T) {
 	row := parseDeadlock(mustEvent(t, fixDeadlock), xeContext{source: "system_health", session: "system_health", queryText: "none"})
 	rows := []collect.Row{row}
-	collect.ApplyTextPolicy(rows, "none")
+	collect.ApplyTextPolicy(rows, "none", "sqlserver")
 	if row["graph"] != nil || row["statement"] != nil {
 		t.Errorf("graph or statement kept under none: %v / %v", row["graph"] != nil, row["statement"])
 	}
@@ -379,7 +379,7 @@ func TestParseRingAndAttention(t *testing.T) {
 	// task 402 (the F1 floor): under query_text none the statement goes and the flag stays; an event with no sql_text
 	// action, or a blank one, reads false
 	rows := []collect.Row{parseAttention(e, fullCtx)}
-	collect.ApplyTextPolicy(rows, "none")
+	collect.ApplyTextPolicy(rows, "none", "sqlserver")
 	if rows[0]["statement"] != nil || rows[0]["has_text"] != true {
 		t.Errorf("under none: statement %#v, has_text %#v (want nil, true)", rows[0]["statement"], rows[0]["has_text"])
 	}

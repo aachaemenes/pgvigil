@@ -58,9 +58,9 @@ const msOutcome = `CASE r.run_status WHEN 0 THEN 'failed' WHEN 1 THEN 'succeeded
 
 const sqlJobsGridPG = `
 SELECT j.scheduler, j.job_id::text AS job_id, coalesce(j.job_name, j.job_id::text) AS name, j.active AS enabled, j.schedule,
-       j.datname, j.run_as, left(j.command, 1000) AS command,
+       j.datname, j.run_as, left(j.command, 1000) AS "command@stmt",
        lr.start_time AS last_run_at, lr.outcome AS last_outcome, lr.duration_secs AS last_duration_s,
-       lf.start_time AS last_failed_at, lf.outcome AS last_failed_outcome, lf.failed_step, left(lf.return_message, 4000) AS last_failure,
+       lf.start_time AS last_failed_at, lf.outcome AS last_failed_outcome, lf.failed_step, left(lf.return_message, 4000) AS "last_failure@jobmsg",
        CASE WHEN j.is_present AND coalesce(j.active, true) THEN j.next_run END AS next_run,
        coalesce(c.runs, 0) AS runs, coalesce(c.failures, 0) AS failures, c.avg_s, c.max_s,
        (SELECT count(*) FROM pgvigil.job_versions v
@@ -114,7 +114,8 @@ SELECT 'sqlagent' AS scheduler, j.job_id, j.name, j.enabled, j.schedule,
        coalesce(j.last_duration_s, lr.duration_s) AS last_duration_s,
        lf.snapshot_at AS last_failed_at, lf.outcome AS last_failed_outcome,
        CASE WHEN lf.failed_step_id IS NOT NULL THEN lf.failed_step_id || ' ' || coalesce(lf.failed_step_name, '') END AS failed_step,
-       coalesce(lf.failed_message, lf.message) AS last_failure, lf.failed_sql_message_id AS last_failure_error,
+       coalesce(lf.failed_message, lf.message) AS "last_failure@jobmsg", 'history'::text AS "@jobroad",
+       lf.failed_sql_message_id AS last_failure_error,
        j.next_run, coalesce(c.runs, 0) AS runs, coalesce(c.failures, 0) AS failures, c.avg_s, c.max_s, j.owner, j.category,
        (SELECT count(*) FROM pgvigil.job_versions v
          WHERE v.instance_id = $1 AND v.scheduler = 'sqlagent' AND v.job_id = j.job_id AND v.version_no > 1
@@ -145,7 +146,7 @@ SELECT 'sqlagent' AS scheduler, j.job_id, j.name, j.enabled, j.schedule,
 // PostgreSQL text names $6 too (always NULL there: the handler refuses a step), or the server could not type it.
 const sqlJobRunsPG = `
 SELECT r.start_time, r.duration_secs AS duration_s, ` + pgOutcome + ` AS outcome, r.failed_step,
-       left(r.return_message, 4000) AS message, NULL::int AS sql_message_id, NULL::int AS sql_severity, NULL::int AS retries,
+       left(r.return_message, 4000) AS "message@jobmsg", NULL::int AS sql_message_id, NULL::int AS sql_severity, NULL::int AS retries,
        r.run_id::text AS run_id
   FROM pgvigil.job_runs r
  WHERE r.instance_id = $1 AND r.scheduler = $4 AND r.job_id::text = $5 AND r.start_time > $2 AND r.start_time <= $3
@@ -154,7 +155,8 @@ SELECT r.start_time, r.duration_secs AS duration_s, ` + pgOutcome + ` AS outcome
 const sqlJobRunsMS = `
 SELECT j.running_since AS start_time, extract(epoch FROM j.snapshot_at - j.running_since)::bigint AS duration_s, 'running' AS outcome,
        CASE WHEN j.running_after_step > 0 THEN 'after step ' || j.running_after_step END AS failed_step,
-       NULL::text AS message, NULL::int AS sql_message_id, NULL::int AS sql_severity, NULL::int AS retries, NULL::text AS run_id
+       NULL::text AS "message@jobmsg", 'history'::text AS "@jobroad", NULL::int AS sql_message_id, NULL::int AS sql_severity,
+       NULL::int AS retries, NULL::text AS run_id
   FROM pgvigil.mssql_jobs j
  WHERE j.instance_id = $1 AND $4 = 'sqlagent' AND j.job_id = $5 AND j.running_since > $2 AND j.running_since <= $3
    AND $6::int IS NULL
@@ -164,7 +166,7 @@ UNION ALL
 SELECT r.snapshot_at, r.duration_s, ` + msOutcome + `,
        CASE WHEN r.step_id > 0 THEN CASE WHEN r.run_status = 0 THEN r.step_id || ' ' || coalesce(r.step_name, '') END
             WHEN r.failed_step_id IS NOT NULL THEN r.failed_step_id || ' ' || coalesce(r.failed_step_name, '') END,
-       CASE WHEN r.step_id > 0 THEN r.message ELSE coalesce(r.failed_message, r.message) END,
+       CASE WHEN r.step_id > 0 THEN r.message ELSE coalesce(r.failed_message, r.message) END, 'history',
        CASE WHEN r.step_id > 0 THEN r.sql_message_id ELSE r.failed_sql_message_id END,
        CASE WHEN r.step_id > 0 THEN r.sql_severity ELSE r.failed_sql_severity END,
        CASE WHEN r.step_id > 0 THEN r.retries ELSE r.step_retries END, r.history_id::text

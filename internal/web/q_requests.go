@@ -239,6 +239,11 @@ func (s *Server) RequestGet(w http.ResponseWriter, r *http.Request) {
 		if (st != "waiting" && st != "running") || left <= 0 {
 			q.drop(id, c)
 			m["listening"] = q.listening.Load()
+			if m["kind"] == "community_run" {
+				ds := s.doorsNow()
+				name, _ := m["instance"].(string)
+				censusStored(s.TextEngine(name), ds.planPolicy(name), m["result"])
+			}
 			s.reply(w, r, m, nil)
 			return
 		}

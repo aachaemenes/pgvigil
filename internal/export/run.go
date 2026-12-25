@@ -33,6 +33,10 @@ type Config struct {
 	NoRecord   bool   // a side copy (-out): no row through the door
 	Version    string
 	Out, Err   io.Writer
+	// TextPolicy is an instance's query_text policy as it stands at the export, by the instance's name (its own, else
+	// the file's, as serve's doors read it; an instance it cannot place: "none"). With the text carry each carried text
+	// cell of that instance leaves by it (textpolicy.go). nil: every cell as stored.
+	TextPolicy func(instance string) string
 }
 
 // errIncomplete ends a run that left work it should have done: a window without its manifest, a table given up, an
@@ -49,6 +53,12 @@ type session struct {
 	opened     time.Time // this host's clock at that moment: only the time since then is taken from it
 	migrations int
 	door       bool // the login holds the door (it is IN ROLE pgvigil_exporter and migration 0256 is applied)
+	// instances: each instance's name and engine by its id, read once for the text rule (TextPolicy)
+	instances map[int64][2]string
+	// held: each instance's present role and database names, read with instances, keyed "role|<name>" and
+	// "database|<name>" - a failed login's user and database (roleFailRole, roleFailDB); nil when the read was refused
+	// (every such name its mark: the mask fails closed)
+	held map[int64]map[string]bool
 }
 
 // windowStats is what a window's export wrote, for its line and its row.
@@ -590,6 +600,18 @@ func oneLine(s string) string {
 	return s
 }
 
+// manifestNote is a column's note in the manifest: the map's words for the column, then the form's note.
+func manifestNote(words map[string]string, column, form string) string {
+	w := words[column]
+	switch {
+	case w == "":
+		return form
+	case form == "":
+		return w
+	}
+	return w + "; " + form
+}
+
 // readSQL is the one statement that reads a table for a window. A window table with an instance_id is read one
 // instance at a time inside the statement (the join below), so each read is the partition's own
 // (instance_id, time) index path and the bounds prune the partitions; the statement starts with the export's
@@ -644,6 +666,22 @@ func (s *session) exportTable(ctx context.Context, r *Resolved, w Hour, mark, tm
 	if err != nil {
 		return entry, nil, err
 	}
+	roles, idAt := s.textPlan(r, cols)
+	var noInstPolicy string
+	if roles != nil {
+		if idAt < 0 {
+			noInstPolicy, err = s.readStorePolicy(tctx, tx)
+			if err != nil {
+				_ = tx.Rollback(context.Background())
+				return entry, nil, err
+			}
+		} else if s.instances == nil {
+			if err := s.readInstances(tctx, tx); err != nil {
+				_ = tx.Rollback(context.Background())
+				return entry, nil, err
+			}
+		}
+	}
 	fw := newFileWriter(tmp, r.Name, fileBase(r.Name, s.c.Name, w, mark), cols)
 	rows, err := tx.Query(tctx, sql, args...)
 	if err == nil {
@@ -651,6 +689,9 @@ func (s *session) exportTable(ctx context.Context, r *Resolved, w Hour, mark, tm
 			var vals []any
 			if vals, err = rows.Values(); err != nil {
 				break
+			}
+			if roles != nil {
+				s.applyTableText(roles, idAt, noInstPolicy, cols, vals)
 			}
 			if err = fw.add(vals); err != nil {
 				break
@@ -672,7 +713,7 @@ func (s *session) exportTable(ctx context.Context, r *Resolved, w Hour, mark, tm
 		return entry, nil, err
 	}
 	for i := range cols {
-		entry.Columns = append(entry.Columns, ManifestColumn{cols[i].Name, cols[i].Type, cols[i].parquet, cols[i].note})
+		entry.Columns = append(entry.Columns, ManifestColumn{cols[i].Name, cols[i].Type, cols[i].parquet, manifestNote(r.Words, cols[i].Name, cols[i].note)})
 	}
 	for _, f := range files {
 		entry.OutputFiles = append(entry.OutputFiles, f)

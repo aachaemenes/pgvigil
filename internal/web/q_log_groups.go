@@ -42,17 +42,25 @@ var logGroupMessageKinds = func() []string {
 }()
 
 // sqlLogGroupBase: the grouped events of the window; $1 instance, $2 from, $3 to, $4 the message kinds, $5 a level
-// (NULL = every level). A row read before 0079 has no level: the kinds that are logged at one level only take it.
+// (NULL = every level). A row read before 0079 has no level: the kinds that are logged at one level only take it. A
+// stored message is grouped by its shape: under normalized and none a listed server sentence keeps its numbers, and
+// under full the stored message is a shape already (the shape is idempotent on it). $6, $7 are failedLoginArgs: a
+// failed login's user and database by the read rule (0759 failed_login_shown), so the groups' users list and the rows
+// show an unheld name as its mark under normalized and none.
 const sqlLogGroupBase = `
 WITH e AS (
-  SELECT e.snapshot_at, e.kind, e.pid, e.client, e.usename, e.datname, e.statement, e.detail, e.source, e.duration_ms,
+  SELECT e.snapshot_at, e.kind, e.pid, e.client,
+         CASE WHEN e.kind = 'auth_fail' THEN pgvigil.failed_login_shown($1, 'role', e.usename, $6, $7) ELSE e.usename END AS usename,
+         CASE WHEN e.kind = 'auth_fail' THEN pgvigil.failed_login_shown($1, 'database', e.datname, $6, $7) ELSE e.datname END AS datname,
+         e.statement, e.detail, e.road_stored, e.source, e.duration_ms,
          coalesce(e.level, CASE WHEN e.kind IN ('lock_wait', 'checkpoint_frequent') THEN 'LOG'
                                 WHEN e.kind IN ('deadlock', 'serialization_failure', 'timeout', 'canceled') THEN 'ERROR'
                                 WHEN e.kind = 'auth_fail' THEN 'FATAL' END) AS lvl,
-         coalesce(e.message, CASE WHEN e.kind = 'deadlock' THEN 'deadlock detected'
+         coalesce(pgvigil.log_message_shape(e.message), CASE WHEN e.kind = 'deadlock' THEN 'deadlock detected'
                                   WHEN e.kind = ANY($4::text[]) AND e.detail IS NOT NULL
                                   THEN pgvigil.log_message_shape(split_part(e.detail, E'\n', 1)) END) AS msg,
-         e.message IS NOT NULL AS stored
+         e.message IS NOT NULL AS stored, e.level AS stored_level,
+         (coalesce(e.usename, '') <> '' OR coalesce(e.datname, '') <> '' OR coalesce(e.client, '') <> '') AS session
     FROM pgvigil.log_events e
    WHERE e.instance_id = $1 AND e.snapshot_at > $2 AND e.snapshot_at <= $3
      AND e.kind NOT IN ('slow', 'plan', 'checkpoint', 'temp_file')
@@ -64,7 +72,8 @@ g AS (
 )`
 
 const sqlLogGroups = sqlLogGroupBase + `
-SELECT g.group_key, g.kind, g.lvl AS level, g.msg AS "message@logmsg", bool_and(g.stored) AS stored, count(*) AS events,
+SELECT g.group_key, g.kind, g.lvl AS level, g.msg AS "message@logmsg", bool_and(coalesce(g.road_stored, false)) AS "@logroad",
+       bool_and(g.stored) AS stored, count(*) AS events,
        min(g.snapshot_at) AS first_at, max(g.snapshot_at) AS last_at,
        left(string_agg(DISTINCT g.datname, ', '), 200) AS databases, left(string_agg(DISTINCT g.usename, ', '), 200) AS users
   FROM g
@@ -83,17 +92,18 @@ SELECT coalesce(g.lvl, 'unknown') AS level, count(*) AS events
  GROUP BY 1
  ORDER BY CASE coalesce(g.lvl, 'unknown') WHEN 'PANIC' THEN 1 WHEN 'FATAL' THEN 2 WHEN 'ERROR' THEN 3 WHEN 'WARNING' THEN 4 WHEN 'LOG' THEN 5 ELSE 6 END`
 
-// $6 the group's key
+// $8 the group's key
 const sqlLogGroupRows = sqlLogGroupBase + `
 SELECT g.snapshot_at AS at, g.kind AS "kind@logkind", g.lvl AS level, g.pid, g.datname, g.usename, g.client, g.duration_ms,
-       left(g.detail, 2000) AS "detail@logdetail", left(g.statement, 2000) AS "statement@stmt", g.source
+       left(g.detail, 2000) AS "detail@logdetail", g.road_stored AS "@logroad", left(g.statement, 2000) AS "statement@livestmt", g.source,
+       g.stored_level AS "@loglevel", g.pid AS "@logpid", g.session AS "@logsession"
   FROM g
- WHERE g.group_key = $6
+ WHERE g.group_key = $8
  ORDER BY g.snapshot_at DESC
  LIMIT 200`
 
 const sqlLogGroupRowCount = sqlLogGroupBase + `
-SELECT count(*) AS matched, least(count(*), 200) AS shown FROM g WHERE g.group_key = $6`
+SELECT count(*) AS matched, least(count(*), 200) AS shown FROM g WHERE g.group_key = $8`
 
 // sqlLogTempFiles: the largest single temporary files of the window ($1 instance, $2 from, $3 to); the size and the
 // path are the server's own line ('temporary file: path "...", size N').
@@ -101,7 +111,7 @@ const sqlLogTempFiles = `
 SELECT * FROM (
   SELECT e.snapshot_at AS at, (substring(e.detail FROM 'size (\d+)'))::bigint AS size_bytes,
          substring(e.detail FROM 'path "([^"]+)"') AS path, e.datname, e.usename, e.client, e.pid,
-         left(e.statement, 2000) AS "statement@stmt"
+         left(e.statement, 2000) AS "statement@livestmt"
     FROM pgvigil.log_events e
    WHERE e.instance_id = $1 AND e.snapshot_at > $2 AND e.snapshot_at <= $3 AND e.kind = 'temp_file') t
  ORDER BY t.size_bytes DESC NULLS LAST, t.at DESC
@@ -141,6 +151,10 @@ func (s *Server) LogGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	win := args[:3]
+	if args, err = s.withFailedLoginArgs(r, args); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	s.multi(w, r, []part{
 		{"groups", sqlLogGroups, args},
 		{"totals", sqlLogGroupTotals, args},
@@ -160,6 +174,10 @@ func (s *Server) LogGroupRows(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
 	if !groupKeyRE.MatchString(key) {
 		writeErr(w, http.StatusBadRequest, errors.New("key must be a group_key (32 hex characters)"))
+		return
+	}
+	if args, err = s.withFailedLoginArgs(r, args); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	args = append(args, key)

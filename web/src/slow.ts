@@ -99,7 +99,7 @@ function topCols(ctx: Ctx, lead: 'count' | 'total', fleet: boolean, instLink?: (
     { key: 'queryid', label: 'statement', fmt: (v, r) => el('a', { href: href(ctx, { tab: 'statements', instance: Number(r.instance_id), tag: undefined }) },
       v == null ? 'Statements tab' : 'queryid ' + String(v)) },
     { key: 'example', label: 'slowest example', wide: true, fmt: clip },
-    { key: 'shape_key', label: 'plan', fmt: (v, r) => planLink(Number(r.instance_id), { shape: v, stmt: r.example, db: String(r.databases ?? '').split(', ')[0] }) },
+    { key: 'shape_key', label: 'plan', fmt: (v, r) => r.example == null ? '' : planLink(Number(r.instance_id), { shape: v, stmt: r.example, db: String(r.databases ?? '').split(', ')[0] }) },
     trendCol(ctx, r => r.shape_key == null || r.instance_id == null ? null
       : { instance: Number(r.instance_id), shape: r.shape_key, min: thresholdOf(ctx), label: String(r.example ?? '').slice(0, 60) })];
   if (fleet) cols.unshift({ key: 'instance', fmt: (v, r) => instLink ? instLink(String(v), r.instance_id) : String(v ?? '') });

@@ -40,7 +40,7 @@ func TestFindingCut(t *testing.T) {
 			continue
 		}
 		for _, mode := range []string{"none", "normalized"} {
-			v, d := Finding(c.check, c.value, c.detail, mode)
+			v, d := Finding(c.check, c.value, c.detail, mode, "postgres")
 			if strings.Contains(v+d, "secret-7731") {
 				t.Errorf("%s under %s: the literal survives: value %q detail %q", c.check, mode, v, d)
 			}
@@ -51,24 +51,24 @@ func TestFindingCut(t *testing.T) {
 				t.Errorf("%s under none: no %q: value %q detail %q", c.check, textCut, v, d)
 			}
 		}
-		if v, d := Finding(c.check, c.value, c.detail, "full"); v != c.value || d != c.detail {
+		if v, d := Finding(c.check, c.value, c.detail, "full", "postgres"); v != c.value || d != c.detail {
 			t.Errorf("%s under full changed: %q %q", c.check, v, d)
 		}
 	}
 	// the AG finding's last change is the server's words: kept under none
 	ag := "3 change(s) in the last hour, a failover among them; sqlnode2: SECONDARY_NORMAL to PRIMARY_PENDING"
-	if _, d := Finding("an availability replica changed role or state", "", ag, "none"); d != ag {
+	if _, d := Finding("an availability replica changed role or state", "", ag, "none", "sqlserver"); d != ag {
 		t.Errorf("the AG state change under none: %q", d)
 	}
 	// the cut is idempotent (alert_record's sent value and a finding cut at read join while the policy stands)
 	for _, mode := range []string{"none", "normalized"} {
-		_, d1 := Finding("a lead blocker", "", "x. The statement: "+stmt, mode)
-		if _, d2 := Finding("a lead blocker", "", d1, mode); d2 != d1 {
+		_, d1 := Finding("a lead blocker", "", "x. The statement: "+stmt, mode, "sqlserver")
+		if _, d2 := Finding("a lead blocker", "", d1, mode, "sqlserver"); d2 != d1 {
 			t.Errorf("not idempotent under %s: %q then %q", mode, d1, d2)
 		}
 	}
 	// an empty field stays empty
-	if v, d := Finding("a lead blocker", "", "", "none"); v != "" || d != "" {
+	if v, d := Finding("a lead blocker", "", "", "none", "sqlserver"); v != "" || d != "" {
 		t.Errorf("empty fields: %q %q", v, d)
 	}
 }
@@ -108,5 +108,16 @@ func TestChecksInMigrations(t *testing.T) {
 		if !strings.Contains(all.String(), "'"+check+"'") {
 			t.Errorf("no migration writes the check %q", check)
 		}
+	}
+}
+
+// TestFindingOfALogPlan: a plan finding quotes the worst plan's statement, which can be the log's: under normalized a
+// PostgreSQL one shows none of it; a statement pg_stat_statements holds keeps its normalized form.
+func TestFindingOfALogPlan(t *testing.T) {
+	if _, d := Finding("plan: seq scan on a large table", "", "4 plans; the worst: plan 12 (sales): select 'O'Brien', 'Jane'", "normalized", "postgres"); strings.Contains(d, "Brien") || strings.Contains(d, "Jane") {
+		t.Errorf("FINDPLAN: red - %q", d)
+	}
+	if _, d := Finding("statement 42", "", "from 3 to 9 ms in all (3 calls): select 'x' from t", "normalized", "postgres"); !strings.HasSuffix(d, "select ? from t") {
+		t.Errorf("FINDPLAN: red - a parsed statement's finding reads %q", d)
 	}
 }

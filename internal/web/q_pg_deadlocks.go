@@ -15,8 +15,10 @@ package web
 // A relation is named from a lock on a relation, a page or a tuple (its OID resolved through the tables collection),
 // else from a CONTEXT line where the event keeps one ('while updating tuple (0,2) in relation "t"'), else from the
 // statement's target (UPDATE / DELETE FROM / INSERT INTO / FROM ... FOR UPDATE / LOCK), marked 'from the statement'.
-// Under the query_text policy 'normalized' the numbers of the DETAIL lines are '?': the processes are then named by
-// their place in the cycle; under 'none' the detail is not stored and a deadlock is a time and a victim pid only.
+// Under the query_text policies 'normalized' and 'none' the wait lines are kept with the numbers the server computes, so
+// the graph is drawn under both (logparse.DeadlockDetail): the statements are normalized or gone, an advisory lock's
+// fields and the CONTEXT line's relation are marks. A deadlock an earlier version stored under normalized holds '?' for
+// every number: its processes are named by their place in the cycle; one it stored under none has no detail at all.
 //
 //   GET /api/pg/deadlocks?instance=N&from=&to=   deadlocks (the newest 500, each with its processes and resources),
 //                                                groups, by_database, by_user, by_application, by_relation, trend
@@ -25,11 +27,13 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/logparse"
 )
 
@@ -77,14 +81,15 @@ type pgRelRef struct{ rel, db int64 }
 type pgDeadlock struct {
 	Processes []*pgDlProc `json:"processes"`
 	Resources []*pgDlRes  `json:"resources"`
-	Parsed    bool        `json:"parsed"` // false: no DETAIL line of the cycle's shape (the policy 'none', or a cut entry)
+	Parsed    bool        `json:"parsed"` // false: no DETAIL line of the cycle's shape (none stored, or a cut entry)
 }
 
 var (
-	// "Process 123 waits for ShareLock on transaction 456; blocked by process 789." (numbers '?' under 'normalized')
+	// "Process 123 waits for ShareLock on transaction 456; blocked by process 789." (numbers '?' in an earlier version's
+	// row under 'normalized')
 	dlWaitRE = regexp.MustCompile(`^Process (\d+|\?) waits for (\w+) on (.+?); blocked by process (\d+|\?)\.?$`)
 	dlStmtRE = regexp.MustCompile(`^Process (\d+|\?):(?: (.*))?$`)
-	// the 'normalized' policy folds every newline into a space: the lines are split again at their starts
+	// an earlier version's row under 'normalized', and the demo's, stand on one line: split again at the lines' starts
 	dlSplitRE = regexp.MustCompile(`\s+(Process (?:\d+|\?)(?: waits for |:)|CONTEXT: |HINT: )`)
 	// the lock tags of DescribeLockTag that carry a relation
 	dlRelRE = regexp.MustCompile(`^(?:extension of |page \S+ of |tuple \(\S+\) of )?relation (\d+|\?) of database (\d+|\?)$`)
@@ -142,25 +147,83 @@ func lockKindOf(tag string) string {
 	return "other"
 }
 
+// pgDeadlockRoles are the read rule's roles of a deadlock event's statement, detail and kind (textread.go)
+var pgDeadlockRoles = []string{"livestmt", "logdetail", "logkind"}
+
+// opensPgStatement: a statement line's process number is this process's ('?' where its wait line has no number)
+func opensPgStatement(p *pgDlProc, n string) bool {
+	if p.Spid == nil {
+		return n == "?"
+	}
+	return strconv.Itoa(*p.Spid) == n
+}
+
+// pgDeadlockSig is a deadlock's group: its statements' shapes, relations and lock modes; one that names no statement and
+// no relation is a group of its own (its event's key), never one with every other such
+func pgDeadlockSig(shapes []string, rels, modes, key string) string {
+	sig := strings.Join(shapes, " | ") + " || " + rels + " || " + modes
+	if rels == "" && !slices.ContainsFunc(shapes, func(sh string) bool { return sh != noStatementText }) {
+		sig += " || " + key
+	}
+	return sig
+}
+
+// noStatementText stands for a process's statement the row does not hold
+const noStatementText = "(no statement text)"
+
+// pgStatementCut is the shortest statement, in bytes, the server's default track_activity_query_size (1024) can have cut:
+// its last byte is the text's end, and a character of up to four bytes is never split. A statement's length is counted with
+// a byte more a line: the reader takes a carriage return off each line's end
+const pgStatementCut = 1024 - 1 - 3
+
+// pgLineInText: the lines that follow stand in cur's text, not in the report's: cur ends inside a literal, a comment or
+// a quoted name, is too short to have been cut there, and a later line opens the next process (n statements are open)
+func pgLineInText(cur *pgDlProc, procs []*pgDlProc, n int, later []string) bool {
+	if cur == nil || cur.Statement == nil || n >= len(procs) || len(*cur.Statement)+strings.Count(*cur.Statement, "\n") >= pgStatementCut || !collect.StatementOpen(*cur.Statement) {
+		return false
+	}
+	for _, l := range later {
+		if m := dlStmtRE.FindStringSubmatch(strings.TrimRight(l, " \t")); m != nil && opensPgStatement(procs[n], m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
 // parsePgDeadlock takes a deadlock's DETAIL lines (and a CONTEXT line where the event keeps one) apart. victimPID is the
-// pid of the entry (the process that logged the ERROR); statement is the entry's STATEMENT.
+// pid of the entry (the process that logged the ERROR); statement is the entry's STATEMENT. A statement may hold any
+// line, so the wait lines are read from the top only, and a 'Process N:' line opens a statement only where N is the next
+// process in the wait lines' order (the server's own). A line of the report's own that stands in a statement that ends
+// inside a literal or a comment there, too short to have been cut there by the server, is a line of that statement where
+// a later line opens the next process (pgLineInText). Any other is a line of the statement it stands in.
 func parsePgDeadlock(detail, statement string, victimPID int) pgDeadlock {
 	var d pgDeadlock
 	var stmts []*pgDlProc
 	var cur *pgDlProc
 	ctxRel := ""
-	detail = dlSplitRE.ReplaceAllString(strings.ReplaceAll(detail, "\r", ""), "\n$1")
-	if m := dlCtxRE.FindStringSubmatch(detail); m != nil {
+	detail = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(detail)
+	head, rest := detail, ""
+	if i := strings.Index(detail, "\nCONTEXT:"); i >= 0 {
+		head, rest = detail[:i], detail[i:]
+	}
+	if !strings.Contains(head, "\n") {
+		detail = dlSplitRE.ReplaceAllString(head, "\n$1") + rest
+	}
+	// the relation's mark (a detail stored under normalized or none) is no name
+	if m := dlCtxRE.FindStringSubmatch(detail); m != nil && m[1] != logparse.DeadlockRelationToken {
 		ctxRel = m[1]
 	}
+	waitsOver := false
 	stmtByPid := map[int]int{} // pid -> its index in stmts (a continuation line replaces the statement's pointer)
-	for _, raw := range strings.Split(detail, "\n") {
-		l := strings.TrimSpace(raw)
-		if strings.HasPrefix(l, "CONTEXT: ") || strings.HasPrefix(l, "HINT: ") {
-			cur = nil
+	lines := strings.Split(detail, "\n")
+	for i, raw := range lines {
+		l := strings.TrimRight(raw, " \t")
+		inText := pgLineInText(cur, d.Processes, len(stmts), lines[i+1:])
+		if !inText && (strings.HasPrefix(l, "CONTEXT: ") || l == "CONTEXT:" || strings.HasPrefix(l, "HINT: ")) {
+			cur, waitsOver = nil, true
 			continue
 		}
-		if m := dlWaitRE.FindStringSubmatch(l); m != nil {
+		if m := dlWaitRE.FindStringSubmatch(l); m != nil && !waitsOver {
 			p := &pgDlProc{WaitsMode: strp(m[2]), WaitResource: strp(m[3]), BlockedBy: m[4], lockKind: lockKindOf(m[3])}
 			if n, err := strconv.Atoi(m[1]); err == nil {
 				p.Spid = &n
@@ -177,8 +240,11 @@ func parsePgDeadlock(detail, statement string, victimPID int) pgDeadlock {
 			cur = nil
 			continue
 		}
-		if m := dlStmtRE.FindStringSubmatch(l); m != nil {
-			st := m[2]
+		if l != "" {
+			waitsOver = true
+		}
+		if m := dlStmtRE.FindStringSubmatch(l); m != nil && len(stmts) < len(d.Processes) && opensPgStatement(d.Processes[len(stmts)], m[1]) && !inText {
+			st := strings.TrimPrefix(strings.TrimPrefix(raw, "Process "+m[1]+":"), " ")
 			p := &pgDlProc{Statement: &st}
 			stmts = append(stmts, p)
 			if n, err := strconv.Atoi(m[1]); err == nil {
@@ -187,10 +253,14 @@ func parsePgDeadlock(detail, statement string, victimPID int) pgDeadlock {
 			cur = p
 			continue
 		}
-		if cur != nil && l != "" { // a statement of several lines
-			v := *cur.Statement + "\n" + strings.TrimRight(raw, " \t")
+		if cur != nil { // a statement of several lines, each as written: its length tells a cut one
+			v := *cur.Statement + "\n" + raw
 			cur.Statement = &v
 		}
+	}
+	for _, p := range stmts {
+		v := strings.TrimRight(*p.Statement, " \t\n")
+		p.Statement = &v
 	}
 	if len(d.Processes) == 0 {
 		return d
@@ -254,8 +324,9 @@ func parsePgDeadlock(detail, statement string, victimPID int) pgDeadlock {
 	byTag := map[string]*pgDlRes{}
 	for _, p := range d.Processes {
 		tag := deref(p.WaitResource)
-		// under the 'normalized' policy every tag reads 'transaction ?': one lock per holder, or the cycle merges into one
-		if strings.Contains(tag, "?") {
+		// a tag whose numbers are marks ('transaction ?' in an earlier version's row, an advisory lock's fields under
+		// normalized and none) names no one lock: one lock per holder, or the cycle merges into one
+		if strings.Contains(tag, "?") || strings.Contains(tag, logparse.DeadlockFieldToken) {
 			tag += " | " + p.BlockedBy
 		}
 		res, ok := byTag[tag]
@@ -424,7 +495,7 @@ func (s *Server) PgDeadlocks(w http.ResponseWriter, r *http.Request) {
 		if pid != nil {
 			vp = *pid
 		}
-		v := tr.row(id, []string{"stmt", "logdetail", "logkind"}, []any{deref(st), deref(dt), string(logparse.Deadlock)})
+		v := tr.row(id, pgDeadlockRoles, []any{deref(st), deref(dt), string(logparse.Deadlock)})
 		st, dt = strOf(v[0]), strOf(v[1])
 		d := parsePgDeadlock(deref(dt), deref(st), vp)
 		e := &pgDlEvent{At: at, Key: key, PID: pid, User: usr, Database: db, Client: cl, Procs: d.Processes, Res: d.Resources, Parsed: d.Parsed, stmt: deref(st)}
@@ -579,13 +650,17 @@ func (s *Server) PgDeadlocks(w http.ResponseWriter, r *http.Request) {
 				userSet["not sampled"] = true
 			}
 			appSet[deref(p.Program)] = true
-			shapes = append(shapes, dlShape(deref(p.Statement)))
+			sh := dlShape(deref(p.Statement))
+			if sh == "" {
+				sh = noStatementText // the policy none, or a process whose statement the server could not read
+			}
+			shapes = append(shapes, sh)
 		}
 		if !e.Parsed {
 			// no cycle in the detail: the entry's own statement is the victim's, its database and user the log line's, its
 			// application the victim pid's sample
 			e.VStmt = strp(e.stmt)
-			shapes = append(shapes, "(no DETAIL lines: the query_text policy none, or an entry cut short)")
+			shapes = append(shapes, "(no DETAIL lines: not stored under this setting, or an entry cut short)")
 			if e.Database != nil {
 				dbSet[*e.Database] = true
 			}
@@ -604,7 +679,7 @@ func (s *Server) PgDeadlocks(w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Strings(shapes)
 		e.Rels, e.Modes = joinSet(relSet), joinSet(modeSet)
-		e.Sig = strings.Join(shapes, " | ") + " || " + e.Rels + " || " + e.Modes
+		e.Sig = pgDeadlockSig(shapes, e.Rels, e.Modes, e.Key)
 		g, ok := groups[e.Sig]
 		if !ok {
 			g = &dlGroup{Group: len(gl) + 1, First: e.At, Last: e.At, Statements: shapes, Relations: e.Rels, Modes: e.Modes, Sig: e.Sig,

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mssql"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
 	"github.com/jackc/pgx/v5"
@@ -720,7 +721,7 @@ func searchShown(t *table, text string, normalized map[int]bool) int {
 			id = int(v)
 		}
 		if normalized[id] {
-			if st, _ := r[si].(string); !strings.Contains(strings.ToLower(collect.NormalizeSQL(st)), want) {
+			if st, _ := r[si].(string); !strings.Contains(strings.ToLower(collect.NormalizeSQL(config.EngineSQLServer, st)), want) {
 				n++
 				continue
 			}

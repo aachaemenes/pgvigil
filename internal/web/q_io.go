@@ -184,7 +184,7 @@ p AS (
        ORDER BY x.snapshot_at DESC
        LIMIT 1) fb ON true
 )
-SELECT d.snapshot_at AS completed_at, d.started_at, d.what, d.flags, ` + checkpointCause + ` AS cause,
+SELECT d.snapshot_at AS completed_at, d.started_at, d.what, d.flags AS "flags@ckflags", ` + checkpointCause + ` AS cause,
        (substring(d.detail FROM 'wrote (\d+) buffers'))::bigint AS buffers,
        (substring(d.detail FROM 'buffers \(([0-9.]+)%\)'))::numeric AS buffers_pct,
        (regexp_match(d.detail, '(\d+) WAL file\(s\) added, (\d+) removed, (\d+) recycled'))[1]::int AS wal_added,

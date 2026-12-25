@@ -71,8 +71,8 @@ Every Go module linked into `pgvigil` (`./cmd/pgvigil`), and every package of on
 | `github.com/pkg/browser` | BSD-2-Clause | [LICENSE](https://github.com/pkg/browser/blob/5ac0b6a4141c/LICENSE) |
 | `github.com/shopspring/decimal` | MIT | [LICENSE](https://github.com/shopspring/decimal/blob/v1.4.0/LICENSE) |
 | `github.com/twpayne/go-geom` | BSD-2-Clause | [LICENSE](https://github.com/twpayne/go-geom/blob/v1.6.1/LICENSE) |
-| `golang.org/x/crypto` | BSD-3-Clause | [v0.59.0:LICENSE](https://cs.opensource.google/go/x/crypto/+/v0.59.0:LICENSE) |
-| `golang.org/x/net` | BSD-3-Clause | [v0.62.0:LICENSE](https://cs.opensource.google/go/x/net/+/v0.62.0:LICENSE) |
+| `golang.org/x/crypto` | BSD-3-Clause | [v0.60.0:LICENSE](https://cs.opensource.google/go/x/crypto/+/v0.60.0:LICENSE) |
+| `golang.org/x/net` | BSD-3-Clause | [v0.64.0:LICENSE](https://cs.opensource.google/go/x/net/+/v0.64.0:LICENSE) |
 | `golang.org/x/oauth2` | BSD-3-Clause | [v0.38.0:LICENSE](https://cs.opensource.google/go/x/oauth2/+/v0.38.0:LICENSE) |
 | `golang.org/x/sync` | BSD-3-Clause | [v0.25.0:LICENSE](https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE) |
 | `golang.org/x/sys` | BSD-3-Clause | [v0.50.0:LICENSE](https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE) |

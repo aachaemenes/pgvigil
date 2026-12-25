@@ -28,7 +28,7 @@ SELECT j.name, j.enabled, j.category, j.owner, j.schedule_names, j.schedules, j.
        j.last_outcome,
        CASE j.last_outcome WHEN 0 THEN 'failed' WHEN 1 THEN 'succeeded' WHEN 2 THEN 'retry' WHEN 3 THEN 'cancelled'
                            WHEN 4 THEN 'in progress' WHEN 5 THEN 'never run' END AS last_outcome_text,
-       j.last_run_at, j.last_duration_s, j.last_message, j.running_since, j.description, j.modified_at, j.steps, j.job_id, j.snapshot_at
+       j.last_run_at, j.last_duration_s, j.last_message AS "last_message@jobmsg", j.running_since, j.description, j.modified_at, j.steps, j.job_id, j.snapshot_at
   FROM pgvigil.mssql_jobs j
  WHERE j.instance_id = $1
  ORDER BY (j.last_outcome IN (0, 3)) DESC NULLS LAST, j.name`
@@ -60,7 +60,8 @@ SELECT j.name, j.running_since, extract(epoch FROM j.snapshot_at - j.running_sin
 const sqlMSSQLJobsFailed = `
 SELECT r.snapshot_at AS run_at, coalesce(r.job_name, r.job_id) AS job, CASE r.run_status WHEN 3 THEN 'cancelled' ELSE 'failed' END AS outcome,
        s.step_id, s.step_name,
-       coalesce(s.message, r.message) AS message, r.duration_s, s.sql_message_id, s.sql_severity, r.message AS outcome_message
+       coalesce(s.message, r.message) AS "message@jobmsg", r.duration_s, s.sql_message_id, s.sql_severity,
+       r.message AS "outcome_message@jobmsg", 'history'::text AS "@jobroad"
   FROM pgvigil.mssql_job_runs r
   LEFT JOIN LATERAL (SELECT x.step_id, x.step_name, x.message, x.sql_message_id, x.sql_severity FROM pgvigil.mssql_job_runs x
                       WHERE x.instance_id = r.instance_id AND x.job_id = r.job_id AND x.step_id > 0 AND x.run_status = r.run_status

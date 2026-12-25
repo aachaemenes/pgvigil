@@ -14,7 +14,7 @@ import (
 // normalized only when its instance is one.
 func TestSearchShown(t *testing.T) {
 	const stmt = "SELECT COUNT(*) FROM dbo.t t1 WHERE t1.a > 4990 AND t1.pad <> 'pgvf_marker%_x';"
-	if n := collect.NormalizeSQL(stmt); n == stmt || len(n) == 0 {
+	if n := collect.NormalizeSQL("sqlserver", stmt); n == stmt || len(n) == 0 {
 		t.Fatalf("the normalizer left the statement as it was: %q", n)
 	}
 	mk := func() *table {

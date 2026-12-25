@@ -68,10 +68,11 @@
 #     the script alone, no line marked; then pgv161_agent (pgAgent) picked: 2 versions, the same three views over
 #     select 1 -> select 3; each a line 'ok   the version views (<scheduler> <job>): ...'; no exception, no error box.
 #  I. The parser's cases as tests in the scratch copy (the slice owns no test file): a two-process DETAIL; the same under
-#     the 'normalized' policy (every number '?': processes by place, blocked by the next one); a three-process cycle; a
+#     the 'normalized' and 'none' policies (the wait lines' numbers kept, no name from CONTEXT, no statement: the log's are kept under full alone) and
+#     as an earlier version stored it (one line, every number '?': processes by place); a three-process cycle; a
 #     relation lock 'relation 16384 of database 5'; a statement of two lines; a CONTEXT line naming the relation; and the
-#     job action request's shape (pg_cron run now refused, a short reason refused). The 'normalized' case is
-#     the detail as collect.ApplyTextPolicy stores it (one line), and gives 2 locks (one per holder); the demo's one-line
+#     job action request's shape (pg_cron run now refused, a short reason refused). The policies' cases are
+#     the detail as collect.ApplyTextPolicy stores it, and give 2 locks each (one per holder); the demo's one-line
 #     detail gives 2 processes; an empty 'Process N:' line leaves that process without a statement; the statement
 #     targets of a SELECT ... FROM now() ... FROM jobs FOR UPDATE (jobs), '/* app */ UPDATE t' (t) and 'BEGIN; UPDATE t' (t).
 #  J. every container this run made is gone (0 left), and its volume with it.
@@ -150,21 +151,30 @@ func TestPgDl161(t *testing.T) {
 			t.Fatalf("two: lock %+v", r)
 		}
 	}
-	// the detail as the 'normalized' policy stores it
-	rows := []collect.Row{{"kind": "event", "kind_of": "deadlock", "detail": two}}
-	collect.ApplyTextPolicy(rows, "normalized")
-	norm, _ := rows[0]["detail"].(string)
-	if strings.Contains(norm, "\n") || strings.Contains(norm, "101") {
-		t.Fatalf("normalized: the policy kept a newline or a number: %q", norm)
+	// the detail as the 'normalized' and 'none' policies store it, and as an earlier version stored it under normalized
+	details := map[string]string{"an earlier version's": `Process ? waits for ShareLock on transaction ?; blocked by process ?. Process ? waits for ShareLock on transaction ?; blocked by process ?. Process ?: UPDATE dl SET v = ? WHERE id = ? Process ?: UPDATE dl SET v = ? WHERE id = ?`}
+	for _, pol := range []string{"normalized", "none"} {
+		rows := []collect.Row{{"kind": "event", "kind_of": "deadlock", "detail": two}}
+		collect.ApplyTextPolicy(rows, pol, "postgres")
+		details[pol], _ = rows[0]["detail"].(string)
 	}
-	n := parsePgDeadlock(norm, "", 101)
-	if !n.Parsed || len(n.Processes) != 2 || n.Processes[0].Process != "process #1" || n.Processes[0].BlockedBy != "process #2" ||
-		n.Processes[1].BlockedBy != "process #1" || !n.Processes[0].Victim || len(n.Resources) != 2 {
-		t.Fatalf("normalized %q: %+v", norm, n)
-	}
-	for _, r := range n.Resources {
-		if len(r.Owners) != 1 || len(r.Waiters) != 1 {
-			t.Fatalf("normalized: a lock %+v", r)
+	for name, det := range details {
+		a, b := "process 101", "process 202"
+		if name == "an earlier version's" {
+			a, b = "process #1", "process #2"
+		}
+		n := parsePgDeadlock(det, "", 101)
+		if !n.Parsed || len(n.Processes) != 2 || n.Processes[0].Process != a || n.Processes[0].BlockedBy != b ||
+			n.Processes[1].BlockedBy != a || !n.Processes[0].Victim || len(n.Resources) != 2 {
+			t.Fatalf("%s %q: %+v", name, det, n)
+		}
+		if (n.Processes[1].Statement == nil) != (name != "an earlier version's") || deref(n.Processes[0].RelationFrom) == "context" || strings.Contains(det, `"dl"`) {
+			t.Fatalf("%s %q: a statement or a name out of place: %+v", name, det, n.Processes[1])
+		}
+		for _, r := range n.Resources {
+			if len(r.Owners) != 1 || len(r.Waiters) != 1 {
+				t.Fatalf("%s: a lock %+v", name, r)
+			}
 		}
 	}
 	demo := parsePgDeadlock("Process 2001 waits for ShareLock on transaction 88002001; blocked by process 3000. Process 3000 waits for ShareLock on transaction 88003000; blocked by process 2001.", "update x", 2001)

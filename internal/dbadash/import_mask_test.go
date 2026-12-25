@@ -11,7 +11,9 @@ import (
 
 // TestImportBatchMasked: an imported job run's message passes the masks a collected one does (collect.ApplyTextPolicy,
 // whose credential mask runs under every query_text mode); the names and the numbers stay as DBA Dash holds them, a
-// message with no credential is kept byte for byte, and an empty mode is full.
+// message with no credential is kept byte for byte, and an empty mode is full. Under normalized and none an imported
+// history message is not stored at all (B2 of the personal data mask, the lead's form: the server's sys.messages is not
+// at hand at the import, so no template can be made - fail closed), the row's other columns as DBA Dash holds them.
 func TestImportBatchMasked(t *testing.T) {
 	for i, mode := range []string{"", "full", "normalized", "none"} {
 		tok := func(k int) string { return fmt.Sprintf("tk%d%d%x", i, k, time.Now().UnixNano()) }
@@ -25,6 +27,15 @@ func TestImportBatchMasked(t *testing.T) {
 			{"at": "2026-11-15T10:00:01Z", "history_id": int64(8), "job_name": "nightly load", "step_name": "load", "step_id": int64(2), "message": plain},
 		}
 		maskBatch(batch, mode)
+		if mode == "normalized" || mode == "none" {
+			if batch[0]["message"] != nil || batch[1]["message"] != nil {
+				t.Errorf("mode %q: an imported history message is stored: %q, %q", mode, batch[0]["message"], batch[1]["message"])
+			}
+			if batch[0]["job_name"] != "nightly load" || batch[0]["step_name"] != "load" || batch[0]["history_id"] != int64(7) || batch[0]["step_id"] != int64(1) {
+				t.Errorf("mode %q: the row's other columns changed: %v", mode, batch[0])
+			}
+			continue
+		}
 		got, _ := batch[0]["message"].(string)
 		for _, s := range []string{t1, t2, t3} {
 			if strings.Contains(got, s) {

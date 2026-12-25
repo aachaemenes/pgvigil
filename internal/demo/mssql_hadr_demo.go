@@ -162,7 +162,8 @@ func (g *Gen) mssqlJobsDemoRows(t time.Time) []Row {
 		r := Row{"kind": "job", "job_id": j.id, "name": j.name, "enabled": 1, "category": "Database Maintenance", "owner": "sa",
 			"schedules": 1, "enabled_schedules": 1, "schedule_names": j.sched, "next_run_utc": z(last.Add(every)),
 			"last_outcome": outcome, "last_run_utc": z(last), "last_duration_s": j.durS, "last_message": msg,
-			"start_step_id": 1, "notify_level_email": 2, "notify_email_operator": "DBA team", "notify_level_eventlog": 2, "delete_level": 0}
+			"start_step_id": 1, "notify_level_email": 2, "notify_email_operator": "DBA team", "notify_level_eventlog": 2, "delete_level": 0,
+			"text_setting": "full"} // the generator keeps each step's command whole: the version track compares it (0741 4d)
 		// the schedule in words: the backups' start moved a day before the anchor
 		runs := "every day at " + fmt.Sprintf("%02d:%02d", j.hour, j.min)
 		if j.hour < 0 {

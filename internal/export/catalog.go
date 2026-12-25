@@ -47,6 +47,8 @@ type Table struct {
 	AuditRows string
 	Drop      []Dropped // columns that never leave
 	Why       string    // LeftOut: the reason
+	// Words: a column's meaning the manifest's column note says (a NULL that is not a value, a figure's unit)
+	Words map[string]string
 }
 
 // Dropped is a column left behind and why.
@@ -69,6 +71,7 @@ const (
 	dropReply   = "a mail server's reply: it can quote the address it refused"
 	dropText    = "statement, plan or log text: carried only with export.carry: [text]"
 	dropAudit   = "who did what, or a grant: carried only with export.carry: [audit]"
+	dropNames   = "a held failed sign-in's user and database names as typed: shown only through the instance's query_text policy, never exported"
 	rowsAudit   = "carried only with export.carry: [audit]"
 )
 
@@ -82,6 +85,14 @@ func (t Table) text(cols ...string) Table  { t.Text = cols; return t }
 func (t Table) audit(cols ...string) Table { t.Audit = cols; return t }
 func (t Table) auditRows(p string) Table   { t.AuditRows = p; return t }
 func (t Table) drop(col, why string) Table { t.Drop = append(t.Drop, Dropped{col, why}); return t }
+func (t Table) words(col, w string) Table {
+	m := map[string]string{col: w}
+	for k, v := range t.Words {
+		m[k] = v
+	}
+	t.Words = m
+	return t
+}
 
 // tables is the map, in name order. A table of the schema it does not name stops every run (Resolve): a new
 // migration's table is classed here from a read of how it is written.
@@ -94,7 +105,8 @@ var tables = []Table{
 	state("acl_schemas").carry(CarryAudit),
 	state("action_doors"),
 	state("action_kinds"),
-	window("action_requests", "asked_at").carry(CarryAudit).text("outcome"),
+	window("action_requests", "asked_at").carry(CarryAudit).text("outcome").
+		words("rows_out", "on a request that ran (done or failed), NULL = not shown: the run's result was withheld by the instance's query_text policy (never a count of 0; the run's audit row keeps its count); a request that did not run (waiting, running, cancelled, expired, lost) has none"),
 	window("actions_log", "at").carry(CarryAudit).text("statement", "server_message"),
 	window("activity_sample", "snapshot_at").audit("usename", "client"),
 	window("activity_summary", "snapshot_at"),
@@ -111,7 +123,7 @@ var tables = []Table{
 	out("alert_channel_quota", whyMark),
 	state("alert_channels").drop("destination", dropAddress),
 	state("alert_dismissals").audit("created_by", "client", "ended_by"),
-	state("alert_held").text("detail"),
+	state("alert_held").text("detail").drop("held_users", dropNames).drop("held_dbs", dropNames),
 	window("alert_log", "snapshot_at").drop("destination", dropAddress).drop("error", dropReply),
 	state("alert_rule_baseline"),
 	state("alert_rule_fired"),
@@ -218,6 +230,8 @@ var tables = []Table{
 	state("investigations").carry(CarryAudit).drop("claim_hash", dropToken),
 	window("iostats", "snapshot_at"),
 	state("job_exclusions").audit("created_by", "client", "ended_by"),
+	state("job_exclusions_read"),
+	state("job_read_baseline"),
 	window("job_runs", "start_time").text("command", "return_message"),
 	out("job_stats_defer", whyMark),
 	out("job_stats_dirty", whyMark),

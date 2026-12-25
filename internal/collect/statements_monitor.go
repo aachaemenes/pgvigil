@@ -35,7 +35,8 @@ func (statementsMonitorCollector) Applies(info platform.Info) (bool, string) {
 }
 
 // statementsMonitorSQL: %[1]s the schema, %[2]s..%[5]s the IO time columns of this pg_stat_monitor version,
-// %[6]s the WAL bytes column, %[7]s the masked query text, %[8]s the finished-bucket filter.
+// %[6]s the WAL bytes column, %[7]s the masked query text, %[8]s the finished-bucket filter,
+// %[9]s the row's error level: the view keeps refused statements too, with the text as it was sent.
 const statementsMonitorSQL = `
 SELECT 'bucket'                       AS kind,
        m.bucket_start_time            AS bucket_start,
@@ -56,7 +57,7 @@ SELECT 'bucket'                       AS kind,
        sum(%[4]s)                     AS temp_read_ms,
        sum(%[5]s)                     AS temp_write_ms,
        sum(%[6]s)                     AS wal_bytes,
-       max(%[7]s)                     AS query
+       max(CASE WHEN coalesce(%[9]s, 0) = 0 THEN %[7]s END) AS query -- not a refused statement's: no parser read it
   FROM %[1]s.pg_stat_monitor m
  WHERE m.queryid IS NOT NULL AND m.dbid IS NOT NULL AND m.userid IS NOT NULL %[8]s
  GROUP BY m.bucket_start_time, m.dbid, m.userid, m.queryid, m.toplevel`
@@ -87,10 +88,14 @@ func (statementsMonitorCollector) Run(ctx context.Context, conn *pgx.Conn, _ pla
 		return nil, fmt.Errorf("pg_stat_monitor before 2.0 is not supported (no bucket_done column): %w", ErrSkip)
 	}
 	done := "AND m.bucket_done"
+	elevel := "m.elevel"
+	if !cols["elevel"] {
+		elevel = "1" // no word on which statements failed: no text
+	}
 	q := fmt.Sprintf(statementsMonitorSQL, quoteIdent(schema),
 		pick("shared_blk_read_time", "blk_read_time"), pick("shared_blk_write_time", "blk_write_time"),
 		pick("temp_blk_read_time"), pick("temp_blk_write_time"), pick("wal_bytes"),
-		maskSQL(fmt.Sprintf("left(m.query, %d)", statementsTextMax)), done)
+		maskSQL(fmt.Sprintf("left(m.query, %d)", statementsTextMax)), done, elevel)
 	rows, err := conn.Query(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("pg_stat_monitor: %w", err)

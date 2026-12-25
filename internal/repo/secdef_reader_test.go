@@ -19,20 +19,35 @@ import (
 // branch takes no reader grant back - and it answers one bigint position, STABLE, no write, from mssql_jobs_cursor,
 // mssql_qs_store and mssql_qs_plan, tables the reader SELECTs anyway: 0083; found by reportrole-g1). A new one fails
 // here until it is read and listed with its reason; the list holds signatures, so a new overload of a listed name
-// (admin_inventory(text)) fails too. Needs a migrated repository:
-// PGVIGIL_REPO_TEST_DSN.
+// (admin_inventory(text)) fails too. Migrates its repository first: PGVIGIL_REPO_TEST_DSN.
 func TestReaderRunsNoOtherSecurityDefiner(t *testing.T) {
 	dsn := os.Getenv("PGVIGIL_REPO_TEST_DSN")
 	if dsn == "" {
 		t.Skip("PGVIGIL_REPO_TEST_DSN is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	// the store is migrated here, not by the tests before this one: run alone on a fresh database, it reads what a
+	// migrate leaves
+	r, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.Migrate(ctx); err != nil {
+		t.Fatalf("premise - migrate: %v", err)
+	}
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	// apply_roles() runs once more first: every migrate ends with it, and a function a file makes after an earlier
+	// run of it is granted to the reader only at the next one - so the store is read as the next migrate leaves it,
+	// never as the order of the tests before this one left it
+	if _, err := conn.Exec(ctx, `SELECT pgvigil.apply_roles()`); err != nil {
+		t.Fatalf("premise - apply_roles(): %v", err)
+	}
 	// read and listed with REPORT ROLE, 206 and 310 together: alert_contact_routes (0136) checks
 	// session_user - a member of pgvigil_alerter or the schema's owner, else 'is not the alert sender' - and the report
 	// login is refused when it is a member of any role but pgvigil_reader (reportrole.go storeCheckSQL), so a report

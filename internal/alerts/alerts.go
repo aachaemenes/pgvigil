@@ -976,34 +976,8 @@ func Pass(ctx context.Context, pool *pgxpool.Pool, chs []Channel, now time.Time,
 	if _, err := conn.Exec(ctx, `SELECT pgvigil.alert_mark($1, $2::jsonb)`, now, string(pay)); err != nil {
 		return res, nil, err
 	}
-	rows, err := conn.Query(ctx, `SELECT channel, event, finding_key, instance_id, instance, severity, source, setting, value,
-	       detail, suggested, finding_at, first_sent_at, send_count FROM pgvigil.alert_due($1, $2::jsonb)`, now, string(pay))
+	owed, order, err := owedRead(ctx, conn, now, string(pay))
 	if err != nil {
-		return res, nil, err
-	}
-	owed := map[string][]Alert{}
-	var order []string
-	for rows.Next() {
-		var ch string
-		var a Alert
-		var inst, src, set, val, det, sug *string
-		if err := rows.Scan(&ch, &a.Event, &a.FindingKey, &a.InstanceID, &inst, &a.Severity, &src, &set, &val, &det, &sug,
-			&a.FindingAt, &a.FirstSentAt, &a.SentBefore); err != nil {
-			rows.Close()
-			return res, nil, err
-		}
-		a.Instance, a.Source, a.Setting, a.Value, a.Detail, a.Suggested = str(inst), str(src), str(set), str(val), str(det), str(sug)
-		// TEXT-NOW: a finding that quotes a statement is sent under its instance's query_text policy now, not as the text
-		// was stored (internal/textnow); the record keeps what was sent
-		a.Value, a.Detail = textnow.Finding(a.Setting, a.Value, a.Detail, policyOf(a.Instance))
-		a.FindingAt, a.FirstSentAt = utc(a.FindingAt), utc(a.FirstSentAt)
-		if _, ok := owed[ch]; !ok {
-			order = append(order, ch)
-		}
-		owed[ch] = append(owed[ch], a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return res, nil, err
 	}
 	var anchors bool // task 403b K4 (0154): attachment is on this repository
@@ -1215,7 +1189,8 @@ func attachedLines(ctx context.Context, conn *pgxpool.Conn, channel string, owed
 // failure. It returns an error only when the repository failed.
 func (c *Channel) attachedNotices(ctx context.Context, conn *pgxpool.Conn, th threader, now time.Time, res *Result) error {
 	rows, err := conn.Query(ctx, `SELECT d.finding_key, d.instance_id, coalesce(d.instance_name, ''), coalesce(d.severity, 'warning'),
-	       coalesce(d.source, ''), coalesce(d.setting, ''), coalesce(d.value, ''), coalesce(d.detail, ''), t.ts
+	       coalesce(d.source, ''), coalesce(d.setting, ''), coalesce(d.value, ''), coalesce(d.detail, ''), t.ts,
+	       d.held_users, d.held_dbs
 	  FROM pgvigil.alert_held d
 	  JOIN pgvigil.alert_threads t
 	    ON t.channel = d.channel AND t.finding_key = d.anchor_key AND t.first_sent_at = d.anchor_first_sent_at AND t.slack_channel = $2
@@ -1225,13 +1200,15 @@ func (c *Channel) attachedNotices(ctx context.Context, conn *pgxpool.Conn, th th
 		return err
 	}
 	type notice struct {
-		a  Alert
-		ts string
+		a          Alert
+		ts         string
+		users, dbs []string
 	}
 	var ns []notice
 	for rows.Next() {
 		var n notice
-		if err := rows.Scan(&n.a.FindingKey, &n.a.InstanceID, &n.a.Instance, &n.a.Severity, &n.a.Source, &n.a.Setting, &n.a.Value, &n.a.Detail, &n.ts); err != nil {
+		if err := rows.Scan(&n.a.FindingKey, &n.a.InstanceID, &n.a.Instance, &n.a.Severity, &n.a.Source, &n.a.Setting, &n.a.Value, &n.a.Detail, &n.ts,
+			&n.users, &n.dbs); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1241,6 +1218,19 @@ func (c *Channel) attachedNotices(ctx context.Context, conn *pgxpool.Conn, th th
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	// a failed sign-ins finding's held detail stores the marks and the held row its lines' names apart (alert_mark,
+	// 0761); the reply is a send, so it shows them as the digest does (held_detail_shown, the instance's policy now).
+	// A row with no names (held before 0761) shows its stored detail, the marks.
+	for i := range ns {
+		n := &ns[i]
+		if !auditRuleFinding(n.a) || n.users == nil {
+			continue
+		}
+		if err := conn.QueryRow(ctx, `SELECT pgvigil.held_detail_shown($1, $2, $3, $4, $5, '{}'::int[])`,
+			*n.a.InstanceID, n.a.Detail, n.users, n.dbs, fullAt(n.a.Instance)).Scan(&n.a.Detail); err != nil {
+			return err
+		}
 	}
 	var done []string
 	for _, n := range ns {
@@ -1576,6 +1566,106 @@ func policyOf(name string) string {
 		return (*p)(name)
 	}
 	return "full"
+}
+
+// auditRuleFinding says whether an alert is an audit rule's finding of an instance (pgaudit_findings' 'audit rule:'
+// arm), whose detail pgaudit_detail_shown may rebuild with a failed sign-ins rule's names.
+func auditRuleFinding(a Alert) bool {
+	return a.Source == "pgvigil pgaudit" && strings.HasPrefix(a.Setting, "audit rule: ") && a.InstanceID != nil
+}
+
+// owedRead is the alert pass's read of what is owed (alert_due, after alert_mark), by channel in the order first
+// seen. A failed sign-ins finding's detail stores the marks; its names are put back by the read rule
+// (pgaudit_detail_shown, auditRuleFinding's three tests) inside alert_due's own statement - one snapshot and one now()
+// for the finding and the hits its names come from - with the instance's policy now: typed under full, a held name or
+// its mark otherwise. A pass that holds no policy keeps the marks (fullNow names no instance).
+func owedRead(ctx context.Context, conn *pgxpool.Conn, now time.Time, pay string) (map[string][]Alert, []string, error) {
+	full, err := fullNow(ctx, conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := conn.Query(ctx, `SELECT channel, event, finding_key, instance_id, instance, severity, source, setting, value,
+	       CASE WHEN source = 'pgvigil pgaudit' AND setting LIKE 'audit rule: %' AND instance_id IS NOT NULL
+	            THEN pgvigil.pgaudit_detail_shown(instance_id, source, setting, detail, coalesce(instance = ANY($3::text[]), false), '{}'::int[])
+	            ELSE detail END,
+	       suggested, finding_at, first_sent_at, send_count FROM pgvigil.alert_due($1, $2::jsonb)`, now, pay, full)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	owed := map[string][]Alert{}
+	var order []string
+	for rows.Next() {
+		var ch string
+		var a Alert
+		var inst, src, set, val, det, sug *string
+		if err := rows.Scan(&ch, &a.Event, &a.FindingKey, &a.InstanceID, &inst, &a.Severity, &src, &set, &val, &det, &sug,
+			&a.FindingAt, &a.FirstSentAt, &a.SentBefore); err != nil {
+			return nil, nil, err
+		}
+		a.Instance, a.Source, a.Setting, a.Value, a.Detail, a.Suggested = str(inst), str(src), str(set), str(val), str(det), str(sug)
+		// TEXT-NOW: a finding that quotes a statement is sent under its instance's query_text policy now, not as the text
+		// was stored (internal/textnow); the record keeps what was sent
+		a.Value, a.Detail = textnow.Finding(a.Setting, a.Value, a.Detail, policyOf(a.Instance), engineOf(a.Instance))
+		a.FindingAt, a.FirstSentAt = utc(a.FindingAt), utc(a.FirstSentAt)
+		if _, ok := owed[ch]; !ok {
+			order = append(order, ch)
+		}
+		owed[ch] = append(owed[ch], a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return owed, order, nil
+}
+
+// fullNow is the instances whose policy is full now (fullAt), by name: none when the pass holds no policy.
+func fullNow(ctx context.Context, conn *pgxpool.Conn) ([]string, error) {
+	full := []string{}
+	if textPolicy.Load() == nil {
+		return full, nil
+	}
+	rows, err := conn.Query(ctx, `SELECT name FROM pgvigil.instances`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		if fullAt(n) {
+			full = append(full, n)
+		}
+	}
+	return full, rows.Err()
+}
+
+// fullAt says whether an instance's policy is full now; a pass that holds no policy says no (a failed login's name is
+// shown only where the policy is known to be full).
+func fullAt(name string) bool {
+	p := textPolicy.Load()
+	return p != nil && (*p)(name) == "full"
+}
+
+// textEngine is each instance's engine by its name, set beside textPolicy by the same processes: a statement a finding
+// quotes is normalized by its own engine's rules. Unset or unknown = "" (collect.NormalizeSQL's stricter rules).
+var textEngine atomic.Pointer[func(string) string]
+
+// SetTextEngine sets the engines the sends' normalizing follows.
+func SetTextEngine(f func(instance string) string) { textEngine.Store(&f) }
+
+// EngineOfConfig is a configuration file's engines by instance name (an instance it does not name: "").
+func EngineOfConfig(byName map[string]string) func(string) string {
+	return func(name string) string { return byName[name] }
+}
+
+func engineOf(name string) string {
+	if p := textEngine.Load(); p != nil {
+		return (*p)(name)
+	}
+	return ""
 }
 
 // ---- the commands ---------------------------------------------------------------------------------------------

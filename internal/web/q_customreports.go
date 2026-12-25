@@ -39,6 +39,7 @@ package web
 // Server, SELECT * FROM schema.name(p => @p) on PostgreSQL and the store.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -339,6 +340,9 @@ type instanceRun struct {
 	// a community procedure looked at this server and said no in its own words (q_community.go declines): the
 	// outcome stays failed (the statement reached the server), the page draws a note instead of an error box
 	Declined bool `json:"declined,omitempty"`
+	// Withheld: the instance's query_text policy keeps no part of this tool's result (censusWithheld): the sentence the
+	// page draws in place of the result, never an empty grid
+	Withheld string `json:"withheld,omitempty"`
 	// AtSetCap: the batch returned more result sets than a run keeps (maxSets): the ones after it were not read
 	AtSetCap   bool        `json:"at_set_cap,omitempty"`
 	DurationMS int         `json:"duration_ms"`
@@ -349,6 +353,28 @@ type instanceRun struct {
 	// repository), and the inventory generation its door set was built from - the audit row names both
 	Door    string `json:"-"`
 	DoorGen int64  `json:"-"`
+}
+
+// MarshalJSON: a run whose result the instance's policy withholds (Withheld, censusRun) sends no row count - not shown,
+// never zero - so the page draws no '0 rows' line above the sentence; any other run as its fields say.
+// Written without HTML escaping, as the replies' own encoder writes: json.Marshal would write every '<' and '>' of a
+// cell as its six-character Unicode escape, and a masked value such as '-P <masked>' would no longer read as written.
+func (run instanceRun) MarshalJSON() ([]byte, error) {
+	type plain instanceRun // its fields without this method
+	var v any = plain(run)
+	if run.Withheld != "" {
+		v = struct {
+			plain
+			Rows *int `json:"rows,omitempty"` // shadows the embedded count: nil, so omitted
+		}{plain: plain(run)}
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 // audit adds the run's door to its audit row (custom_report_log door, door_generation: 0131): the door it used, and

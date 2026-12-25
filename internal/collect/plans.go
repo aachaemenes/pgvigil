@@ -1,7 +1,9 @@
 package collect
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -184,7 +186,7 @@ func MaskPlan(r *plans.Row, mode string) bool { return plans.Mask(r, mode, norma
 // the instance's query-text policy (none keeps no plan). Any other collection, or a log batch without plan events,
 // gives nil. The log row itself stays a log_events row of kind plan (its text follows the text policy).
 func planRowsFromLog(collection string, rows []Row, mode string) []Row {
-	if collection != "logs" && collection != "serverlog" {
+	if collection != "logs" && collection != "serverlog" || !LiveTextKept(config.EnginePostgres, mode) {
 		return nil
 	}
 	var out []Row
@@ -211,10 +213,52 @@ func planRowsFromLog(collection string, rows []Row, mode string) []Row {
 		if !ok || !plans.Mask(&pr, mode, normalizeSQL) {
 			continue
 		}
-		// the credential mask under every policy (task 415): the plan's query, its text and every string of its JSON
-		m := pr.Map()
-		maskRowCredentials(m)
-		out = append(out, m)
+		maskPlanPasswords(&pr)
+		if ek, _ := row["event_key"].(string); ek != "" {
+			pr.PlanKey = string(plans.AutoExplain) + ":" + ek // the log entry's own: two plans of one second stay two
+		}
+		out = append(out, pr.Map())
 	}
 	return out
+}
+
+// jsonPlain is v as JSON with <, > and & as they are.
+func jsonPlain(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	err := e.Encode(v)
+	return bytes.TrimSpace(b.Bytes()), err
+}
+
+// maskPlanPasswords is the log's credential mask over a plan under full: its query, its text and every string of its JSON
+// form, each apart and only once the plan is read, so no mask takes a quote the reader counts. The key is made again from
+// what is stored.
+func maskPlanPasswords(r *plans.Row) {
+	r.Query = maskLogText(r.Query)
+	changed := false
+	if r.Plan != nil {
+		var v any
+		d := json.NewDecoder(bytes.NewReader(r.Plan))
+		d.UseNumber() // a query identifier keeps its last digits
+		if err := d.Decode(&v); err == nil {
+			masked := maskAnyWith(v, func(s string) string {
+				m := maskLogText(s)
+				changed = changed || m != s
+				return m
+			})
+			if b, err := jsonPlain(masked); err == nil && changed {
+				r.Plan = b
+			}
+		}
+	}
+	switch {
+	case r.Format != "json":
+		r.PlanText = maskLogText(r.PlanText)
+	case changed:
+		r.PlanText = string(r.Plan) // the text stays JSON
+	case r.Plan == nil:
+		r.PlanText = maskLogText(r.PlanText)
+	}
+	r.Rekey()
 }

@@ -281,6 +281,14 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 	// are imported BEFORE the log batch: the batch carries the reader's cursor, so a failed plans import leaves the
 	// cursor where it was and the next run reads the same lines again (import_plans is idempotent on the plan key).
 	var imp Result // the run's import time and, when a write fails, its outcome (B6g-1, N27)
+	// an event's user and database (failedlogin.go): the split of a '%u@%d' span by the names the instance holds, and
+	// a failed login's names under normalized and none - a held name, else its mark; one call to the store for the
+	// read, before the plan rows are made from these rows and before the text policy
+	if name == "logs" || name == "serverlog" {
+		if err := FailedLoginNames(ctx, r, instanceID, rows, in.QueryText); err != nil {
+			log.Warn(name+": the store did not say which names this instance holds, so each failed login's user and database of this read is stored as its mark under normalized and none, and a span's split is its first '@'", "instance", in.Name, "err", err)
+		}
+	}
 	if extra := planRowsFromLog(name, rows, in.QueryText); len(extra) > 0 {
 		if err := imp.TimedImport(func() error { return r.Import(ctx, instanceID, "plans", start, extra) }); err != nil {
 			_ = r.LogCollectionStage(ctx, instanceID, name, start, time.Since(start), "error", err.Error(), "import")
@@ -288,7 +296,21 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 				Outcome: imp.Outcome, Import: imp.Import, Imported: true}
 		}
 	}
+	// F8's road: a job's and a run's command as read is matched against the instance's live command exclusions before
+	// the text policy below cuts it, and the ids ride the rows for import_jobs (0741). An unread list leaves the rows
+	// with no result key, so the store keeps each job's and run's last result (the design's M6), said in the log; the
+	// jobs import goes on.
+	if name == "jobs" {
+		if ex, err := r.JobCommandExclusions(ctx, instanceID); err != nil {
+			log.Warn("jobs: the command exclusions were not read, so each job keeps the command exclusions its last read matched", "instance", in.Name, "err", err)
+		} else {
+			matchJobCommands(rows, ex)
+			rows = append(rows, exclusionsRead(ex)) // the ids it matched against: the exclusions' applied state (0741 4c)
+		}
+	}
+	dropLiveText(name, rows, in.QueryText)
 	applyTextPolicy(rows, in.QueryText)
+	applyJobTextPolicy(rows, in.QueryText) // pg_cron's and pgAgent's commands, after the match (jobs_textpolicy.go)
 	// a collector's note (kind collector_note: a part it does not read on this platform) goes to the collection's log,
 	// never to the import
 	var notes []string

@@ -800,7 +800,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	// each check runs alone: one that fails or times out becomes its own row, the rest still show
 	// check_group names the check that produced the row: the fleet Summary grid colours one cell per group
-	out := &table{Columns: []string{"severity", "instance", "instance_id", "check_name", "object", "at", "detail", "check_group"}, Rows: [][]any{}}
+	out := &table{Columns: append([]string(nil), overviewColumns...), Rows: [][]any{}}
 	names := map[int32]string{}
 	if t, err := s.query(r.Context(), `SELECT instance_id, name FROM pgvigil.instances`); err == nil {
 		for _, row := range t.Rows {
@@ -892,7 +892,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, nil, err)
 		return
 	}
-	out.Chains, err = s.query(ctx, `SELECT * FROM pgvigil.blocking_chains($1, $2) ORDER BY head_pid, depth, pid /* text: head_query=stmt, waiter_query=stmt */`, id, *snap)
+	out.Chains, err = s.query(ctx, `SELECT * FROM pgvigil.blocking_chains($1, $2) ORDER BY head_pid, depth, pid /* text: head_query=livestmt, waiter_query=livestmt */`, id, *snap)
 	s.reply(w, r, out, err)
 }
 
@@ -1011,7 +1011,12 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		id = &n
 	}
-	t, err := s.query(r.Context(), sqlFindings, id)
+	allFull, full, err := s.failedLoginArgs(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	t, err := s.query(r.Context(), sqlFindings, id, allFull, full)
 	s.reply(w, r, t, err)
 }
 
@@ -1053,7 +1058,7 @@ func (s *Server) slow(w http.ResponseWriter, r *http.Request) {
 			*f.dst = &val
 		}
 	}
-	t, err := s.query(r.Context(), `SELECT * FROM pgvigil.long_runs_in_window($1, $2, $3, $4, $5, $6, $7, $8, 200) /* text: query=stmt */`,
+	t, err := s.query(r.Context(), `SELECT * FROM pgvigil.long_runs_in_window($1, $2, $3, $4, $5, $6, $7, $8, 200) /* text: query=livestmt */`,
 		id, from, to, minSecs, state, user, db, app)
 	s.reply(w, r, t, err)
 }
@@ -1217,9 +1222,14 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		}
 		kind = &v
 	}
+	eventArgs, err := s.withFailedLoginArgs(r, []any{id, from, to, kind})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	s.multi(w, r, []part{
 		{"counts", sqlLogCounts, []any{id, from, to}},
-		{"events", sqlLogEvents, []any{id, from, to, kind}},
+		{"events", sqlLogEvents, eventArgs},
 	})
 }
 

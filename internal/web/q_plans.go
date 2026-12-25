@@ -69,7 +69,7 @@ var shapeKeyRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // sqlPlansList: an instance's plans in the window (or every plan of one statement, any age), with their rule hits.
 const sqlPlansList = `
-SELECT p.plan_id, p.source, p.captured_at, p.first_seen, p.queryid, p.datname, p.usename, p.duration_ms, p.calls, p.total_ms,
+SELECT p.plan_id, p.source, p.source AS "@pgsrc", p.captured_at, p.first_seen, p.queryid, p.datname, p.usename, p.duration_ms, p.calls, p.total_ms,
        p.analyzed, p.format AS "format@pgfmt", left(coalesce(p.query, st.query, ''), 300) AS "query@pgq", p.plan_note,
        (SELECT count(*) FROM pgvigil.plan_rules(p.plan)) AS hits,
        (SELECT string_agg(DISTINCT r.rule, ', ') FROM pgvigil.plan_rules(p.plan) r) AS rules
@@ -83,7 +83,7 @@ SELECT p.plan_id, p.source, p.captured_at, p.first_seen, p.queryid, p.datname, p
  LIMIT 200`
 
 const sqlPlanOne = `
-SELECT p.plan_id, p.instance_id AS "instance_id@inst", i.name AS instance, p.source, p.captured_at, p.first_seen, p.queryid, p.planid, p.datname, p.usename,
+SELECT p.plan_id, p.instance_id AS "instance_id@inst", i.name AS instance, p.source, p.source AS "@pgsrc", p.captured_at, p.first_seen, p.queryid, p.planid, p.datname, p.usename,
        coalesce(p.query, (SELECT t.query FROM pgvigil.statement_text t WHERE t.instance_id = p.instance_id AND t.queryid = p.queryid LIMIT 1)) AS "query@pgq",
        p.duration_ms, p.calls, p.total_ms, p.analyzed, p.format AS "format@pgfmt", p.plan_text AS "plan_text@pgplantext", p.plan_note, p.shape_key,
        (p.plan->>'Planning Time')::float8 AS planning_ms, (p.plan->>'Execution Time')::float8 AS execution_ms
@@ -419,11 +419,14 @@ func (s *Server) planForSuggest(ctx context.Context, planID, instance, queryid, 
 	if err != nil {
 		return nil, err
 	}
-	v := tr.row(p.InstanceID, []string{"pgq", "pgplan"}, []any{deref0(p.Query), p.Plan})
+	v := tr.row(p.InstanceID, []string{"pgq", "pgplan", "pgsrc"}, []any{deref0(p.Query), p.Plan, p.Source})
 	pl, _ := v[1].(string)
 	if pl == "" {
 		if tr.policy(p.InstanceID, true) == "none" {
 			return nil, errTextNone
+		}
+		if p.Source == string(plans.AutoExplain) {
+			return nil, errTextLogPlan
 		}
 		return nil, pgx.ErrNoRows
 	}
@@ -474,8 +477,8 @@ func (s *Server) PlanSuggest(w http.ResponseWriter, r *http.Request) {
 		inst, qid, db = id, n, d
 	}
 	p, err := s.planForSuggest(r.Context(), planID, inst, qid, db)
-	if errors.Is(err, errTextNone) {
-		s.reply(w, r, map[string]any{"plan_id": nil, "suggestions": []plans.Suggestion{}, "skipped": []plans.Skipped{}, "note": textNoneWords}, nil)
+	if errors.Is(err, errTextNone) || errors.Is(err, errTextLogPlan) {
+		s.reply(w, r, map[string]any{"plan_id": nil, "suggestions": []plans.Suggestion{}, "skipped": []plans.Skipped{}, "note": err.Error()}, nil)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -20,7 +20,7 @@ func TestDBADashStatement(t *testing.T) {
 	if got := dbadashStatement("full", st); got != st {
 		t.Errorf("full: %q", got)
 	}
-	if got := dbadashStatement("normalized", st); got != "CREATE LOGIN app WITH PASSWORD = ?; SELECT ?" {
+	if got := dbadashStatement("normalized", st); got != "CREATE LOGIN app WITH PASSWORD = ?" { // read up to the mask
 		t.Errorf("normalized: %q", got)
 	}
 	for _, m := range []string{"none", "", "a word no policy has"} {

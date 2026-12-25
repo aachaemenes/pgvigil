@@ -86,7 +86,7 @@ function incomplete(p: Picks): string {
   return '';
 }
 
-const statusWords: Record<string, string> = { same: 'same', different: 'different', 'only a': 'only in A', 'only b': 'only in B' };
+const statusWords: Record<string, string> = { same: 'same', different: 'different', 'only a': 'only in A', 'only b': 'only in B', 'not compared': 'not compared' };
 const statusCell = (v: unknown) => v === 'same' ? 'same' : badge(statusWords[String(v)] ?? String(v ?? ''), 'warn');
 // the counts of a section in words: the differences by status, and the identical rows when they were asked for
 const countsText = (t: Table | null | undefined): string => {
@@ -94,7 +94,8 @@ const countsText = (t: Table | null | undefined): string => {
   const diff = n('different') + n('only a') + n('only b');
   return `${fmtNum(diff)} difference(s)`
     + (diff ? ` (${fmtNum(n('different'))} different, ${fmtNum(n('only a'))} only in A, ${fmtNum(n('only b'))} only in B)` : '')
-    + (n('same') ? `; ${fmtNum(n('same'))} the same` : '');
+    + (n('same') ? `; ${fmtNum(n('same'))} the same` : '')
+    + (n('not compared') ? `; ${fmtNum(n('not compared'))} not compared (a command the two sides did not keep under one setting)` : '');
 };
 // a long text behind a one-line summary (a definition, a command)
 function longText(v: unknown): string | Node {
@@ -137,11 +138,13 @@ function settingsBlock(d: Record<string, Table | null>, engine: string, note: st
 
 function jobsBlock(d: Record<string, Table | null>, note: string): HTMLElement {
   const fields = (v: unknown): string | Node => {
-    const list = (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v) : []) as { field: string; a: unknown; b: unknown }[];
+    const list = (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v) : []) as { field: string; a: unknown; b: unknown; info?: string }[];
     if (!list.length) return '';
     const t = el('table', { class: 'props' });
     t.append(el('tr', {}, el('th', { scope: 'col' }, 'field'), el('th', { scope: 'col' }, 'A'), el('th', { scope: 'col' }, 'B')));
-    for (const f of list) t.append(el('tr', {}, el('th', { scope: 'row' }, f.field), el('td', {}, f.a == null ? '(none)' : longText(f.a)), el('td', {}, f.b == null ? '(none)' : longText(f.b))));
+    // an entry with words and no sides (a command not compared, or compared by its shape) is said across both columns
+    for (const f of list) t.append(f.info != null ? el('tr', {}, el('th', { scope: 'row' }, f.field), el('td', { colspan: '2' }, String(f.info)))
+      : el('tr', {}, el('th', { scope: 'row' }, f.field), el('td', {}, f.a == null ? '(none)' : longText(f.a)), el('td', {}, f.b == null ? '(none)' : longText(f.b))));
     return t;
   };
   const cols: Col[] = [

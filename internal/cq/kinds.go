@@ -234,7 +234,10 @@ type End struct {
 	Refusal string
 	Result  any
 	Rows    int
-	Audit   func(ctx context.Context, tx pgx.Tx) error
+	// Withheld: the run's result was withheld by the instance's policy (a community tool the census does not class),
+	// so its end sends no count - "rows" null, 0200's rows_out NULL, 'not shown' - while its audit row keeps the real one
+	Withheld bool
+	Audit    func(ctx context.Context, tx pgx.Tx) error
 }
 
 // Door is one door of a kind on one instance: Name "" is the kind's own; a name is a tool or a job (ST4's lists).

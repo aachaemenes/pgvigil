@@ -34,21 +34,32 @@ func Mask(r *Row, mode string, normalize func(string) string) (ok bool) {
 	if r.Query != "" {
 		r.Query = normalize(r.Query)
 	}
-	if r.Format == "text" {
-		lines := strings.Split(r.PlanText, "\n")
-		for i, l := range lines {
-			body := strings.TrimLeft(l, " ")
-			if strings.HasPrefix(body, "->") || isNodeLine(body) {
-				continue
+	switch {
+	case r.Format == "text" && r.PlanText != "":
+		// a text no plan is read from (another format, a cut one) cannot be masked line by line: it is not kept
+		lines, start := planLines(r.PlanText)
+		if start < 0 {
+			r.PlanText, r.Plan = "", nil
+			return false
+		}
+		kept := lines[:0]
+		for i, l := range lines[start:] {
+			kept = append(kept, maskPlanLine(l, i == 0, normalize))
+		}
+		r.PlanText = strings.Join(kept, "\n")
+		if r.Plan != nil { // the JSON form of the masked text, with the query's
+			obj, err := ParseText(r.PlanText)
+			if err != nil {
+				return false
 			}
-			k, v, found := strings.Cut(body, ": ")
-			if found && exprKeys[k] {
-				lines[i] = l[:len(l)-len(body)] + k + ": " + normalize(v)
+			if r.Query != "" {
+				obj["Query Text"] = r.Query
+			}
+			if b, err := json.Marshal(obj); err == nil {
+				r.Plan = b
 			}
 		}
-		r.PlanText = strings.Join(lines, "\n")
-	}
-	if r.Plan != nil {
+	case r.Plan != nil:
 		var v any
 		if err := json.Unmarshal(r.Plan, &v); err == nil {
 			maskValue(v, normalize)
@@ -59,17 +70,45 @@ func Mask(r *Row, mode string, normalize func(string) string) (ok bool) {
 				}
 			}
 		}
-	} else if r.Format == "json" {
+	case r.Format == "json":
 		r.PlanText = "" // a JSON plan that did not parse cannot be masked: it is not kept
 		return false
 	}
-	if strings.HasPrefix(r.PlanKey, string(r.Source)+":") {
-		// a digest key was computed over the raw text in Build: recomputed over the masked text, so the stored row
-		// carries no hash of a literal (the query_text promise of README: not even its hash)
-		r.PlanKey = digestKey(r.Source, r.Datname, r.Query, r.PlanText, r.CapturedAt)
-	}
+	r.Rekey()
 	return true
 }
+
+// Rekey makes a digest key again: Build computed it over the raw text, and recomputed over the masked text it carries no
+// hash of a literal or a password (the query_text promise of README: not even its hash).
+func (r *Row) Rekey() {
+	if strings.HasPrefix(r.PlanKey, string(r.Source)+":") {
+		r.PlanKey = digestKey(r.Source, r.Datname, r.Query, r.PlanText, r.CapturedAt)
+	}
+}
+
+// maskPlanLine is one line of a text plan with no literal of the statement's: the root's line and a child node's (->) as
+// they are, an expression's value normalized, and an unknown property's value, an extension's or a later version's, only
+// where it quotes nothing.
+func maskPlanLine(l string, root bool, normalize func(string) string) string {
+	body := strings.TrimLeft(l, " ")
+	indent := l[:len(l)-len(body)]
+	k, v, found := strings.Cut(body, ": ")
+	switch {
+	case !strings.Contains(l, "\n") && (root || strings.HasPrefix(body, "->")):
+		return l
+	case found && exprKeys[k]:
+		return indent + k + ": " + normalize(v)
+	case found && !plainValue(k, v) && (k != "Relations" || strings.Contains(v, "'")):
+		return indent + k + ": ?"
+	case !found && !plainValue("", quotedNameRE.ReplaceAllString(body, "x")): // a target relation's line is names
+		return indent + "?"
+	}
+	return l
+}
+
+// plainValue: an unknown property's value holds no quoted text and no document. The settings a plan ran under are the
+// server's own.
+func plainValue(k, v string) bool { return k == "Settings" || !strings.ContainsAny(v, "'\"{[") }
 
 func maskValue(v any, normalize func(string) string) {
 	switch x := v.(type) {
@@ -79,14 +118,31 @@ func maskValue(v any, normalize func(string) string) {
 				x[k] = normalizeAll(e, normalize)
 				continue
 			}
-			maskValue(e, normalize)
+			if t, ok := e.(string); ok {
+				if !plainName[k] && !plainValue(k, t) {
+					x[k] = "?" // a property not in the list whose value quotes a text
+				}
+				continue
+			}
+			if k != "Settings" {
+				maskValue(e, normalize)
+			}
 		}
 	case []any:
-		for _, e := range x {
+		for i, e := range x {
+			if t, ok := e.(string); ok && !plainValue("", t) {
+				x[i] = "?"
+				continue
+			}
 			maskValue(e, normalize)
 		}
 	}
 }
+
+// plainName: the properties whose value is a name, quotes in it or not.
+var plainName = map[string]bool{"Relation Name": true, "Schema": true, "Alias": true, "Index Name": true, "Function Name": true,
+	"CTE Name": true, "Tuplestore Name": true, "Subplan Name": true, "Trigger Name": true, "Constraint Name": true, "Relation": true,
+	"Node Type": true, "Custom Plan Provider": true, "Table Function Name": true}
 
 // normalizeAll is an expression property's value with every string in it normalized, at any depth of arrays (a
 // grouping set's "Group Keys" is an array of key lists).

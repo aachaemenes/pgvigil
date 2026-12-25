@@ -83,7 +83,7 @@ const slowCounts = `
 const sqlSlowGroups = sqlSlowFilter + `
 SELECT e.grp AS value, CASE WHEN count(DISTINCT e.instance_id) = 1 THEN min(e.instance_id) END AS instance_id,
        CASE WHEN count(DISTINCT e.engine) = 1 THEN min(e.engine) END AS engine,
-       left((array_agg(e.statement ORDER BY e.statement) FILTER (WHERE e.grp IS NOT NULL AND e.statement IS NOT NULL))[1], 400) AS "example@stmt",
+       left((array_agg(e.statement ORDER BY e.statement) FILTER (WHERE e.grp IS NOT NULL AND e.statement IS NOT NULL))[1], 400) AS "example@livestmt",
        (array_agg(e.instance_id ORDER BY e.statement) FILTER (WHERE e.grp IS NOT NULL AND e.statement IS NOT NULL))[1] AS "@inst",` + slowCounts + `
   FROM e
  GROUP BY e.grp
@@ -122,7 +122,7 @@ SELECT t.instance_id AS "instance_id@inst", t.instance, t.engine, t.database_nam
        t.logical_reads, t.physical_reads, t.writes, t.row_count, t.user_name, t.client,
        coalesce(t.application, a.application_name) AS application,
        CASE WHEN t.application IS NULL AND a.application_name IS NOT NULL THEN 'sample' END AS application_from,
-       t.result, t.failed, t.session_id, left(t.statement, 4000) AS "statement@stmt", t.shape_key
+       t.result, t.failed, t.session_id, left(t.statement, 4000) AS "statement@livestmt", t.shape_key
   FROM top t
   LEFT JOIN LATERAL (
     SELECT s.application_name

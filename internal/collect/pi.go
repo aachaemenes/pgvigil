@@ -137,8 +137,8 @@ func (c piCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info platf
 			since = t
 		}
 	}
-	// under the none policy every text is dropped before the import: the calls that fetch it are not made
-	return piRows(ctx, api, in.AWS.Profile+"|"+in.AWS.Region, id, time.Now(), piOpts{since: since, wantText: in.QueryText != "none"})
+	// where the policy keeps no live text every text is dropped before the import: the calls that fetch it are not made
+	return piRows(ctx, api, in.AWS.Profile+"|"+in.AWS.Region, id, time.Now(), piOpts{since: since, wantText: LiveTextKept(config.EnginePostgres, in.QueryText)})
 }
 
 // piCursorSource is the log_cursor source the pi collection keeps its last complete hour under.
@@ -314,7 +314,7 @@ func piRows(ctx context.Context, api piAPI, awsKey, id string, now time.Time, o 
 		w, ok := piText[ck]
 		piTextMu.Unlock()
 		if !ok && !o.wantText {
-			rows = append(rows, withStatus(r, "not asked (query_text none)"))
+			rows = append(rows, withStatus(r, "not asked (query_text)"))
 			continue
 		}
 		if !ok {

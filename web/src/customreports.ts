@@ -23,7 +23,7 @@ export interface ReportDef {
   params: Param[]; columns: ColFmt[]; rules: Rule[]; timeout_secs: number; max_rows: number; version?: number;
 }
 export interface ResultSet { columns: string[]; types: string[]; rows: unknown[][]; truncated?: boolean }
-export interface InstanceRun { instance_id?: number; instance: string; engine: string; outcome: string; error?: string; duration_ms: number; rows: number; sets: ResultSet[]; declined?: boolean }
+export interface InstanceRun { instance_id?: number; instance: string; engine: string; outcome: string; error?: string; duration_ms: number; rows?: number; sets: ResultSet[]; declined?: boolean; withheld?: string }
 // store: why a report on the store cannot run here (REPORT ROLE: reports_dsn, a login IN ROLE pgvigil_reader alone),
 // absent when it can
 // can: what the session's role may do (B24f): a run is open to every role, a save, move or delete needs admin
@@ -170,11 +170,18 @@ export function resultView(runs: InstanceRun[], def?: Pick<ReportDef, 'columns' 
     // declined: a community procedure looked at this server and said no in its own words (stored failed: it ran)
     const plain = run.outcome === 'refused' || !!run.declined;
     const kind = run.outcome === 'done' ? 'ok' : plain ? 'warn' : 'crit';
+    // a withheld result is not shown, never zero: no count beside the badge (the server sends none)
     box.append(head, el('p', { class: 'meta' }, badge(run.declined ? 'declined' : run.outcome, kind),
-      ` ${fmtNum(run.rows)} rows in ${fmtNum(run.duration_ms)} ms${run.sets.length > 1 ? `, ${run.sets.length} result sets` : ''}`));
+      run.withheld ? '' : ` ${fmtNum(run.rows ?? 0)} rows in ${fmtNum(run.duration_ms)} ms${run.sets.length > 1 ? `, ${run.sets.length} result sets` : ''}`));
     // refused = pgvigil sent nothing (a login, a right, a setting it knows); declined = the procedure's own no: their
     // words as a plain note; failed = the call broke: an error box
     if (run.error) box.append(plain ? el('p', { class: 'meta refused', role: 'note' }, run.error) : errorBox(run.error));
+    // withheld: the instance's query_text policy keeps no part of this tool's result - the server's sentence names the
+    // tool and the mode, in place of a grid (an empty grid would read as a clean server)
+    if (run.withheld) {
+      box.append(el('p', { class: 'meta refused withheld', role: 'note' }, run.withheld));
+      continue;
+    }
     run.sets.forEach((s, i) => {
       if (run.sets.length > 1) box.append(el('h3', {}, `${many ? run.instance + ': ' : ''}result set ${i + 1}`));
       if (s.truncated) box.append(el('p', { class: 'meta' }, `Cut at ${fmtNum(s.rows.length)} rows (the report's row cap, or the run's 24 MB).`));

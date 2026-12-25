@@ -75,7 +75,7 @@
 #     request asked 100 days ago and keeps an open one asked 100 days ago whose expiry is ahead.
 #  M. masks, through `collect -once activity` of one statement holding a literal LIT and pgp_sym_encrypt(.., P1) on
 #     instances under query_text full, normalized and none: run_select over activity_sample + query_text answers the
-#     full instance's text with LIT and '<masked>' and without P1, the normalized one without LIT and P1, none no text;
+#     full instance's text with LIT and '<masked>' and without P1, the normalized and the none one no text;
 #     no output of any agent client holds P1. SQL Server (415's mask, in this tree): a waiting UPDATE carrying '-P S1'
 #     stored by `collect -once mssql_requests` under full: run_select over mssql_statement_text answers '-P <masked>' and
 #     never S1 (find_statements reads the plan cache and the Query Store, which the requests sample does not fill).
@@ -658,7 +658,7 @@ jq -r 'select(.i == 1) | .body.rows[]? | @tsv' "$WORK/m_1.out" > "$WORK/m_rows" 
 full=$(grep -F "agt-m-full-$SUF" "$WORK/m_rows" | grep 'pg_sleep(' | head -1); norm=$(grep -F "agt-m-norm-$SUF" "$WORK/m_rows" | grep 'pg_sleep(' | head -1)
 none=$(grep -F "agt-m-none-$SUF" "$WORK/m_rows" | grep -c 'pg_sleep('); nonerows=$(grep -c -F "agt-m-none-$SUF" "$WORK/m_rows")
 [[ $full == *"$LIT"* && $full == *"<masked>"* && $full != *"$P1"* ]] && ok "M1 full: the text with its literal and '<masked>', no key" || bad "M1 full: '${full:0:200}'"
-[[ -n $norm && $norm != *"$LIT"* && $norm != *"$P1"* ]] && ok "M2 normalized: no literal, no key" || bad "M2 normalized: '${norm:0:200}'"
+[[ -z $norm && $(grep -c -F "agt-m-norm-$SUF" "$WORK/m_rows") -ge 1 ]] && ok "M2 normalized: the sampled row, no text of the live session" || bad "M2 normalized: '${norm:0:200}'"
 [[ $nonerows -ge 1 && $none == 0 ]] && ok "M3 none: $nonerows sampled row(s), no text" || bad "M3 none: $nonerows sampled row(s), $none with the text"
 if grep -l -F "$P1" "$WORK"/*.out >/dev/null 2>&1; then bad "M4 the key reached an agent client's output: $(grep -l -F "$P1" "$WORK"/*.out | head -3 | tr '\n' ' ')"; else ok "M4 no agent client's output holds the key"; fi
 if [[ -n "${PGVIGIL_SKIP_MSSQL:-}" ]] || ! command -v docker >/dev/null; then NOTPROVEN+=("M5 the SQL Server line under query_text full (PGVIGIL_SKIP_MSSQL or no docker)")

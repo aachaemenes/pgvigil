@@ -186,11 +186,8 @@ func untab(s string) string {
 
 // planOnly drops the lines before a text plan's first node (auto_explain's "Query Text:" and "Query Parameters:").
 func planOnly(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
-		if isNodeLine(strings.TrimSpace(l)) {
-			return strings.Join(lines[i:], "\n")
-		}
+	if lines, start := planLines(text); start >= 0 {
+		return strings.Join(lines[start:], "\n")
 	}
 	return text
 }

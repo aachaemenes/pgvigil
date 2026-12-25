@@ -40,7 +40,7 @@
 #         value, changed 2 hours ago), as of 1 hour ago nothing differs. Jobs: 'backup' differs in step 01's command
 #         only (the schedule keys 'nightly #12' and 'nightly #40' compare as one: 5 fields differ unstripped, 1
 #         stripped), 'only-a' is only on a, 'purge' (dropped on a) only on b; one instance against itself 3 hours
-#         ago: backup's command changed, only-a the same, purge only then.
+#         ago: backup's command changed, only-a not compared (its version kept with no setting), purge only then.
 #     S4  schema, two instances: a column only on b under a table both have stays a row; a function differs in
 #         definition and owner; a view in its ACL; a table only on a folds its column and index (children 2); a
 #         database only one side has is one row with its object count. Two databases of one instance: 5 rows only
@@ -112,8 +112,9 @@
 #      identical rows are then 6. S5 goes through import_instance (a payload without the detail list, then with it;
 #      S5h: no change-history row). S6 the hours each store reaches back (jobs 5 and 4, schema 240, changes 8).
 #   A  the counts beside each grid equal the rows listed; two databases of one instance: mode databases, the one
-#      table, settings and jobs not compared; more refusals (at_b alone, db_a alone, two databases at two times,
-#      db_a / db_b on SQL Server); a side without a read for a store: that section not compared, no row of it.
+#      table, settings and jobs not compared; more refusals (at_b alone, db_a alone, two databases at two times);
+#      db_a / db_b on SQL Server answer as on PostgreSQL (its schema objects compare); a side without a read for a
+#      store: that section not compared, no row of it.
 #   B  to AT_M (after the schema reads, before the instance read and the job import): 0 settings, 0 jobs, t_new.
 #   C  the chart by each of the four dimensions against the grid by that dimension.
 #   D  instances=<the first instance>: its rows alone, meta 1 PostgreSQL instance, 1 read, 0 SQL Server; a folder of
@@ -323,22 +324,25 @@ insert into pgvigil.mssql_config (instance_id, name, value, value_in_use, snapsh
 select 'S3a|' || name || '|' || coalesce(a_value, '-') || '|' || coalesce(b_value, '-') || '|' || status from pgvigil.diff_settings(:s1, NULL, :s2, NULL);
 select 'S3b|' || name || '|' || coalesce(a_value, '-') || '|' || coalesce(b_value, '-') || '|' || status from pgvigil.diff_settings(:s1, :'t0'::timestamptz - interval '3 hours', :s1, NULL);
 select 'S3c|' || count(*) filter (where status <> 'same') || '|' || count(*) from pgvigil.diff_settings(:s1, :'t0'::timestamptz - interval '1 hour', :s1, NULL);
-insert into pgvigil.job_versions (instance_id, scheduler, job_id, valid_from, version_no, job_name, def_hash, definition, dropped, changes) values
+-- each version marked as the collector marks it since 0741: kept under full (a version with no mark is not known, and
+-- its command is not compared) - but 'only-a', kept with no mark as a store holds it before 0741: one side only, it is
+-- still its row
+insert into pgvigil.job_versions (instance_id, scheduler, job_id, valid_from, version_no, job_name, def_hash, definition, dropped, changes, text_setting) values
   (:s1, 'sqlagent', 'AAA', :'t0'::timestamptz - interval '5 hours', 1, 'backup', 'h1',
-   '{"name": "backup", "enabled": true, "schedules": {"nightly #12": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a"}}}', false, NULL),
+   '{"name": "backup", "enabled": true, "schedules": {"nightly #12": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a"}}}', false, NULL, 'full'),
   (:s1, 'sqlagent', 'AAA', :'t0'::timestamptz - interval '2 hours', 2, 'backup', 'h2',
-   '{"name": "backup", "enabled": true, "schedules": {"nightly #12": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a WITH COMPRESSION"}}}', false, '[]'),
-  (:s1, 'sqlagent', 'CCC', :'t0'::timestamptz - interval '5 hours', 1, 'purge', 'h3', '{"name": "purge", "enabled": true}', false, NULL),
-  (:s1, 'sqlagent', 'CCC', :'t0'::timestamptz - interval '1 hour', 2, 'purge', 'h3', '{"name": "purge", "enabled": true}', true, '[]'),
-  (:s1, 'sqlagent', 'DDD', :'t0'::timestamptz - interval '5 hours', 1, 'only-a', 'h4', '{"name": "only-a", "enabled": true}', false, NULL),
+   '{"name": "backup", "enabled": true, "schedules": {"nightly #12": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a WITH COMPRESSION"}}}', false, '[]', 'full'),
+  (:s1, 'sqlagent', 'CCC', :'t0'::timestamptz - interval '5 hours', 1, 'purge', 'h3', '{"name": "purge", "enabled": true}', false, NULL, 'full'),
+  (:s1, 'sqlagent', 'CCC', :'t0'::timestamptz - interval '1 hour', 2, 'purge', 'h3', '{"name": "purge", "enabled": true}', true, '[]', 'full'),
+  (:s1, 'sqlagent', 'DDD', :'t0'::timestamptz - interval '5 hours', 1, 'only-a', 'h4', '{"name": "only-a", "enabled": true}', false, NULL, NULL),
   (:s2, 'sqlagent', 'BBB', :'t0'::timestamptz - interval '4 hours', 1, 'backup', 'h5',
-   '{"name": "backup", "enabled": true, "schedules": {"nightly #40": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a"}}}', false, NULL),
-  (:s2, 'sqlagent', 'EEE', :'t0'::timestamptz - interval '4 hours', 1, 'purge', 'h6', '{"name": "purge", "enabled": true}', false, NULL),
+   '{"name": "backup", "enabled": true, "schedules": {"nightly #40": {"enabled": true, "runs": "every day at 01:00"}}, "steps": {"step 01": {"name": "full", "command": "BACKUP DATABASE a"}}}', false, NULL, 'full'),
+  (:s2, 'sqlagent', 'EEE', :'t0'::timestamptz - interval '4 hours', 1, 'purge', 'h6', '{"name": "purge", "enabled": true}', false, NULL, 'full'),
   -- two jobs of one name on each side, the ids 9 and 10 against 1 and 2: paired in the order of the ids as numbers
-  (:s1, 'sqlagent', '9', :'t0'::timestamptz - interval '5 hours', 1, 'dup', 'h7', '{"name": "dup", "n": "first"}', false, NULL),
-  (:s1, 'sqlagent', '10', :'t0'::timestamptz - interval '5 hours', 1, 'dup', 'h8', '{"name": "dup", "n": "second"}', false, NULL),
-  (:s2, 'sqlagent', '1', :'t0'::timestamptz - interval '4 hours', 1, 'dup', 'h7', '{"name": "dup", "n": "first"}', false, NULL),
-  (:s2, 'sqlagent', '2', :'t0'::timestamptz - interval '4 hours', 1, 'dup', 'h8', '{"name": "dup", "n": "second"}', false, NULL);
+  (:s1, 'sqlagent', '9', :'t0'::timestamptz - interval '5 hours', 1, 'dup', 'h7', '{"name": "dup", "n": "first"}', false, NULL, 'full'),
+  (:s1, 'sqlagent', '10', :'t0'::timestamptz - interval '5 hours', 1, 'dup', 'h8', '{"name": "dup", "n": "second"}', false, NULL, 'full'),
+  (:s2, 'sqlagent', '1', :'t0'::timestamptz - interval '4 hours', 1, 'dup', 'h7', '{"name": "dup", "n": "first"}', false, NULL, 'full'),
+  (:s2, 'sqlagent', '2', :'t0'::timestamptz - interval '4 hours', 1, 'dup', 'h8', '{"name": "dup", "n": "second"}', false, NULL, 'full');
 select 'S3j|' || job_name || '|' || status || '|' || coalesce((select string_agg((f->>'field') || '=' || coalesce(f->>'a', '-') || '>' || coalesce(f->>'b', '-'), ';') from jsonb_array_elements(fields) f), '-')
   from pgvigil.diff_jobs(:s1, NULL, :s2, NULL);
 select 'S3k|' || job_name || '|' || status || '|' || coalesce((select string_agg((f->>'field') || '=' || coalesce(f->>'a', '-') || '>' || coalesce(f->>'b', '-'), ';') from jsonb_array_elements(fields) f), '-')
@@ -504,7 +508,7 @@ S3j|purge|only b|-
 S3k|backup|different|steps / step 01 / command=BACKUP DATABASE a>BACKUP DATABASE a WITH COMPRESSION
 S3k|dup|same|-
 S3k|dup|same|-
-S3k|only-a|same|-
+S3k|only-a|not compared|command=->-
 S3k|purge|only a|-
 S3s|5|1
 S4a|app|app|column|public.t1.extra|only b|-|-
@@ -570,7 +574,7 @@ d2 "create table t_same (id int, v text); create table t_new (id int primary key
 adm -c "alter database $D2 set work_mem = '6MB'" -c "alter database $D2 set maintenance_work_mem = '70MB'"
 for i in "$NA" "$NB"; do collect instance "$i"; collect schema "$i"; done
 IA=$(q "select instance_id from pgvigil.instances where name = '$NA'"); IB=$(q "select instance_id from pgvigil.instances where name = '$NB'")
-cron() { echo "{\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":$1,\"job_name\":\"$2\",\"schedule\":\"$3\",\"command\":\"SELECT 1\",\"datname\":\"app\",\"run_as\":\"postgres\",\"active\":true}"; }
+cron() { echo "{\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":$1,\"job_name\":\"$2\",\"schedule\":\"$3\",\"command\":\"SELECT 1\",\"datname\":\"app\",\"run_as\":\"postgres\",\"active\":true,\"text_setting\":\"full\"}"; }
 imp() { q "select pgvigil.import_jobs($1, clock_timestamp(), \$j\$[$2]\$j\$::jsonb)" >/dev/null; }
 imp "$IA" "$(cron 1 nightly '0 3 * * *'),$(cron 7 weekly '0 4 * * 0')"
 imp "$IB" "$(cron 4 nightly '30 3 * * *'),$(cron 9 weekly '0 4 * * 0')"
@@ -649,8 +653,8 @@ api "diff?a=$IA&b=$IA" 400 >/dev/null
 api "diff?a=$IA&b=$IA&at_b=$EB" 400 >/dev/null
 api "diff?a=$IA&b=$IB&db_a=$D1" 400 >/dev/null
 api "diff?a=$IA&b=$IA&at_a=$EA&db_a=$D1&db_b=$D2" 400 >/dev/null
-api "diff?a=$SID1&b=$SID1&db_a=x&db_b=y" 400 >/dev/null
-api "diff?a=$SID1&b=$SID2&db_a=x&db_b=y" 400 >/dev/null
+api "diff?a=$SID1&b=$SID1&db_a=x&db_b=y" 200 >/dev/null
+api "diff?a=$SID1&b=$SID2&db_a=x&db_b=y" 200 >/dev/null
 api "diff?a=$IA&b=999999999" 404 >/dev/null
 # a side with no read for a store: that section is not compared, and no row of it comes back (the seeded
 # seed-pg1 has schema snapshots and no instance read; seed-cfg an instance read and no schema snapshot)

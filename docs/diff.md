@@ -49,10 +49,19 @@ Three limits of what the stores hold:
 
 - **Settings** by name. Status: `same`, `different`, `only in A`, `only in B`.
 - **Jobs**, one instance at two times: by scheduler and job id. Two instances: by scheduler and job name (a job
-  without a name: its command), and among jobs of one name by the order of their ids (9 before 10), because the ids
+  without a name: its command), status `same`, `different`, `only in A`, `only in B` or `not compared` (below), and
+  among jobs of one name by the order of their ids (9 before 10), because the ids
   of two servers say nothing more about each other; two same-named jobs created in another order on the other
   server therefore pair crosswise. For the same reason the `#<id>` that ends a schedule's or a step's key is left
-  out of the comparison between two instances. A job that differs lists each field with both values.
+  out of the comparison between two instances. A job that differs lists each field with both values. A command (a
+  pg_cron job's, a step's) is compared only where both sides' versions were read under one `query_text` setting that
+  keeps it: under `full` as text, under `normalized` by its shape (the row says so: a change only in a literal or a
+  number is not seen). Elsewhere - a different setting on each side, `none` on either, or a version kept before this
+  release or by an older collector (its setting not known) - the command and the script are left out, the row says
+  why, and a job that differs in nothing else is `not compared`, never `same`. An unnamed pg_cron job read under
+  `none` on either side has nothing to pair by: each side is its own `not compared` row. On an instance under
+  `normalized`, a version an older build kept keeps its setting not known until the job changes (a normalized read
+  never equals the text that version holds), so such a job reads `not compared` until then.
 - **Schema objects** by kind and identity (`public.orders`, `orders_pkey on public.orders`). Two instances pair
   their databases by name, or compare the one pair picked. `different` names what differs: `definition`, `owner`,
   `acl`. The definition is compared by its own hash, so a change past the stored 20,000 characters counts. A column,

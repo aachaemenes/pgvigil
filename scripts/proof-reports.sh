@@ -120,6 +120,10 @@ else
   echo "binary: wired in a scratch build (the release wiring applies the same patch)"
 fi
 (cd "$WORK/src/web" && npm ci --silent >/dev/null 2>&1 && npm run --silent build >/dev/null 2>&1) || fail "the bundle did not build"
+# the Deadlocks report's signature (web/src/deadlock_signature.ts) in Node: one problem is one signature
+"$WORK/src/web/node_modules/.bin/esbuild" "$WORK/src/web/src/deadlock_signature.ts" --bundle --format=esm --platform=neutral --outfile="$WORK/deadlock_signature.mjs" --log-level=warning || fail "deadlock_signature.ts did not compile"
+node "$WORK/src/web/src/deadlock_signature.test.mjs" "$WORK/deadlock_signature.mjs" > "$WORK/signature.out" 2>&1 || { cat "$WORK/signature.out"; fail "the signature's rows"; }
+echo "ok   the Deadlocks signature: $(tail -1 "$WORK/signature.out")"
 (cd "$WORK/src" && CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil) || fail "the binary did not build"
 BIN=$WORK/pgvigil
 

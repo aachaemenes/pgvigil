@@ -55,7 +55,68 @@ settings are read and the entries are not (not proven: no such server in the pro
 | failed sign-ins | the log readers' `auth_fail` events (`pgvigil.log_events`) | when, who, database, client, the server's message |
 
 Failed sign-ins are the server's own messages, not pgaudit's: they are there with or without pgaudit, wherever the
-`serverlog` or `logs` collection reads the log.
+`serverlog` or `logs` collection reads the log. A failed sign-in is a FATAL line that refuses a session for who is
+signing in: a failed authentication of any method (a wrong password, a failed LDAP bind, a failed client certificate
+check all end in `... authentication failed for user ...`), no `pg_hba.conf` entry, a `pg_hba.conf` reject of an
+ordinary or a replication connection, a role that does not exist and a role that is not permitted to log in. A role
+over its own connection limit is refused for the server's capacity: it is a connection limit event on the Logs page,
+not a failed sign-in.
+
+Under the instance's `query_text` policy `normalized` or `none`, a failed sign-in's user is stored as written only
+when the instance holds a role of that name, and its database only when the instance holds a database of that name
+(as the roles and databases collections last read them, the case as written); any other name is stored as `<role>`
+or `<database>` - a name typed at a sign-in can be a person's own text, a password typed into the user field among
+them. Every failed sign-in is still counted: the Audit tab lists `<role>` in place of an unheld name, the report's
+failed logins put every unheld name in one row, the failed sign-ins rule counts them all, and an `object_like` rule
+matches held roles only (a pattern such as `%role%` never takes the stored `<role>`). Under `full` the typed name is stored as before; set `full` on an instance to chase a name
+nobody holds. The Audit tab, the report's failed logins and the Logs page apply the same rule when they read, by the
+instance's policy at that moment, so a name stored while the instance was under `full` shows as `<role>` or
+`<database>` there once the instance is under `normalized` or `none`: typed names show only while the instance is
+under `full`.
+
+The failed sign-ins rule's finding writes its five newest sign-ins as `<time> UTC <role>@<database> from <client>`
+under every setting and keeps the names apart; the Audit tab's findings, the Findings page (and the AI door, which
+reads it), the finding's own page under Alerts and every alert channel put the names back by the same rule and the instance's policy at that moment - as
+typed under `full`, a held name or its mark otherwise. A reader that does not apply the rule shows the marks; a
+custom report on the repository is the one reader that shows the names as they were stored (docs/customreports.md). A
+daily digest puts the names back in the same way, from the lines the alert held: a held alert keeps the detail with
+the marks, as the finding stores it, and the names of its lines apart beside it, as the log stored them - so a digest
+sent after the rule's window has passed shows the held lines' names by the instance's policy when it is sent (typed
+under `full`, a held name or its mark otherwise). Only a sent message carries typed names; the send log stores no
+detail (a failed send's error text is the destination's answer, which for four destinations is not proven never to
+quote the message: see the alerts page). A failed sign-ins alert held before this version kept its lines with the names as the log
+stored them; the upgrade replaces each such held detail with the marks alone and keeps none of its lines, since a
+typed name can make up a line of its own - so those few held alerts show the marks under every setting, `full`
+included. The upgrade knows such a held alert by its own value ('failed sign-ins: n'), so a rule whose kind was
+changed in SQL since does not hide it. Their first and last times and their count are kept: the digest and the Alerts page's held list still show
+when they were held.
+
+**A name holding `@` or `:`.** A log line prefix of `%u@%d` cannot say by its bytes where the user ends when a role or
+a database holds `@` (a directory login named by an e-mail address, for one). pgvigil tries the split at each `@` and
+takes the one whose role and database the instance holds, else the one whose role it holds, else whose database,
+else the first `@`; this holds for every kind of log event, a slow statement's user too. Under `normalized` and `none`
+a name is kept only when the chosen split holds it and no other split holds a different name in its place, so two
+splits that both read as held (a role `a@b` on a database `c` and a role `a` on a database `b@c`) store `<role>` and
+`<database>`. A name may hold `:`; the prefix ends at the first `:[<pid>]:<LEVEL>:`. The first, not the last: a
+message or a statement that quotes a log line is commoner than a name that holds a whole `:[<pid>]:<LEVEL>:`, and the
+last one would take the line's process and level from inside the message. A line whose message also holds such a text
+cannot be told apart from a name holding one: under `normalized` and `none` its user and database are stored as
+`<role>` and `<database>` (an empty one stays empty: a background process names no one); under `full`, the names as
+read at the first one. When the server's own log files are read, pgvigil knows where its `log_line_prefix` puts each
+name, so a name is read whole whatever it holds, a whole `:[<pid>]:<LEVEL>:` included. A prefix that separates the user
+and the database by something other than `@` (`user=%u,db=%d`) gives the split as the server wrote it, and so does a
+padded `%u` before `@%d` (`%-25u@%d`) where its padding shows on its own side, right at the width (the server pads
+in bytes, and so does the cut; a name as long as the width or longer holds no padding, so a space in it is its own;
+past the width the split is taken only where a byte the server padded as one reached pgvigil as the replacement
+character U+FFFD - a limit: a name typed with a real U+FFFD can fake that, giving a wrong split under `full` for a
+crafted failed login, and under `normalized` only for a held role whose name holds U+FFFD); a
+message that holds the prefix's own text after the database followed by a level (` FATAL:  ` under `%m [%p] %q%u@%d `)
+within its first 63 characters - the most a name cut there can leave - is in doubt as above. It is read at that level
+when it is a failed login whose quoted user stands at the line's user place, so a user or a database name typed to
+hold a level does not hide it; [logs.md](logs.md) says which prefixes are read so, the 63-byte bound and a session's
+self-made false failed login, a limit beside this one.
+pgaudit's own rows keep the split at the first `@`, and are never read at a level their message holds: a pgaudit row is
+written only by a session that signed in, so a statement quoting a failed login stays the audited statement it is.
 
 **SET.** pgaudit writes a `SET` or a `RESET` with the class `MISC` in the log line, whichever of `misc` and `misc_set`
 in `pgaudit.log` turned it on. pgvigil files both commands under `MISC_SET`, the `pgaudit.log` class that logs them.
@@ -117,8 +178,8 @@ With `audit_text: true` the rows keep their statement, and their parameters wher
 writes them (the parameters: not proven, the proof reads its log with `pgaudit.log_parameter` off). Three limits stay:
 
 - a counted entry never keeps text, with or without the switch;
-- the instance's `query_text` policy still applies, as to every other statement pgvigil keeps: under `normalized`
-  the literals are replaced and no parameters are kept, under `none` nothing is kept (not proven for these entries: the proof keeps the default, `full`);
+- the instance's `query_text` policy still applies, as to every other statement of the server's log: under `normalized`
+  and `none` neither the statement nor its parameters are kept ([logs](logs.md));
 - a password in the text is masked (pgaudit redacts `CREATE` / `ALTER ROLE ... PASSWORD` itself; pgvigil masks what
   is left, as in every statement it stores).
 
@@ -175,7 +236,8 @@ VALUES ('the payments role changed', 'ROLE', 'payments%', 1, 1440, 'critical');
 
 `what` is `ROLE`, `DDL`, `MISC_SET` or `AUTH_FAIL`; `command_like` and `object_like` are `LIKE` patterns, case-blind.
 `object_like` matches the object's name or the role named (the grantee of a `GRANT`), so the last example sees a
-change of the role and a grant to it; for `AUTH_FAIL` it matches the login name, and `command_like` is not used.
+change of the role and a grant to it; for `AUTH_FAIL` it matches the login name of a role the instance holds - under
+every setting, `full` included, so a name typed at a refused sign-in never matches - and `command_like` is not used.
 `window_minutes` is at most 31 days. A rule applies to every PostgreSQL instance.
 
 The names come from the statement text. With `pgaudit.log_statement = off` pgaudit writes none: a `ROLE` entry then

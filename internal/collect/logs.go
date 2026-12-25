@@ -135,11 +135,9 @@ func (logsCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ platform
 	}
 	group := in.AWS.PostgresLogGroup()
 	source := "cloudwatch:" + group
-	from := time.Now().Add(-logsFirstRead)
-	if t, ok, err := cursor(ctx, source); err != nil {
+	from, err := readFrom(ctx, cursor, source, time.Now())
+	if err != nil {
 		return nil, err
-	} else if ok {
-		from = t.Add(-logsOverlap)
 	}
 	loc := time.UTC
 	var tz string
@@ -208,29 +206,94 @@ func logRows(evs []cwEvent, source string, from time.Time, loc *time.Location, f
 		}
 		parsed, _ := logparse.ParseIn(strings.NewReader(b.String()), loc)
 		for _, p := range parsed {
-			sum := md5.Sum([]byte(string(p.Kind) + "\x00" + s + "\x00" + p.Key))
-			rows = append(rows, Row{
-				"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
-				"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
-				"statement": nilIfEmpty(maskText(p.Statement)), "detail": nilIfEmpty(maskText(p.Detail)),
-				"source": source + ":" + s, "event_key": hex.EncodeToString(sum[:]),
-				"level": nilIfEmpty(p.Level), "message": nilIfEmpty(maskText(p.Message)),
-			})
+			rows = append(rows, LogEventRow(p, source, s))
 		}
 	}
-	rows = append(rows, Row{"kind": "cursor", "source": source, "read_to": readTo.UTC()})
+	rows = append(rows, logsFormRow())
+	rows = append(rows, Row{"kind": "cursor", "source": source, "read_from": from.UTC(), "read_to": readTo.UTC()})
 	return rows
+}
+
+// LogEventRow is the row both log readers make for one parsed event (logRows for CloudWatch, serverlogRows for the
+// server's own files), so a reader of the stored events can be tested on the rows the collector makes: source is the
+// reader's source, stream the CloudWatch stream or the log file's name. Its key hashes the kind, the stream and the
+// entry's key; road_form carries the matcher's result to the text policy's store step (roadText) and is never imported.
+// The statement and a detail that can quote one are as the server wrote them, their passwords too: ApplyTextPolicy masks
+// them by the policy and gives the rows the repository's import is handed. No row goes to the store without it.
+func LogEventRow(p logparse.Event, source, stream string) Row {
+	sum := md5.Sum([]byte(string(p.Kind) + "\x00" + stream + "\x00" + p.Key))
+	detail := p.Detail
+	if logparse.DetailIsMessage(p.Kind) {
+		detail = maskText(detail)
+	}
+	r := Row{
+		"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
+		"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
+		"statement": nilIfEmpty(p.Statement), "detail": nilIfEmpty(detail),
+		"source": source + ":" + stream, "event_key": hex.EncodeToString(sum[:]),
+		"level": nilIfEmpty(p.Level), "message": nilIfEmpty(maskText(p.Message)),
+		"road_form": nilIfEmpty(p.Road),
+	}
+	// the session span when it holds more than one '@', and a doubt about where the prefix ends: the session-columns
+	// step (FailedLoginNames) reads and removes both before the text policy; neither is imported
+	if p.Span != "" {
+		r[rowSpan] = p.Span
+	}
+	if p.Doubt {
+		r[rowDoubt] = true
+	}
+	return r
 }
 
 var (
 	maskPasswordRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`)
-	maskConnRE     = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
+	// maskPasswordCutRE is maskPasswordRE with a literal the text ends inside of
+	maskPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(E?'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
+	maskConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
 )
 
 // maskText applies maskSQL's two rules to text read from a log, then the statements text cap.
-func maskText(s string) string {
+func maskText(s string) string { return capStatement(maskPasswords(s)) }
+
+// maskPasswords is maskSQL's two rules, in its order.
+func maskPasswords(s string) string {
 	s = maskPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
-	s = maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+	return maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+}
+
+// maskLogText is the credential mask of a text of the log under full: a password in a literal of its own first (the rule
+// that names it whole), then the mask that reads literals, then the log's two rules over what it leaves.
+func maskLogText(s string) string {
+	return maskPasswords(maskStored(maskPasswordCutRE.ReplaceAllString(s, "${1}'<masked>'")))
+}
+
+// maskLogEvent is that mask over a log event's own texts, each whole before it is cut to the size kept.
+func maskLogEvent(r Row) {
+	if _, ok := r["road_form"]; !ok {
+		return // not a row of LogEventRow's
+	}
+	if s, ok := r["statement"].(string); ok {
+		r["statement"] = capStatement(maskLogText(s))
+	}
+	if s, ok := r["detail"].(string); ok {
+		if r["kind_of"] == string(logparse.Deadlock) {
+			s = maskDeadlock(s, maskLogText)
+		} else {
+			s = maskLogText(s)
+		}
+		r["detail"] = capStatement(s)
+	}
+}
+
+// capLog is a log event's text cut to the size kept, another row's as it is.
+func capLog(r Row, s string) string {
+	if _, ok := r["road_form"]; ok {
+		return capStatement(s)
+	}
+	return s
+}
+
+func capStatement(s string) string {
 	if len(s) > statementsTextMax {
 		s = strings.ToValidUTF8(s[:statementsTextMax], "")
 	}

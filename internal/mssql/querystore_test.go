@@ -271,7 +271,7 @@ func TestQSTextPolicy(t *testing.T) {
 		}
 	}
 	full := rows()
-	collect.ApplyTextPolicy(full, "full")
+	collect.ApplyTextPolicy(full, "full", "sqlserver")
 	if full[0]["query"] != "SELECT * FROM dbo.t WHERE name = N'secret' AND id = 42" || full[1]["statement"] != "<ShowPlanXML>secret</ShowPlanXML>" {
 		t.Errorf("full changed the text: %v %v", full[0]["query"], full[1]["statement"])
 	}
@@ -280,7 +280,7 @@ func TestQSTextPolicy(t *testing.T) {
 	}
 	for _, mode := range []string{"normalized", "none"} {
 		r := rows()
-		collect.ApplyTextPolicy(r, mode)
+		collect.ApplyTextPolicy(r, mode, "sqlserver")
 		if r[1]["statement"] != nil {
 			t.Errorf("%s keeps the plan XML: %v", mode, r[1]["statement"])
 		}

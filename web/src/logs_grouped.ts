@@ -40,7 +40,7 @@ const tempCols: Col[] = [
   { key: 'size_bytes', label: 'size', num: true, fmt: fmtBytes },
   { key: 'at', label: 'when', fmt: fmtTime },
   { key: 'datname', label: 'database' }, { key: 'usename', label: 'user' }, { key: 'client' }, { key: 'pid', num: true },
-  { key: 'statement', fmt: v => v == null ? el('span', { class: 'meta' }, '(the log line has no statement)') : sqlCell(v) },
+  { key: 'statement', fmt: v => v == null ? el('span', { class: 'meta' }, '(no statement: the log line has none, or the query_text policy keeps none)') : sqlCell(v) },
   { key: 'path', wide: true },
 ];
 

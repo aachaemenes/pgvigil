@@ -388,7 +388,8 @@ export:
                                   #   named; 0 = no line
   statement_timeout: 120s         # of the reading session
   carry: []                       # text (statement, plan and log text), audit (action logs, audit trails, logins,
-                                  #   roles and grants): each OFF unless named
+                                  #   roles and grants): each OFF unless named; carried text follows each
+                                  #   instance's query_text (docs/parquet-export.md)
   tables: { exclude: [] }         # more tables left out by name (a name that is no table is refused); what the map
                                   #   leaves out cannot be put back in
 ```

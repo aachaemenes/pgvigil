@@ -2,6 +2,7 @@ package plans
 
 import (
 	"errors"
+	"github.com/aachaemenes/pgvigil/internal/sqllex"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,7 +17,7 @@ import (
 //
 // auto_explain's "Query Text:" (and "Query Parameters:") lines before the plan become "Query Text".
 func ParseText(text string) (map[string]any, error) {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	lines, start := planLines(text)
 	top := map[string]any{}
 	type frame struct {
 		col   int // the column of the node's text
@@ -30,7 +31,7 @@ func ParseText(text string) (map[string]any, error) {
 	inQuery, inJIT := false, false
 	var triggers []any
 
-	for _, raw := range lines {
+	for at, raw := range lines {
 		line := strings.TrimRight(raw, " \t")
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -41,7 +42,7 @@ func ParseText(text string) (map[string]any, error) {
 		if root == nil {
 			// before the plan: auto_explain's query text (it may run over several lines) and parameters
 			switch {
-			case strings.HasPrefix(body, "Query Text:") && col == 0:
+			case strings.HasPrefix(body, "Query Text:") && at == 0: // the first line alone: a parameter may hold the words
 				inQuery = true
 				queryLines = append(queryLines, strings.TrimSpace(strings.TrimPrefix(body, "Query Text:")))
 				continue
@@ -50,7 +51,7 @@ func ParseText(text string) (map[string]any, error) {
 				top["Query Parameters"] = strings.TrimSpace(strings.TrimPrefix(body, "Query Parameters:"))
 				continue
 			}
-			if !isNodeLine(body) {
+			if at != start {
 				if inQuery {
 					queryLines = append(queryLines, line)
 				}
@@ -149,8 +150,56 @@ var (
 	joinRE       = regexp.MustCompile(`^(Nested Loop|Merge|Hash)(?: (Left|Right|Full|Semi|Anti|Right Semi|Right Anti))? Join$`)
 )
 
-func isNodeLine(s string) bool {
-	return costRE.MatchString(s) || actualRE.MatchString(s) || neverRE.MatchString(s)
+// rootLineRE is a plan's first node line whole; notNodeRE is what no such line holds and a line of the statement before the
+// plan may: a comment or a literal, in which a node line can be quoted.
+var (
+	rootLineRE   = regexp.MustCompile(`^\s*[A-Z][^:]* +\((?:cost=|actual |never executed)[^()]*\)(?: \((?:actual |never executed)[^()]*\))?\s*$`)
+	quotedNameRE = regexp.MustCompile(`"(?:[^"]|"")*"`) // a name may hold any of these
+	notNodeRE    = regexp.MustCompile(`--|/\*|'|\$\w*\$`)
+)
+
+// planLines are a text plan's lines and the index of the plan's first node line, -1 when it has none. auto_explain writes
+// the statement and its parameters before the plan, over any number of lines, so the first node line is the first that
+// stands outside every literal and comment of theirs. A property's value goes on over the lines of a literal it holds: such
+// lines are one here, line breaks and all. One that never closes takes every line after it along.
+func planLines(text string) (lines []string, start int) {
+	all := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	start = -1
+	reads := 0
+	for i, l := range all {
+		if bare := quotedNameRE.ReplaceAllString(l, "x"); !rootLineRE.MatchString(bare) || notNodeRE.MatchString(bare) {
+			continue
+		}
+		if reads++; reads > 200 {
+			return all, -1
+		}
+		if closer, _ := sqllex.Open(strings.Join(all[:i], "\n") + "\n"); closer == "" {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return all, -1
+	}
+	lines = append(lines, all[:start]...)
+	for i := start; i < len(all); i++ {
+		l := all[i]
+		if strings.ContainsAny(l, `'"$`) {
+			for from := i; i+1 < len(all); i++ {
+				if closer, _ := sqllex.Open(l); closer == "" {
+					break
+				}
+				if i-from == 200 {
+					l = strings.Join(all[from:], "\n")
+					i = len(all) - 1
+					break
+				}
+				l += "\n" + all[i+1]
+			}
+		}
+		lines = append(lines, l)
+	}
+	return lines, start
 }
 
 // nodeTypes in the order they are tried: a longer name before its prefix.

@@ -42,8 +42,10 @@ SELECT e.datname, bool_or(e.name = 'pgaudit') AS created, max(e.version) FILTER 
  GROUP BY e.datname
  ORDER BY e.datname`
 
+// sqlPgAuditFindings: a failed sign-ins finding's detail stores the marks, its names shown by the read rule
+// (pgaudit_detail_shown): $2, $3 are failedLoginArgs
 const sqlPgAuditFindings = `
-SELECT severity, setting, value, suggested, detail, at
+SELECT severity, setting, value, suggested, pgvigil.pgaudit_detail_shown(instance_id, source, setting, detail, $2, $3) AS detail, at
   FROM pgvigil.pgaudit_findings
  WHERE instance_id = $1
  ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, setting`
@@ -58,14 +60,18 @@ SELECT r.rule_id, r.name, r.what, r.command_like, r.object_like, r.min_count, r.
 
 const sqlPgAuditEvents = `
 SELECT snapshot_at AS at, usename, datname, client, class, command, object_type, object_name, target_role, audit_type,
-       row_count, statement AS "statement@stmt", parameters AS "parameters@doc", pid
+       row_count, statement AS "statement@livestmt", parameters AS "parameters@doc", pid
   FROM pgvigil.pgaudit_events
  WHERE instance_id = $1 AND snapshot_at > $2 AND snapshot_at <= $3
  ORDER BY snapshot_at DESC, pid, statement_id DESC, substatement_id DESC, event_key
  LIMIT 1000`
 
+// a failed login's user and database by the read rule (0759 failed_login_shown): $4, $5 are failedLoginArgs
 const sqlPgAuditSignins = `
-SELECT snapshot_at AS at, usename, datname, client, detail AS "detail@logdetail", kind AS "@logkind"
+SELECT snapshot_at AS at, pgvigil.failed_login_shown(instance_id, 'role', usename, $4, $5) AS usename,
+       pgvigil.failed_login_shown(instance_id, 'database', datname, $4, $5) AS datname, client,
+       detail AS "detail@logdetail", kind AS "@logkind", road_stored AS "@logroad", level AS "@loglevel", pid AS "@logpid",
+       (coalesce(usename, '') <> '' OR coalesce(datname, '') <> '' OR coalesce(client, '') <> '') AS "@logsession"
   FROM pgvigil.log_events
  WHERE instance_id = $1 AND kind = 'auth_fail' AND snapshot_at > $2 AND snapshot_at <= $3
  ORDER BY snapshot_at DESC
@@ -107,14 +113,19 @@ func (s *Server) PgAudit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	allFull, full, err := s.failedLoginArgs(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	s.multiPart(w, r, []part{
 		{"health", sqlPgAuditHealth, []any{id}},
 		{"settings", sqlPgAuditSettings, []any{id}},
 		{"databases", sqlPgAuditDatabases, []any{id}},
-		{"findings", sqlPgAuditFindings, []any{id}},
+		{"findings", sqlPgAuditFindings, []any{id, allFull, full}},
 		{"rules", sqlPgAuditRules, []any{id}},
 		{"events", sqlPgAuditEvents, []any{id, from, to}},
-		{"signins", sqlPgAuditSignins, []any{id, from, to}},
+		{"signins", sqlPgAuditSignins, []any{id, from, to, allFull, full}},
 		{"counts", sqlPgAuditCounts, []any{id, from, to}},
 		{"hours", sqlPgAuditHours, []any{id, from, to}},
 	})

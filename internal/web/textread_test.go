@@ -34,7 +34,8 @@ var storedText = map[string][]string{
 	// a finding's value and detail: the checks that quote a statement (internal/textnow's findText) carry stored text,
 	// in the views that hold those checks (TestChecksInMigrations ties the names to the migrations)
 	"alert_state": {"value"}, "ack_suppressed": {"value"}, "alert_occurrences": {"value"}, "alert_sent": {"value"},
-	"findings": {"detail", "value"}, "alert_findings": {"detail", "value"}, "findings_alerts": {"detail", "value"},
+	"findings": {"detail", "value", "sample_users", "sample_dbs"}, "alert_findings": {"detail", "value", "sample_users", "sample_dbs"},
+	"pgaudit_findings": {"sample_users", "sample_dbs"}, "findings_alerts": {"detail", "value"},
 	"memory_findings": {"detail"}, "mssql_running_findings": {"detail"}, "mssql_xe_findings": {"detail", "object"},
 	"mssql_storage_findings": {"detail"}, "mssql_blocking_findings": {"detail"}, "mssql_cpu_findings": {"detail"},
 }
@@ -42,7 +43,7 @@ var storedText = map[string][]string{
 // textReadAllowed: a SQL text that names a stored text column without returning it, by its constant's name: why.
 var textReadAllowed = map[string]string{
 	"sqlIOCheckpointLines":    "the checkpoint lines: a server message kind (logparse.DetailIsMessage), kept under every policy",
-	"sqlIOCheckpointLog":      "the checkpoint lines: a server message kind (logparse.DetailIsMessage), kept under every policy",
+	"sqlIOCheckpointLog":      "the checkpoint lines: a server message kind (logparse.DetailIsMessage); the start line's flags tagged ckflags",
 	"sqlLogTempTotal":         "sums the sizes the server's temp_file lines state; returns no text",
 	"sqlLogGroupBase":         "the CTE of the log group reads: sqlLogGroups and sqlLogGroupRows tag what they return, the others return counts",
 	"repFailedCTE":            "the CTE of the failed-login reads: sqlRepFailedBy's reason and sqlRepFailedDetail tag what they return, sqlRepFailedServer returns counts",
@@ -445,6 +446,9 @@ func TestTextGuardsFlag(t *testing.T) {
 		"WITH s AS (SELECT st.*, now() AS due FROM pgvigil.alert_state st) SELECT s.check_name, s.value FROM s",
 		"WITH r AS (SELECT b.* FROM pgvigil.mssql_blocked_reports b), d AS (SELECT r.*, 1 AS lvl FROM r) SELECT d.blocked_statement FROM d",
 		"WITH lg AS (SELECT g.* FROM pgvigil.mssql_memory_grant_query g), x AS (SELECT * FROM lg) SELECT x.statement FROM x",
+		"SELECT f.sample_users FROM pgvigil.pgaudit_findings f",
+		"SELECT f.sample_dbs FROM pgvigil.findings f",
+		"SELECT f.sample_users, f.sample_dbs FROM pgvigil.alert_findings f",
 	} {
 		if len(readsStoredText(sql)) == 0 || textTagged(sql) {
 			t.Errorf("not flagged: %q", sql)
@@ -525,11 +529,14 @@ func TestTextRule(t *testing.T) {
 	if tb.Rows[0][0] != "SELECT 3" {
 		t.Errorf("the request's instance: %v", tb.Rows)
 	}
-	// a log event: a message kind keeps its detail; a deadlock's detail goes under none; a plan event's statement is full only
+	// a log event under none: a message kind's detail is the road's form of its first line (a listed sentence) or none
+	// (a line no listed sentence takes); a deadlock's detail goes; a plan event's statement is full only
 	tb = &table{Columns: []string{"kind@logkind", "detail@logdetail", "statement@stmt"},
-		Rows: [][]any{{"corruption", "page 1 damaged", "x"}, {"deadlock", "Process 1: UPDATE t SET a = 5", "UPDATE t SET a = 5"}, {"plan", "", "Seq Scan"}}}
+		Rows: [][]any{{"corruption", "page 1 damaged", "x"}, {"deadlock", "Process 1: UPDATE t SET a = 5", "UPDATE t SET a = 5"}, {"plan", "", "Seq Scan"},
+			{"corruption", "invalid page in block 7 of relation base/16384/16385\nCONTEXT: while scanning block 7 of relation \"public.t\"", "x"}}}
 	tr.table(tb, 3, true)
-	if tb.Rows[0][1] != "page 1 damaged" || tb.Rows[1][1] != nil || tb.Rows[1][2] != nil || tb.Rows[2][2] != nil {
+	if tb.Rows[0][1] != nil || tb.Rows[1][1] != nil || tb.Rows[1][2] != nil || tb.Rows[2][2] != nil ||
+		tb.Rows[3][1] != "invalid page in block 7 of relation base/16384/16385" {
 		t.Errorf("log rows under none: %v", tb.Rows)
 	}
 	tb = &table{Columns: []string{"kind@logkind", "statement@stmt"}, Rows: [][]any{{"plan", "Seq Scan on t"}}}
@@ -606,7 +613,7 @@ func TestTextRule(t *testing.T) {
 	}
 	tb = &table{Columns: []string{"holder@holder", "detail@holderdetail"}, Rows: [][]any{{"session", "u / a, active, client backend: UPDATE t SET a = 'secret-9'"}}}
 	tr.table(tb, 2, true)
-	if d, _ := tb.Rows[0][1].(string); !strings.HasPrefix(d, "u / a, active, client backend: UPDATE") || strings.Contains(d, "secret-9") {
+	if tb.Rows[0][1] != "u / a, active, client backend" { // a live session's text: under full alone
 		t.Errorf("an xmin holder under normalized: %v", tb.Rows)
 	}
 	// the door set alone says every policy is full (no instance read)
@@ -622,5 +629,121 @@ func TestTextRule(t *testing.T) {
 	}{Plans: &table{}}
 	if n := len(tablesIn(map[string]any{"a": &table{}, "b": out})); n != 2 {
 		t.Errorf("tablesIn found %d tables, want 2", n)
+	}
+}
+
+// TestLiveStatementsAtRead: a statement from a PostgreSQL server's log or a live session shows under full alone, whatever is
+// stored; a parsed one's text beside it, and SQL Server's, follow stmt's rule; an auto_explain plan shows as the log does.
+func TestLiveStatementsAtRead(t *testing.T) {
+	const broken = "select 'O'Brien', 'Jane Roe'"
+	for _, c := range []struct {
+		engine, pol string
+		kept        bool
+		want        any
+	}{
+		{"postgres", "full", false, broken}, {"postgres", "normalized", false, nil}, {"postgres", "none", false, nil},
+		{"postgres", "normalized", true, "select ?Brien?Jane Roe?"}, {"sqlserver", "normalized", false, "select ?Brien?Jane Roe?"}, {"", "normalized", false, nil},
+	} {
+		tr := &textRule{byID: map[int]string{1: c.pol}, engineOf: map[int]string{1: c.engine}, def: c.pol}
+		if got := tr.row(1, []string{"livestmt", "stmtkept"}, []any{broken, c.kept})[0]; got != c.want {
+			t.Errorf("LIVEREAD: red - %q under %s (kept %v) shows %v, want %v", c.engine, c.pol, c.kept, got, c.want)
+		}
+		if got := tr.row(1, []string{"holderdetail", "holder"}, []any{"app, active, client backend: " + broken, "session"})[0]; c.engine == "postgres" && c.pol != "full" && got != "app, active, client backend" {
+			t.Errorf("LIVEREAD: red - under %s an xmin holder shows %v", c.pol, got)
+		}
+	}
+	tr := &textRule{byID: map[int]string{1: "normalized"}, engineOf: map[int]string{1: "postgres"}, def: "normalized"}
+	const plan = "Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)"
+	for src, shown := range map[string]bool{"auto_explain": false, "pg_store_plans": true} {
+		v := tr.row(1, []string{"pgq", "pgplantext", "pgfmt", "pgsrc"}, []any{"select 1", plan, "text", src})
+		if (v[1] != nil) != shown || (v[0] != nil) != shown {
+			t.Errorf("LIVEREAD: red - a plan of %s under normalized shows %v", src, v[:2])
+		}
+	}
+}
+
+// TestCommunityLiveReads: the community page's own reads of live sessions show no statement under normalized; its read of
+// pg_stat_statements, and SQL Server's tools, show their normalized form.
+func TestCommunityLiveReads(t *testing.T) {
+	const stmt = "select 'Jane Roe'"
+	for _, c := range []struct {
+		tool, engine, policy string
+		want                 any
+	}{{"pg_running", "postgres", "normalized", nil}, {"pg_blocking", "postgres", "normalized", nil}, {"pg_top_statements", "postgres", "normalized", "select ?"}, {"pg_running", "postgres", "full", stmt}, {"pg_top_statements", "postgres", "none", nil}} {
+		sets := []resultSet{{Columns: []string{"query"}, Rows: [][]any{{stmt}}}}
+		censusSets(c.tool, c.engine, c.policy, sets)
+		if sets[0].Rows[0][0] != c.want {
+			t.Errorf("COMMUNITYLIVE: red - %s under %s shows %v, want %v", c.tool, c.policy, sets[0].Rows[0][0], c.want)
+		}
+	}
+}
+
+// TestQueuedLiveResult: a queued community run's result stored under full is judged again by the policy of its reading.
+func TestQueuedLiveResult(t *testing.T) {
+	const stmt = "select 'O'Brien', 'Jane Roe'"
+	mk := func(cols ...any) map[string]any {
+		row := []any{}
+		for _, c := range cols {
+			if c == "query" {
+				row = append(row, stmt)
+			} else {
+				row = append(row, "v")
+			}
+		}
+		return map[string]any{"sets": []any{map[string]any{"columns": cols, "rows": []any{row}}}}
+	}
+	cell := func(m map[string]any, i int) any {
+		return m["sets"].([]any)[0].(map[string]any)["rows"].([]any)[0].([]any)[i]
+	}
+	for _, c := range []struct {
+		policy string
+		cols   []any
+		want   []any
+	}{
+		{"full", []any{"pid", "query"}, []any{"v", stmt}},
+		{"normalized", []any{"pid", "query", "a later column"}, []any{"v", nil, nil}},
+		{"none", []any{"pid", "query"}, []any{"v", nil}},
+		{"normalized", []any{"queryid", "query"}, []any{"v", "select ?Brien?Jane Roe?"}},
+	} {
+		m := mk(c.cols...)
+		censusStored("postgres", c.policy, m)
+		for i, want := range c.want {
+			if got := cell(m, i); got != want {
+				t.Errorf("QUEUEDLIVE: red - %v under %s: %v shows %v, want %v", c.cols, c.policy, c.cols[i], got, want)
+			}
+		}
+	}
+}
+
+// TestLiveColumnsAreTagged: every reply column read from a table of a PostgreSQL server's log or its live sessions has the
+// role that shows it under full alone; one tagged stmt would show a text a stray quote had turned inside out.
+func TestLiveColumnsAreTagged(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := regexp.MustCompile(`pgvigil\.(log_events|query_text|pgaudit_events|slow_events|vacuum_running|activity_sample|vacuum_sample|blocking_chains|slow_top|long_runs_in_window|drill_db_slow|pg_waiting_at|blocking_history_episodes|xmin_pins|pooler_conns)\b`)
+	stmt := regexp.MustCompile(`"\w+@stmt"|/\* text: [^*]*=stmt\b`)
+	n := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sql := range regexp.MustCompile("(?s)`[^`]*`").FindAllString(string(b), -1) {
+			if !live.MatchString(sql) {
+				continue
+			}
+			n++
+			if stmt.MatchString(sql) {
+				t.Errorf("LIVETAG: red - %s: a read of %s tags a column stmt: %.200q", f, live.FindString(sql), sql)
+			}
+		}
+	}
+	if n < 15 {
+		t.Errorf("LIVETAG: only %d reads found: the search is wrong", n)
 	}
 }

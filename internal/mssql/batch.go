@@ -154,7 +154,7 @@ func runBatched(ctx, sctx context.Context, log *slog.Logger, st batchStore, in c
 		if len(rows) == 0 {
 			return nil
 		}
-		collect.ApplyTextPolicy(rows, in.QueryText)
+		collect.ApplyTextPolicy(rows, in.QueryText, config.EngineSQLServer)
 		rctx, cancel := repoCtx()
 		defer cancel()
 		if err := imp.TimedImport(func() error { return st.Import(rctx, instanceID, name, start, rows) }); err != nil {

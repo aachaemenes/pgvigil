@@ -1,13 +1,15 @@
 package collect
 
 import (
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/logparse"
+	"github.com/aachaemenes/pgvigil/internal/sqllex"
 	"hash/fnv"
 	"html"
 	"regexp"
 	"sort"
 	"strings"
-	"unicode"
+	"time"
 )
 
 // Query-text policy (config query_text: full | normalized | none). Statement text is the one thing a
@@ -75,12 +77,18 @@ var (
 
 const masked = "<masked>"
 
+// maskNoValueRE is what stands for a value and is none: a normalized literal, a parameter.
+var maskNoValueRE = regexp.MustCompile(`^(?:\?|\$[0-9]+)$`)
+
+// maskKeyBlocks is s with every private key block replaced by <masked>.
+func maskKeyBlocks(s string) string { return maskKeyBlockRE.ReplaceAllString(s, masked) }
+
 // MaskCredentials is s with every credential in the forms above replaced by <masked>.
 func MaskCredentials(s string) string {
 	if s == "" {
 		return s
 	}
-	s = maskKeyBlockRE.ReplaceAllString(s, masked)
+	s = maskKeyBlocks(s)
 	s = maskCalls(s)
 	s = maskKeywordValues(s)
 	s = maskPairs(s)
@@ -777,7 +785,7 @@ func maskPairs(s string) string {
 				}
 			}
 		}
-		if end <= at || strings.Contains(s[at:end], masked) {
+		if end <= at || strings.Contains(s[at:end], masked) || maskNoValueRE.MatchString(s[at:end]) {
 			continue
 		}
 		eds = append(eds, edit{at, end, with})
@@ -831,7 +839,7 @@ func maskArgs(s string) string {
 				}
 			}
 		}
-		if end <= at || s[at:end] == masked {
+		if end <= at || s[at:end] == masked || maskNoValueRE.MatchString(s[at:end]) {
 			continue
 		}
 		eds = append(eds, edit{at, end, with})
@@ -846,7 +854,13 @@ func maskRowCredentials(r Row) {
 		switch v := r[k].(type) {
 		case string:
 			if v != "" {
-				if m := maskStored(v); m != v {
+				m := ""
+				if k == "detail" && r["kind_of"] == string(logparse.Deadlock) {
+					m = maskDeadlock(v, maskStored)
+				} else {
+					m = maskStored(v)
+				}
+				if m != v {
 					r[k] = m
 				}
 			}
@@ -856,37 +870,154 @@ func maskRowCredentials(r Row) {
 	}
 }
 
+var deadlockWaitsRE = regexp.MustCompile(`(?m)^Process ([0-9]+) waits for `)
+
+// maskDeadlock is mask over a deadlock's detail, one part at a time: the wait lines, each statement, the CONTEXT lines. A
+// password the server cut in one process's statement never takes the next one's text. A statement that ends open stays
+// open where the mask closed its literal, so no reader takes the next line for the start of a statement it is not.
+func maskDeadlock(detail string, mask func(string) string) string {
+	pids := map[string]bool{}
+	for _, m := range deadlockWaitsRE.FindAllStringSubmatch(detail, -1) {
+		pids[m[1]] = true
+	}
+	var parts [][]string
+	for _, l := range strings.Split(detail, "\n") {
+		pid, _, stmt := strings.Cut(strings.TrimPrefix(l, "Process "), ":")
+		if len(parts) == 0 || strings.HasPrefix(l, "CONTEXT:") || stmt && pids[pid] && strings.HasPrefix(l, "Process ") {
+			parts = append(parts, nil)
+		}
+		parts[len(parts)-1] = append(parts[len(parts)-1], l)
+	}
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		was := strings.Join(p, "\n")
+		out[i] = mask(was)
+		if out[i] != was && StatementOpen(was) && !StatementOpen(out[i]) {
+			out[i] += " '"
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // maskAny masks every string of a decoded JSON value.
-func maskAny(v any) any {
+func maskAny(v any) any { return maskAnyWith(v, maskStored) }
+
+func maskAnyWith(v any, mask func(string) string) any {
 	switch x := v.(type) {
 	case string:
-		return maskStored(x)
+		return mask(x)
 	case map[string]any:
 		for k, e := range x {
-			x[k] = maskAny(e)
+			x[k] = maskAnyWith(e, mask)
 		}
 	case []any:
 		for i, e := range x {
-			x[i] = maskAny(e)
+			x[i] = maskAnyWith(e, mask)
 		}
 	}
 	return v
 }
 
+// LiveTextKept says whether a statement read from a PostgreSQL server's log or from a live session (pg_stat_activity, an
+// auto_explain plan, Performance Insights' texts) is kept under the policy: under full alone. Such a text is as the
+// application sent it, one the server refused too, and a stray quote in it leaves no rule that tells its literals from the
+// statement around them; so normalized keeps none of it, as none does. The statements pg_stat_statements holds are ones the
+// server parsed: they keep their normalized form. An engine that is not known takes the stricter answer.
+func LiveTextKept(engine, mode string) bool {
+	return mode != "none" && (mode != "normalized" || engine != config.EnginePostgres && engine != "")
+}
+
+// lockWaitDetailRE is the DETAIL of the server's lock wait line (proc.c ProcSleep), process ids alone.
+var lockWaitDetailRE = regexp.MustCompile(`^Process(?:es)? holding the lock: [0-9, ]*\. Wait queue: [0-9, ]*\.$`)
+
+// liveText names the columns of a PostgreSQL collection that hold such text.
+var liveText = map[string][]string{
+	"activity": {"query", "query_hash"}, "vacuum": {"query"}, "pi": {"query", "statement", "sql_id"},
+	"pgaudit": {"statement"},
+}
+
+// dropLiveText empties them where the policy keeps none (RunOnce, before the policy's own rewrite); a log event's own
+// statement goes in that rewrite.
+func dropLiveText(collection string, rows []Row, mode string) {
+	if LiveTextKept(config.EnginePostgres, mode) {
+		return
+	}
+	for _, r := range rows {
+		for _, k := range liveText[collection] {
+			if _, ok := r[k]; ok {
+				r[k] = nil
+			}
+		}
+	}
+}
+
 // ApplyTextPolicy is the instance's query-text policy for another engine's collector package: the same rewrite
-// RunOnce applies to a PostgreSQL collection's rows.
-func ApplyTextPolicy(rows []Row, mode string) { applyTextPolicy(rows, mode) }
+// RunOnce applies to a PostgreSQL collection's rows. The engine is required: the text is normalized by its own
+// engine's rules (F1 of the personal data mask: the compiler lists every caller).
+func ApplyTextPolicy(rows []Row, mode, engine string) { applyTextPolicyFor(rows, mode, engine) }
+
+// applyTextPolicy is a PostgreSQL collection's policy (RunOnce, the schema read).
+func applyTextPolicy(rows []Row, mode string) { applyTextPolicyFor(rows, mode, config.EnginePostgres) }
 
 // applyTextPolicy rewrites the text columns of rows in place according to mode; an unknown or empty
 // mode is "full" (the credential mask alone). A row that keys its text by query_hash (activity) gets the hash of
 // the normalized text under normalized, so identical shapes share one query_text row and the raw
 // text's fingerprint is not kept, and no hash at all under none. The credential mask runs first under every mode
 // (task 415): under full it is all that changes the text, and a server-side hash (query_hash under full) stays.
-func applyTextPolicy(rows []Row, mode string) {
+//
+// Under normalized a text is normalized before any credential mask runs, not after (policyText): the normalizer takes every
+// literal whole, where a mask that replaces a value inside one, or a value with its closing quote, would leave the text
+// after it read inside out. So a log event's statement and detail reach this step as the server wrote them (LogEventRow),
+// and the log's own mask runs here, under full alone.
+func applyTextPolicyFor(rows []Row, mode, engine string) {
 	for _, r := range rows {
-		maskRowCredentials(r)
+		kind, _ := r["kind_of"].(string)
+		if _, ok := r["road_form"]; ok && !LiveTextKept(engine, mode) { // a row of LogEventRow's
+			r["statement"] = nil
+		}
+		switch mode {
+		case "normalized":
+			if s, ok := r["detail"].(string); ok && kind == string(logparse.LockWait) && !lockWaitDetailRE.MatchString(s) {
+				r["detail"] = nil // not the server's sentence: an application's own RAISE
+			}
+			for _, k := range textPolicyKeys {
+				if k == "detail" && (logparse.DetailIsMessage(logparse.Kind(kind)) || kind == string(logparse.Deadlock)) {
+					continue
+				}
+				if s, ok := r[k].(string); ok {
+					r[k] = policyText(engine, capLog(r, s))
+				}
+			}
+		case "none":
+		default:
+			maskLogEvent(r)
+		}
+		if s, ok := r["detail"].(string); ok && kind == string(logparse.Deadlock) {
+			r["detail"] = nilIfEmpty(DeadlockDetail(s, mode))
+		}
+		if mode == "normalized" { // these are their forms, masked: the other columns' mask leaves them
+			forms := Row{}
+			for _, k := range textPolicyKeys {
+				if s, ok := r[k].(string); ok && (k != "detail" || !logparse.DetailIsMessage(logparse.Kind(kind))) {
+					forms[k] = s
+					delete(r, k)
+				}
+			}
+			maskRowCredentials(r)
+			for k, s := range forms {
+				r[k] = s
+			}
+		} else {
+			maskRowCredentials(r)
+		}
+		// the error log's rule first: jobText drops every row's message_template, the error log line's among them
+		errorLogText(r, mode)
+		jobText(r, mode)
 	}
 	if mode == "" || mode == "full" {
+		for _, r := range rows {
+			delete(r, "road_form") // under full a log event stores its message as read
+		}
 		return
 	}
 	for _, r := range rows {
@@ -910,22 +1041,19 @@ func applyTextPolicy(rows []Row, mode string) {
 			r["detail"] = nil
 		}
 		for _, k := range textPolicyKeys {
-			if k == "detail" && logparse.DetailIsMessage(logparse.Kind(kind)) {
+			// a server message's detail stays whole here, and a deadlock's is its form already
+			if k == "detail" && (logparse.DetailIsMessage(logparse.Kind(kind)) || kind == string(logparse.Deadlock)) {
 				continue
 			}
 			v, ok := r[k]
 			if !ok || v == nil {
 				continue
 			}
-			s, isStr := v.(string)
-			if !isStr {
+			if _, isStr := v.(string); !isStr {
 				continue
 			}
-			switch mode {
-			case "none":
+			if mode == "none" { // under normalized the text is its form already
 				r[k] = nil
-			case "normalized":
-				r[k] = normalizeSQL(s)
 			}
 		}
 		if _, has := r["query_hash"]; has {
@@ -940,12 +1068,345 @@ func applyTextPolicy(rows []Row, mode string) {
 				}
 			}
 		}
+		// the road last: a PostgreSQL log event's words, whatever the rules above left of them
+		roadText(r)
 	}
+}
+
+// roadText is the road of the personal data mask, under normalized and none, for a PostgreSQL log event (a row of the
+// two log readers, which carries the matcher's result as road_form, logparse.Event.Road). The message is the form of
+// the one listed sentence that takes the event's first line whole, or logparse.RoadCut; a kind whose detail opens with
+// that first line (the corruption reader's, the pganalyze classes', a checkpoint's, a failed login's and an error's)
+// stores the form alone as its detail - none of its DETAIL, HINT or CONTEXT lines - and no detail when it is cut. The
+// time is stored to the microsecond and the key is the 'road' key over the stored columns (logparse.RoadKey), so a
+// second read of the same entry makes the same key. A slow statement and a plan have no message; their key's form is
+// empty. The event keeps its kind, session, level and duration: no event is dropped.
+func roadText(r Row) {
+	v, has := r["road_form"]
+	if !has {
+		return
+	}
+	delete(r, "road_form")
+	form, _ := v.(string)
+	kind, _ := r["kind_of"].(string)
+	if form == "" {
+		r["message"] = nil
+	} else {
+		r["message"] = form
+	}
+	if roadDetailIsMessage(logparse.Kind(kind)) {
+		if form == "" || form == logparse.RoadCut {
+			r["detail"] = nil
+		} else {
+			r["detail"] = form
+		}
+	}
+	// the mark: this row's message and detail are the road's forms, stored with the writer at hand (RoadDetailAtRead)
+	r["road_stored"] = true
+	at, _ := r["at"].(time.Time)
+	at = logparse.RoadAt(at)
+	r["at"] = at
+	var pid *int
+	if p, ok := r["pid"].(int); ok {
+		pid = &p
+	}
+	var dur *float64
+	if d, ok := r["duration_ms"].(float64); ok {
+		dur = &d
+	}
+	level, _ := r["level"].(string)
+	source, _ := r["source"].(string)
+	r["event_key"] = logparse.RoadKey(logparse.RoadTag, kind, source, at, pid, level, dur, form)
+}
+
+// roadDetailIsMessage reports whether an event of this kind stores its first message line at the head of its detail
+// (logparse.DetailIsMessage's kinds, and a failed login's and an error's).
+func roadDetailIsMessage(k logparse.Kind) bool {
+	return logparse.DetailIsMessage(k) || k == logparse.AuthFail || k == logparse.Error
+}
+
+// RoadDetailKind reports whether a log event of this kind stores its first message line as its detail under the
+// road (roadDetailIsMessage): the web's read rule reads such a detail by RoadDetailAtRead.
+func RoadDetailKind(kind string) bool { return roadDetailIsMessage(logparse.Kind(kind)) }
+
+// RoadDetailAtRead is a road kind's stored detail as the capture would have stored it under normalized and none (the
+// web's read rule, TEXT-NOW): the form of its first line when a listed sentence takes it whole, else no detail. marked
+// is the row's road_stored: the capture stored the detail by the road, with the event's writer at hand
+// (logparse.RoadStoredBy), so it is a form already and reads as itself (the road is idempotent on its forms:
+// TestRoadDetailAtReadIdempotent). An unmarked detail (stored under full, the line as read, a typed name in it, or by a
+// collector that wrote no mark) with no writer at hand reads by logparse.RoadFormUnchecked, and a sentence whose
+// writer is bound (the postmaster's, the checkpointer's, the archiver's, an autovacuum worker's) keeps no detail - a
+// doubt cuts.
+func RoadDetailAtRead(detail string, marked bool) (string, bool) {
+	return RoadDetailAtReadBy(detail, marked, nil)
+}
+
+// RoadDetailAtReadBy is RoadDetailAtRead with the writer the row stored (its level, pid and whether its prefix named a
+// session, as the capture read them): an unmarked detail is read by logparse.RoadFormBy, as the capture reads a line.
+// who nil (a row with no level, stored before 0079) is no writer at hand.
+func RoadDetailAtReadBy(detail string, marked bool, who *logparse.RoadWho) (string, bool) {
+	first, _, _ := strings.Cut(detail, "\n")
+	var f string
+	var ok bool
+	switch {
+	case marked:
+		f, ok = logparse.RoadForm(first)
+	case who != nil:
+		f, ok = logparse.RoadFormBy(first, *who)
+	default:
+		f, ok = logparse.RoadFormUnchecked(first)
+	}
+	if !ok {
+		return "", false
+	}
+	return f, true
+}
+
+// DeadlockDetail is a PostgreSQL deadlock's stored detail by the policy: under normalized and none the server's wait lines
+// and the CONTEXT sentence with no name (logparse.DeadlockDetail), no statement (LiveTextKept); under full the text as
+// read. "" is no detail.
+func DeadlockDetail(detail, mode string) string {
+	if mode == "normalized" || mode == "none" {
+		return logparse.DeadlockDetail(detail)
+	}
+	return detail
+}
+
+// deadlockFolded is a deadlock's detail as the versions before DeadlockDetail stored it under normalized: every number
+// '?' and the lines on one. It tells no process from another.
+var deadlockFolded = regexp.MustCompile(`^Process \? waits for [A-Za-z]+ on [^\n]+; blocked by process \?`)
+
+// DeadlockDetailAtRead is DeadlockDetail for the web's read rule (TEXT-NOW): a detail stored under full reads under
+// normalized and none as the capture would have stored it, and a stored form as itself. A detail an earlier version
+// stored under normalized shows its wait lines there (logparse.DeadlockFoldedWaits), and nothing under none.
+func DeadlockDetailAtRead(detail, mode string) string {
+	if deadlockFolded.MatchString(detail) {
+		if mode == "normalized" {
+			return logparse.DeadlockFoldedWaits(detail)
+		}
+		return ""
+	}
+	return DeadlockDetail(detail, mode)
+}
+
+// StatementOpen says whether a PostgreSQL statement's text ends inside a literal, a comment or a quoted name.
+func StatementOpen(s string) bool {
+	closer, _ := sqllex.Open(s)
+	return closer != ""
 }
 
 // NormalizeSQL is the collector's normalizer for the web's read rule (TEXT-NOW, internal/web/textread.go): a text
 // stored under full and read while the instance's policy is normalized is shown as the collector would have stored it.
-func NormalizeSQL(s string) string { return normalizeSQL(s) }
+func NormalizeSQL(engine, s string) string { return policyText(engine, s) }
+
+// jobText is B2 of the personal data mask: a job run's output and a job's last message are a step's or a server's text,
+// never a statement. Under none none of them. Under normalized a SQL Server history row (it carries history_id) keeps
+// the server's own template for its number - message_template, sys.messages' text for 1 to 49999 read in the same
+// history read - and nothing else: a number of 50000 or more, an ad hoc RAISERROR, an outcome line and DBA Dash's
+// import (no sys.messages at hand: fail closed) keep none; pg_cron's return_message and pgAgent's output (a run row of
+// a scheduler) and SQL Server's last_message keep none. Under full the text whole. message_template never reaches the
+// import.
+func jobText(r Row, mode string) {
+	tmpl, _ := r["message_template"].(string)
+	delete(r, "message_template")
+	if mode != "none" && mode != "normalized" {
+		return
+	}
+	if _, isHistory := r["history_id"]; isHistory {
+		if _, has := r["message"]; has {
+			if mode == "normalized" && tmpl != "" {
+				r["message"] = tmpl
+			} else {
+				r["message"] = nil
+			}
+		}
+	}
+	kind, _ := r["kind"].(string)
+	if _, has := r["return_message"]; has && kind == "run" && r["scheduler"] != nil {
+		r["return_message"] = nil
+	}
+	if _, has := r["output"]; has && r["step_log_id"] != nil { // a pgAgent step's output, as a run's
+		r["output"] = nil
+	}
+	if _, has := r["last_message"]; has && kind == "job" {
+		r["last_message"] = nil
+	}
+}
+
+// errorLogText is a SQL Server error log line (a row with a line_key) by the policy (B3 of the personal data mask,
+// with F9 and F10): under none no message. Under normalized: a line the instance's own strings found (custom, read
+// first) stores nothing whatever its class; a deadlock graph's line (marked by the read) nothing; a numbered line from
+// 1 to 49999 the server's own template for its number (read beside it from sys.messages) and nothing without one; a
+// number of 50000 or more nothing (a user-defined message is the application's own text); a line with no number of the
+// broad class nothing; a line of the server's own classes its shape. Time, number, severity, class and the matched
+// strings stay under every policy; the template and the mark never reach the repository.
+func errorLogText(r Row, mode string) {
+	if _, isLog := r["line_key"]; !isLog {
+		return
+	}
+	tmpl, _ := r["message_template"].(string)
+	dl, _ := r["deadlock"].(bool)
+	delete(r, "message_template")
+	delete(r, "deadlock")
+	if _, has := r["message"]; !has || mode != "none" && mode != "normalized" {
+		return
+	}
+	if mode == "none" {
+		r["message"] = nil
+		return
+	}
+	var n int64
+	switch x := r["error_number"].(type) {
+	case int64:
+		n = x
+	case int32:
+		n = int64(x)
+	case int:
+		n = int64(x)
+	}
+	custom, _ := r["custom"].(bool)
+	class, _ := r["class"].(string)
+	msg, _ := r["message"].(string)
+	switch {
+	case custom, dl:
+		r["message"] = nil
+	case n >= 1 && n <= 49999:
+		if tmpl != "" {
+			r["message"] = tmpl
+		} else {
+			r["message"] = nil
+		}
+	case n != 0, class == "general", class == "":
+		r["message"] = nil
+	default:
+		r["message"] = logparse.MessageShape(msg)
+	}
+}
+
+// normalizeSQLFor is the normalizer of the text's own engine: PostgreSQL's rules for a PostgreSQL instance's text,
+// T-SQL's for a SQL Server instance's.
+func normalizeSQLFor(engine, s string) string {
+	if engine == config.EnginePostgres {
+		return normalizeSQL(s)
+	}
+	// SQL Server's text, and a text whose engine is not known (the stricter rules): T-SQL's runs first, then the
+	// shared normalizer
+	tsql, names := tsqlRuns(cutAtMask(s))
+	out, _, _ := sqllex.Normalize(tsql, false)
+	if len(names) == 0 {
+		return out
+	}
+	pairs := make([]string, 0, 2*len(names))
+	for i, n := range names {
+		pairs = append(pairs, tsqlNameMark(i), n)
+	}
+	return strings.NewReplacer(pairs...).Replace(out)
+}
+
+// tsqlRuns readies SQL Server text for the shared normalizer (F2 and F3 of the personal data mask): a [..] run - a
+// name, ]] a ] inside it - stands as a mark of letters alone (tsqlNameMark) and is put back whole after, so an
+// apostrophe, a double quote or a digit inside it is never read; a double-quoted run becomes an empty string literal
+// (two apostrophes) and so ? (B1 always
+// cut: under QUOTED_IDENTIFIER OFF it is a string, and no session fact is read to tell). A '..' or N'..' string, a --
+// comment and a /* */ comment (T-SQL nests them) pass through as they are, for the normalizer's own rules.
+func tsqlRuns(s string) (string, []string) {
+	in := []rune(s)
+	n := len(in)
+	var out strings.Builder
+	var names []string
+	for i := 0; i < n; {
+		c := in[i]
+		switch {
+		case c == '\'':
+			j := i + 1
+			for j < n {
+				if in[j] == '\'' {
+					if j+1 < n && in[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString(string(in[i:j]))
+			i = j
+		case c == '-' && i+1 < n && in[i+1] == '-':
+			j := i
+			for j < n && in[j] != '\n' {
+				j++
+			}
+			out.WriteString(string(in[i:j]))
+			i = j
+		case c == '/' && i+1 < n && in[i+1] == '*':
+			j, depth := i+2, 1
+			for j < n && depth > 0 {
+				switch {
+				case in[j] == '/' && j+1 < n && in[j+1] == '*':
+					depth++
+					j += 2
+				case in[j] == '*' && j+1 < n && in[j+1] == '/':
+					depth--
+					j += 2
+				default:
+					j++
+				}
+			}
+			out.WriteString(string(in[i:j]))
+			i = j
+		case c == '[':
+			j := i + 1
+			for j < n {
+				if in[j] == ']' {
+					if j+1 < n && in[j+1] == ']' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString(tsqlNameMark(len(names)))
+			names = append(names, string(in[i:j]))
+			i = j
+		case c == '"':
+			j := i + 1
+			for j < n {
+				if in[j] == '"' {
+					if j+1 < n && in[j+1] == '"' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString("''")
+			i = j
+		default:
+			out.WriteRune(c)
+			i++
+		}
+	}
+	return out.String(), names
+}
+
+// tsqlNameMark is the i-th bracketed name's stand-in: letters alone (the normalizer keeps a word with no digit as it
+// is), a prefix no statement holds by chance
+func tsqlNameMark(i int) string {
+	b := []byte("PgvTsqlName")
+	for {
+		b = append(b, byte('a'+i%26))
+		i /= 26
+		if i == 0 {
+			break
+		}
+	}
+	return string(b) + "Z"
+}
 
 // textHash keys normalized text: FNV-64a as a signed 64-bit value (the column is bigint). It differs
 // from the server-side hashtextextended used under full, so a repository that switches modes keeps two
@@ -956,57 +1417,6 @@ func textHash(s string) int64 {
 	return int64(h.Sum64())
 }
 
-var normInListRE = regexp.MustCompile(`(?i)(\bIN\s*)\(\s*\?(?:\s*,\s*\?)+\s*\)`)
-
-// moneyEnd: in[i] is a digit after '$'; the end of a money literal with a decimal point ($12.50, and $12. with no
-// fraction digits), or -1 when there is no point or a name follows it ($1.name, $1."col": a PostgreSQL parameter's
-// field), never a money literal.
-func moneyEnd(in []rune, i int) int {
-	for i < len(in) && unicode.IsDigit(in[i]) {
-		i++
-	}
-	if i >= len(in) || in[i] != '.' {
-		return -1
-	}
-	i++
-	if i < len(in) && (unicode.IsLetter(in[i]) || in[i] == '_' || in[i] == '"') {
-		return -1
-	}
-	for i < len(in) && unicode.IsDigit(in[i]) {
-		i++
-	}
-	return i
-}
-
-// radixRun: the end of the digits of a radix literal whose letter is in[i] (x, o or b), '_' between digits.
-func radixRun(in []rune, i int) int {
-	letter, j := in[i], i+1
-	for j < len(in) && (radixDigit(letter, in[j]) || in[j] == '_' && j+1 < len(in) && radixDigit(letter, in[j+1])) {
-		j++
-	}
-	return j
-}
-
-// radixAt: in[i] is '0' and in[i+1] a radix letter that begins a literal - x always (T-SQL writes an empty binary
-// value as 0x), o and b only with a digit of their base after them.
-func radixAt(in []rune, i int) bool {
-	if in[i+1] == 'x' || in[i+1] == 'X' {
-		return true
-	}
-	return i+2 < len(in) && radixDigit(in[i+1], in[i+2])
-}
-
-// radixDigit: r is a digit of the base the letter names (x hexadecimal, o octal, b binary).
-func radixDigit(letter, r rune) bool {
-	switch letter {
-	case 'x', 'X':
-		return unicode.IsDigit(r) || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F'
-	case 'o', 'O':
-		return r >= '0' && r <= '7'
-	}
-	return r == '0' || r == '1'
-}
-
 // normalizeSQL rewrites one statement in a single pass over its runes: comments (-- to the end of the line, /* */
 // nested) are dropped, string literals ('..' with ” doubling, E'..' with backslash escapes, B'..' X'..' N'..' U&'..',
 // $tag$..$tag$ with the tag matched exactly), numbers (not a parameter $n, not part of an identifier; '_' between
@@ -1014,168 +1424,54 @@ func radixDigit(letter, r rune) bool {
 // whole, whitespace collapses to one space, and IN (?, ?, ...) collapses to IN (?). One pass, so an unpaired quote
 // inside a comment or an escaped quote inside a string never desynchronises what follows. A text rule, not a parser: it
 // is meant to keep data out of the repository, not to produce pg_stat_statements' exact form.
+//
+// A text a mask went over before (the server's own maskSQL on a live session's, a row stored under full) is read up to its
+// first <masked>: before it stands the text as written, after it the mask may have taken a quote with the password, and
+// nothing then tells a literal from the statement around it. The rest is not kept.
 func normalizeSQL(s string) string {
-	in := []rune(s)
-	var out strings.Builder
-	out.Grow(len(s))
-	n := len(in)
-	space := false // a pending space: emitted before the next token, never doubled or trailing
-	emit := func(r rune) {
-		if space && out.Len() > 0 {
-			out.WriteByte(' ')
-		}
-		space = false
-		out.WriteRune(r)
-	}
-	isIdent := func(r rune) bool { return r == '_' || r == '$' || unicode.IsLetter(r) || unicode.IsDigit(r) }
-	prev := func(i int) rune { // the rune before position i (for the number and prefix rules)
-		if i == 0 {
-			return ' '
-		}
-		return in[i-1]
-	}
-	for i := 0; i < n; {
-		c := in[i]
-		switch {
-		case unicode.IsSpace(c):
-			space = true
-			i++
-		case c == '-' && i+1 < n && in[i+1] == '-': // line comment: dropped
-			for i < n && in[i] != '\n' {
-				i++
-			}
-			space = true
-		case c == '/' && i+1 < n && in[i+1] == '*': // block comment, nested as Postgres nests them: dropped
-			depth := 1
-			i += 2
-			for i < n && depth > 0 {
-				switch {
-				case in[i] == '/' && i+1 < n && in[i+1] == '*':
-					depth++
-					i += 2
-				case in[i] == '*' && i+1 < n && in[i+1] == '/':
-					depth--
-					i += 2
-				default:
-					i++
-				}
-			}
-			space = true
-		case c == '"': // a quoted identifier stays whole ("" doubles a quote inside it)
-			j := i + 1
-			for j < n {
-				if in[j] == '"' {
-					if j+1 < n && in[j+1] == '"' {
-						j += 2
-						continue
-					}
-					break
-				}
-				j++
-			}
-			for k := i; k <= j && k < n; k++ {
-				emit(in[k])
-			}
-			i = j + 1
-		case c == '\'':
-			i = skipQuoted(in, i, false)
-			emit('?')
-		case (c == 'e' || c == 'E') && i+1 < n && in[i+1] == '\'' && !isIdent(prev(i)): // E'..' with backslash escapes
-			i = skipQuoted(in, i+1, true)
-			emit('?')
-		case (c == 'b' || c == 'B' || c == 'x' || c == 'X' || c == 'n' || c == 'N') && i+1 < n && in[i+1] == '\'' && !isIdent(prev(i)):
-			i = skipQuoted(in, i+1, false)
-			emit('?')
-		case (c == 'u' || c == 'U') && i+2 < n && in[i+1] == '&' && in[i+2] == '\'' && !isIdent(prev(i)): // U&'..'
-			i = skipQuoted(in, i+2, false)
-			emit('?')
-		case c == '$' && !isIdent(prev(i)) && i+2 < n && in[i+1] == '.' && unicode.IsDigit(in[i+2]):
-			// money with no integer digits ($.5): never a parameter or a dollar quote
-			j := i + 2
-			for j < n && unicode.IsDigit(in[j]) {
-				j++
-			}
-			emit('?')
-			i = j
-		case c == '$' && !isIdent(prev(i)) && i+1 < n && !unicode.IsDigit(in[i+1]): // $tag$ ... $tag$ (a $1 parameter falls through)
-			j := i + 1
-			for j < n && (in[j] == '_' || unicode.IsLetter(in[j]) || (j > i+1 && unicode.IsDigit(in[j]))) {
-				j++
-			}
-			if j < n && in[j] == '$' {
-				tag := string(in[i : j+1])
-				rest := string(in[j+1:])
-				if end := strings.Index(rest, tag); end >= 0 {
-					i = j + 1 + len([]rune(rest[:end])) + len([]rune(tag))
-					emit('?')
-					continue
-				}
-			}
-			emit(c) // not a dollar quote: a $ on its own
-			i++
-		case c == '$' && !isIdent(prev(i)) && i+1 < n && unicode.IsDigit(in[i+1]) && moneyEnd(in, i+1) >= 0:
-			// T-SQL money with a decimal point ($12.50, $12., -$3.25: the sign stays, as a number's does); $1, $1.name and
-			// $1."col", PostgreSQL's parameters, have no point or a name after it and fall through to stay as they are
-			emit('?')
-			i = moneyEnd(in, i+1)
-		case c == '0' && i+1 < n && strings.ContainsRune("xXoObB", in[i+1]) && !isIdent(prev(i)) && prev(i) != '.' && radixAt(in, i):
-			// a binary literal (T-SQL 0x..., an empty 0x too) or PostgreSQL 16's 0x / 0o / 0b integers, '_' between digits
-			emit('?')
-			i = radixRun(in, i+1)
-		case c == '?' && i+1 < n && !isIdent(prev(i)) && (strings.ContainsRune("xXoObB", in[i+1]) && radixAt(in, i) || in[i+1] == '_' && i+2 < n && unicode.IsDigit(in[i+2])):
-			// read-repair: a text the normalizer stored before 0x / 0o / 0b and '_' were literals
-			// ('0xDEADBEEF' -> '?xDEADBEEF', '1_000' -> '?_000') is read again under normalized: the '?' takes the digits
-			// it left behind
-			emit('?')
-			if in[i+1] == '_' {
-				j := i + 1
-				for j < n && (unicode.IsDigit(in[j]) || in[j] == '_' && j+1 < n && unicode.IsDigit(in[j+1])) {
-					j++
-				}
-				i = j
-			} else {
-				i = radixRun(in, i+1)
-			}
-		case (unicode.IsDigit(c) || (c == '.' && i+1 < n && unicode.IsDigit(in[i+1]))) && !isIdent(prev(i)) && prev(i) != '.':
-			j := i
-			for j < n && (unicode.IsDigit(in[j]) || in[j] == '.' || in[j] == '_' && j+1 < n && unicode.IsDigit(in[j+1])) {
-				j++
-			}
-			if j < n && (in[j] == 'e' || in[j] == 'E') && j+1 < n && (unicode.IsDigit(in[j+1]) || ((in[j+1] == '+' || in[j+1] == '-') && j+2 < n && unicode.IsDigit(in[j+2]))) {
-				j += 2
-				for j < n && (unicode.IsDigit(in[j]) || in[j] == '_' && j+1 < n && unicode.IsDigit(in[j+1])) { // PostgreSQL 16's 1e1_0
-					j++
-				}
-			}
-			emit('?')
-			i = j
-		default:
-			emit(c)
-			i++
-		}
-	}
-	return normInListRE.ReplaceAllString(out.String(), "${1}(?)")
+	t, _ := normalizeSQLOpen(s)
+	return t
 }
 
-// skipQuoted returns the index after the string literal that opens at in[i] (a quote); ” always
-// doubles a quote, and with backslash set (E'..') a backslash escapes the next rune. An unterminated
-// literal runs to the end: everything after an open quote is literal, never SQL.
-func skipQuoted(in []rune, i int, backslash bool) int {
-	n := len(in)
-	j := i + 1
-	for j < n {
-		switch {
-		case backslash && in[j] == '\\':
-			j += 2
-		case in[j] == '\'':
-			if j+1 < n && in[j+1] == '\'' {
-				j += 2
-				continue
-			}
-			return j + 1
-		default:
-			j++
+// normalizeSQLOpen is PostgreSQL's normalizeSQL, and whether the text ends open: inside a literal, a block comment or a
+// quoted name (a statement cut there, or a line taken for its end that is not), or at a <masked>.
+func normalizeSQLOpen(s string) (text string, open bool) {
+	kept := cutAtMask(s)
+	t, closer, _ := sqllex.Normalize(kept, true)
+	return t, closer != "" || kept != s
+}
+
+// cutAtMask is s up to its first <masked>, that one kept.
+func cutAtMask(s string) string {
+	if i := strings.Index(s, masked); i >= 0 {
+		return s[:i+len(masked)]
+	}
+	return s
+}
+
+// policyText is a statement as normalized keeps it: normalized first, the literals whole, and only then the credential
+// mask, over what stands outside them (a bare word, a command line), up to its first <masked>. So a stored text read
+// again gives itself.
+func policyText(engine, s string) string {
+	t, _ := policyTextOpen(engine, s)
+	return t
+}
+
+func policyTextOpen(engine, s string) (text string, open bool) {
+	s = maskKeyBlocks(s)
+	if engine == config.EnginePostgres {
+		text, open = normalizeSQLOpen(s)
+	} else {
+		text = normalizeSQLFor(engine, s)
+	}
+	if strings.Contains(text, "://") && maskURIRE2.MatchString(s) {
+		// a URI outside a literal whose password holds a comment's opening: masked before the comment is dropped
+		if text = normalizeSQLFor(engine, maskURIRE2.ReplaceAllString(s, "${1}"+masked+"${3}")); !strings.Contains(text, "://") {
+			open = true
 		}
 	}
-	return n
+	if m := cutAtMask(MaskCredentials(text)); m != text {
+		return m, true
+	}
+	return text, open || strings.Contains(text, masked)
 }

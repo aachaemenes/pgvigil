@@ -198,6 +198,38 @@ as read: keep secrets out of job steps (a credential, a proxy, a vault lookup).
   text after the first pair of quotes is stored as read. `xp_encrypt_backup_key`'s `@key` (a name too generic to mask
   by) is stored as read. PostgreSQL's `PASSWORD'...'` with no space between the word and the quote is stored as read
   (a space or a comment there is read).
+- Under an instance's `query_text` setting `normalized`, a job's message is withheld on every page, report, finding
+  and alert, and in the Parquet export that carries text (docs/parquet-export.md), and each says so: a SQL Server history message too, the server's own template kept at capture
+  among them, until the store marks a template at capture - a message stored while the instance stood under `full`
+  holds the filled text, and `normalized` never shows one.
+- A job's, a run's and a step's command follows the instance's `query_text` setting at the read, on both engines: under
+  `full` as read (after the password mask); under `normalized` a SQL command's shape - pg_cron's command, a pgAgent SQL
+  step's, a T-SQL step's - and no command of a step that is not SQL: a CmdExec, PowerShell or SSIS step and a pgAgent
+  batch step keep no command under `normalized`, since a command line can carry a password or a person's data in a
+  form no SQL normalizer reads; under `none` no command. A command not stored is NULL, and the job's script says so in
+  a comment line where it stood, its call carrying NULL; a shape's script says it is a shape. A PostgreSQL job's
+  command exclusions are matched against the command as read, before the setting cuts it. A move of the setting clears no stored text: a
+  command stored before it stays in the job's earlier versions and runs. The pages read a PostgreSQL job's and a run's
+  command by the setting as it stands now (the jobs list and its runs, the running panel, the job report, the fleet's
+  problem jobs, the Jobs grid, a job's page): under `none` no command, under `normalized` its shape, under `full` as
+  stored. A job version's script, definition and changes (a changed command's old and new text) and the Diff page's job
+  fields are not read so yet: they show the command as it was stored.
+- Each job version keeps the `query_text` setting its read kept the command under, and a command is compared only
+  between two versions read under one setting that keeps it: under `full` as text, under `normalized` by its shape (a
+  change only in a literal or a number makes no version: the shape did not change). A move of the setting makes no
+  version of its own: the read compares the other fields, and a schedule or active change in that read makes its
+  version with the command 'not compared'. A version kept before this release, or by an older collector, has no
+  setting (not known) and is never compared as `full`; the first read whose definition is that version's, command
+  included, writes its setting into it, so the next read compares. Under `normalized` such a version holds the text
+  as an older build kept it, which a normalized read never equals: an unchanged job keeps 'not compared' until a
+  change of the job writes a version. Each read is also compared with the read before
+  it: pgvigil keeps each job's last read (`pgvigil.job_read_baseline`: its setting and a hash of its commands), so two
+  reads in a row under one setting that keeps the command always compare, and a changed command makes a version even
+  where the newest version was kept under another setting (after a move, its change reads 'changed, read under
+  query_text ...' in place of the old text, which no version kept). The first read after a move sets that baseline;
+  its command is compared with the newest version where that version was kept under the read's setting (a move back
+  to the setting it was kept under), and is 'not compared' in that read only where it was not. A LIMIT: under `none` a change of a command is not seen and makes
+  no version, since nothing of it is kept. The Diff page compares jobs by the same rule (docs/diff.md).
 - Migration 0272 masks again, by the same rules, the job texts an older build stored - on both engines: pg_cron's
   and pgAgent's jobs and runs (`jobs`, `job_runs`), SQL Server's jobs and runs (`mssql_jobs`, `mssql_job_runs`) and
   every job version (definition, script, changes) - so no key an older build missed stays in the store: a text that
