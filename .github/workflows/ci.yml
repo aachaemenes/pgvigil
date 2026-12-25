@@ -116,7 +116,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: app/go.mod
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
           install-only: true
@@ -153,7 +153,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0 # pinned to the local golangci-lint; bump on purpose
           install-only: true
