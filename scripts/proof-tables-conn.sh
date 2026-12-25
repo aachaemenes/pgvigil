@@ -240,7 +240,7 @@ FL=$(q "select string_agg(instance || '/' || datname || '/' || change, ',' order
 ok "C: $XDB new (between read 1 and 2) then dropped (last size $XS, by read 3); ms_new 150 MB new, ms_gone dropped at 120 MB by the first storage read without it, ms_old, tempdb and the snapshot absent; fleet: $FL"
 
 echo "--- D(2). the seeded tile wall"
-did=$(q "select pgvigil.ensure_instance('proof-tc-seed-$SUF', 'onprem', '16.0', 160000, false, '{}')")
+did=$(q "select pgvigil.ensure_instance('proof-tc-seed-$SUF', 'onprem', '16.0', 160000, false, '{}', 'postgres')")
 q "select pgvigil.ensure_month_partition('dbstats', now()); select pgvigil.ensure_month_partition('dbstats', now() - interval '3 hours')" >/dev/null
 q "insert into pgvigil.activity_summary (instance_id, snapshot_at, total, active, idle, idle_in_txn, idle_in_txn_aborted, waiting_lock, active_client_wait, longest_active_secs, longest_idle_txn_secs, oldest_xmin_age, max_connections)
      values ($did, now() - interval '30 minutes', 10, 1, 9, 0, 0, 0, 0, 1, 0, 5, 100),

@@ -106,7 +106,7 @@ echo "B: OK"
 
 echo "--- C. seeded growth"
 G=1073741824; M=1048576
-g=$(q "select pgvigil.ensure_instance('dbinfo-grow-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
+g=$(q "select pgvigil.ensure_instance('dbinfo-grow-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres')")
 dbrow() { echo "{\"dbid\":$1,\"datname\":\"$2\",\"is_template\":false,\"allow_conn\":true,\"conn_limit\":-1,\"tablespace\":\"pg_default\",\"size_bytes\":$3}"; }
 q "select pgvigil.import_databases($g, now(), '[$(dbrow 1001 grow $((10*G))), $(dbrow 1002 flat $((5*G))), $(dbrow 1003 young $((3*G)))]'::jsonb)" >/dev/null
 q "select pgvigil.import_tables($g, now(), '[{\"kind\":\"db\",\"dbid\":1001,\"datname\":\"grow\"},

@@ -117,11 +117,11 @@ fi
 
 echo "--- C. forecasts on seeded growth"
 G=1073741824
-i1=$(q "select pgvigil.ensure_instance('storage-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
-i2=$(q "select pgvigil.ensure_instance('storage-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
-i3=$(q "select pgvigil.ensure_instance('storage-rules-rdsauto-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
-i4=$(q "select pgvigil.ensure_instance('storage-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}')")
-i5=$(q "select pgvigil.ensure_instance('storage-rules-rdsmax-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
+i1=$(q "select pgvigil.ensure_instance('storage-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres')")
+i2=$(q "select pgvigil.ensure_instance('storage-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres')")
+i3=$(q "select pgvigil.ensure_instance('storage-rules-rdsauto-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres')")
+i4=$(q "select pgvigil.ensure_instance('storage-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}', 'postgres')")
+i5=$(q "select pgvigil.ensure_instance('storage-rules-rdsmax-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres')")
 disk() { echo "{\"kind\":\"disk\",\"source\":\"$5\",\"mount_point\":\"$1\",\"total_bytes\":$(($2*G)),\"used_bytes\":$(($3*G)),\"free_bytes\":$((($2-$3)*G)),\"holds_data\":$4}"; }
 host() { echo "{\"kind\":\"host\",\"source\":\"$1\"}"; }
 q "select pgvigil.import_host($i1, now(), '[$(host system_stats), $(disk /data 100 80 true system_stats), $(disk /wal 100 90 false system_stats), $(disk /flat 100 50 false system_stats), $(disk /young 100 95 false system_stats),

@@ -159,14 +159,19 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, o Options) (*Fleet, Stats, er
 	// no import of the seed makes one inside its transaction, so two workers crossing a month side by side cannot
 	// deadlock on its parent
 	seedPartitions(ctx, pool, o, grid, specs)
+	// the demo writes as this binary's collector does: its newest migration named (the repository refuses an older one)
+	latest, err := repo.LatestMigration()
+	if err != nil {
+		return nil, st, err
+	}
 	for i, s := range specs {
 		var id int
 		engine := "postgres"
 		if s.Engine != "" {
 			engine = s.Engine
 		}
-		if err := pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, $7)`,
-			s.Name, s.Platform, s.Version, s.VersionNum, s.Replica, s.Tags, engine).Scan(&id); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, $7, $8::text)`,
+			s.Name, s.Platform, s.Version, s.VersionNum, s.Replica, s.Tags, engine, latest).Scan(&id); err != nil {
 			return nil, st, fmt.Errorf("ensure_instance %s: %w", s.Name, err)
 		}
 		f.gens = append(f.gens, NewGen(s, i, o.Seed, grid[0], o.End))
@@ -429,12 +434,15 @@ func (m *importer) steps(ctx context.Context, id int, batches []Batch) error {
 			return fmt.Errorf("marshal %s: %w", b.Collection, err)
 		}
 		// the collection names are this package's own constants: a fixed set, never input
-		q := `SELECT pgvigil.import_` + b.Collection + `($1, $2, $3::jsonb)`
+		q, args, err := repo.ImportCall(b.Collection, id, b.At, string(payload))
+		if err != nil {
+			return err
+		}
 		for attempt := 1; ; attempt++ {
 			if attempt > 1 {
 				m.retries++ // counted when the import is taken again, not when a cancel cuts the pause before it
 			}
-			_, err = m.pool.Exec(ctx, q, id, b.At, string(payload))
+			_, err = m.pool.Exec(ctx, q, args...)
 			// the seed's workers cross a month line side by side: a new month's partition and a shared query_text
 			// row can deadlock two imports, and PostgreSQL rolls the victim back whole (repo.Import's rule)
 			if err == nil || attempt == repo.ImportDeadlockTries || !repo.IsDeadlock(err) || ctx.Err() != nil {

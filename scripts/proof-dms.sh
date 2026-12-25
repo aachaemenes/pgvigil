@@ -24,7 +24,7 @@ echo "recorded: OK"
 
 echo "--- alert rules: seeded states through import_dms on a scratch instance"
 "$BIN" version >/dev/null
-SID=$(q "select pgvigil.ensure_instance('dms-checks-proof-$RANDOM', 'aurora', 'proof', 170009, false, '{proof}')")
+SID=$(q "select pgvigil.ensure_instance('dms-checks-proof-$RANDOM', 'aurora', 'proof', 170009, false, '{proof}', 'postgres')")
 RI='arn:aws:dms:us-east-2:123456789012:rep:PROOFRI'
 seed() { q "select pgvigil.import_dms($SID, now(), \$j\$$1\$j\$::jsonb)" >/dev/null; }
 seed "[{\"kind\":\"ri\",\"ri_arn\":\"$RI\",\"ri_id\":\"proof-ri\",\"status\":\"available\",\"allocated_gb\":20,\"free_storage_bytes\":536870912,\"freeable_bytes\":2000000000,\"swap_bytes\":0},

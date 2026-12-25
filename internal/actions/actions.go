@@ -313,8 +313,9 @@ func Row(at time.Time, r Request, res Result) LogRow {
 // Payload is the jsonb argument of pgvigil.import_actions_log.
 func Payload(rows ...LogRow) ([]byte, error) { return json.Marshal(rows) }
 
-// ImportSQL is the audit write; $1 instance_id, $2 the attempt's time, $3 the payload.
-const ImportSQL = `SELECT pgvigil.import_actions_log($1, $2, $3::jsonb)`
+// ImportSQL is the audit write; $1 instance_id, $2 the attempt's time, $3 the payload, $4 the writer's newest embedded
+// migration (repo.LatestMigration): the repository refuses a web process older than it (0763).
+const ImportSQL = `SELECT pgvigil.import_actions_log($1, $2, $3::jsonb, $4::text)`
 
 func deref(p *string) string {
 	if p == nil {

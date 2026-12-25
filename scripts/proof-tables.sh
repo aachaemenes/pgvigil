@@ -175,7 +175,7 @@ mid=$(q "select instance_id from pgvigil.instances where name='proof-tables-mon-
 echo "B: OK (sizes and dead rows without SELECT; no bloat estimate)"
 
 echo "--- C. table_checks on seeded rows"
-SID=$(q "select pgvigil.ensure_instance('tables-checks-$SUF', 'onprem', 'proof', 160004, false, '{proof}')")
+SID=$(q "select pgvigil.ensure_instance('tables-checks-$SUF', 'onprem', 'proof', 160004, false, '{proof}', 'postgres')")
 tb() { # name relid relpages last_vacuum last_analyze n_live n_mod bloat_pct bloat_bytes xid_age [dbid]
   local db=${11:-1} dn=db
   [[ $db == 1 ]] || dn=db2
@@ -209,7 +209,7 @@ echo "C: OK (6 findings; absence judged only inside a database read this run)"
 
 echo "--- D. findings"
 inst() { # name platform replica settings-json
-  local id; id=$(q "select pgvigil.ensure_instance('$1-$SUF', '$2', 'proof', 160004, $3, '{proof}')")
+  local id; id=$(q "select pgvigil.ensure_instance('$1-$SUF', '$2', 'proof', 160004, $3, '{proof}', 'postgres')")
   q "select pgvigil.import_instance($id, now(), \$j\$[{\"platform\":\"$2\",\"server_version_num\":160004,\"is_replica\":$3,\"max_connections\":100,\"non_default_settings\":$4}]\$j\$::jsonb)" >/dev/null
   echo "$id"; }
 s() { printf '{"name":"%s","value":"%s"}' "$1" "$2"; }
@@ -229,7 +229,7 @@ WANT4="amcheck never run|info autovacuum_freeze_max_age|info database xid age|cr
 echo "D: OK (3 / 6 / 4 pg_gather findings, 11 pg-collector findings and pg-backups' amcheck never run)"
 
 echo "--- E. DMS drain"
-DID=$(q "select pgvigil.ensure_instance('dms-drain-$SUF', 'aurora', 'proof', 160004, false, '{proof}')")
+DID=$(q "select pgvigil.ensure_instance('dms-drain-$SUF', 'aurora', 'proof', 160004, false, '{proof}', 'postgres')")
 ARN=arn:aws:dms:us-east-2:123456789012:task:DRAIN
 task() { printf '[{"kind":"task","task_arn":"%s","task_id":"t-drain","migration_type":"cdc","status":"running","latency_source_s":%s,"latency_target_s":%s,"latency_at":"%s","latency_warn_secs":300,"incoming_changes":10000,"rows_in_s":50,"rows_out_s":150,"disk_source":0,"disk_target":500},{"kind":"table","task_arn":"%s","schema_name":"s","table_name":"x","validation_state":"Suspended records"},{"kind":"table","task_arn":"%s","schema_name":"s","table_name":"y","validation_state":"Validated"}]' "$ARN" "$1" "$1" "$2" "$ARN" "$ARN"; }
 TB=$(date -u +%Y-%m-%dT%H:%M:00Z); TA=$(date -u -d "$TB - 15 min" +%Y-%m-%dT%H:%M:00Z)
@@ -243,7 +243,7 @@ q "select detail from pgvigil.dms_checks where instance_id=$DID and check_name='
 echo "E: OK (speed 1.667x, caught up in 900 s by latency, 100 s by rows; spill and suspended-validation checks)"
 
 echo "--- F. statement windows"
-SQ=$(q "select pgvigil.ensure_instance('stmts-$SUF', 'onprem', 'proof', 160004, false, '{proof}')")
+SQ=$(q "select pgvigil.ensure_instance('stmts-$SUF', 'onprem', 'proof', 160004, false, '{proof}', 'postgres')")
 q "select pgvigil.ensure_month_partition('statements_delta', now()); select pgvigil.ensure_month_partition('activity_sample', now());" >/dev/null
 q "insert into pgvigil.statements_delta (instance_id, snapshot_at, interval_secs, dbid, userid, queryid, toplevel, calls, total_exec_ms, rows, shared_blks_read, shared_blks_hit, temp_blks_read, temp_blks_written, wal_bytes)
    values ($SQ, now() - interval '30 min', 60, 1, 1, 11, true, 10, 90000, 10, 100, 1000, 0, 0, 0),

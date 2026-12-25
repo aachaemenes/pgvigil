@@ -224,6 +224,7 @@ var tables = []Table{
 	window("instance_setting_history", "changed_at"),
 	state("instance_state").audit("connected_user"),
 	state("instance_tag_overrides").audit("set_by"),
+	state("instance_text_settings"), // one row an instance, two settings' words and no text (0062's import_text_settings)
 	state("instance_versions"),
 	state("instances"),
 	window("investigation_journal", "at").carry(CarryAudit),

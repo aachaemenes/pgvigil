@@ -176,7 +176,7 @@ arch() {
        \"last_archived_time\":$la,\"last_failed_time\":$lf,\"last_failed_wal\":$([ "${7:-}" = failed ] && echo '"00000001000000000000000A"' || echo null),
        \"is_replica\":$6,\"wal_segment_bytes\":16777216,\"archive_lag_bytes\":$4,\"archive_warn_minutes\":$5}]')" >/dev/null
 }
-inst() { q "select pgvigil.ensure_instance('backups-$1-$SUF', '$2', 'proof', 180000, false, '{proof}')"; }
+inst() { q "select pgvigil.ensure_instance('backups-$1-$SUF', '$2', 'proof', 180000, false, '{proof}', 'postgres')"; }
 b1=$(inst b1 onprem); b2=$(inst b2 onprem); b3=$(inst b3 onprem); b4=$(inst b4 onprem); b5=$(inst b5 aurora); b6=$(inst b6 onprem); b7=$(inst b7 onprem)
 b8=$(inst b8 onprem); b9=$(inst b9 onprem)
 arch "$b1" on 90 50331648 60 false

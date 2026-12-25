@@ -827,8 +827,8 @@ if want SP; then
   read_ hadr-p 1
 fi
 if want AU; then
-  AW=$(q "select pgvigil.ensure_instance('aurora-w', 'aurora', 'PostgreSQL 16.6', 160006, false, '{}')")
-  AR=$(q "select pgvigil.ensure_instance('aurora-r', 'aurora', 'PostgreSQL 16.6', 160006, true, '{}')")
+  AW=$(q "select pgvigil.ensure_instance('aurora-w', 'aurora', 'PostgreSQL 16.6', 160006, false, '{}', 'postgres')")
+  AR=$(q "select pgvigil.ensure_instance('aurora-r', 'aurora', 'PostgreSQL 16.6', 160006, true, '{}', 'postgres')")
   q "select pgvigil.import_replication($AW, now(), '[{\"kind\":\"aurora_replica\",\"server_id\":\"aurora-w\",\"session_id\":\"MASTER_SESSION_ID\",\"replica_lag_in_msec\":400000},{\"kind\":\"aurora_replica\",\"server_id\":\"reader-1\",\"session_id\":\"s1\",\"replica_lag_in_msec\":400000},{\"kind\":\"aurora_replica\",\"server_id\":\"reader-2\",\"session_id\":\"s2\",\"replica_lag_in_msec\":45000}]'::jsonb)" >/dev/null
   r=$(q "select string_agg(severity || ' ' || value, '; ' order by value) from pgvigil.findings where instance_id = $AW and setting = 'Aurora replica lag'")
   [[ "$r" == "critical replica reader-1:"*"; warning replica reader-2:"* ]] && ok "AU 'Aurora replica lag': critical reader-1, warning reader-2" || fail "AU findings: '$r'"
@@ -882,7 +882,7 @@ if want AF; then
   q "select pgvigil.import_pg_threshold(now(), '{\"op\":\"set\",\"key\":\"standby_replay_lag\",\"level\":\"instance\",\"instance_id\":$AFID,\"warn\":0,\"crit\":300,\"ui_user\":\"proof\"}'::jsonb)" >/dev/null
   # the cluster's writer, monitored (a stand-in instance reading the replica fresh): a reader
   # raises 'Aurora replica lag' only when no monitored writer reads that replica (AU2) - AF judges the reader WITH one
-  AFW=$(q "select pgvigil.ensure_instance('hadr-af-w', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
+  AFW=$(q "select pgvigil.ensure_instance('hadr-af-w', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
   q "select pgvigil.import_replication($AFW, now(), '[{\"kind\":\"aurora_replica\",\"server_id\":\"hadr-af-w\",\"session_id\":\"MASTER_SESSION_ID\",\"replica_lag_in_msec\":0},{\"kind\":\"aurora_replica\",\"server_id\":\"hadr-af-r\",\"session_id\":\"af-session\",\"replica_lag_in_msec\":20}]'::jsonb)" >/dev/null
   read_ hadr-sa 2
   r=$(q "select coalesce((select in_recovery || '|' || has_receiver from pgvigil.pg_repl_standby_state where instance_id = $AFID), 'no state') || '|' ||
@@ -908,9 +908,9 @@ fi
 
 # ---- AB: an Aurora cluster's backups read on its instances: once per cluster, a stable holder ---
 if want AB; then
-  ABW=$(q "select pgvigil.ensure_instance('hadr-ab-w', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")   # first: the lowest id
-  ABR=$(q "select pgvigil.ensure_instance('hadr-ab-r', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
-  ABX=$(q "select pgvigil.ensure_instance('hadr-ab-x', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
+  ABW=$(q "select pgvigil.ensure_instance('hadr-ab-w', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")   # first: the lowest id
+  ABR=$(q "select pgvigil.ensure_instance('hadr-ab-r', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
+  ABX=$(q "select pgvigil.ensure_instance('hadr-ab-x', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
   abread() { # abread <instance_id> <is_replica true|false> <cluster> [arn]: one backups import as the collector sends it on Aurora
     local arn=""; [[ -n "${4:-}" ]] && arn=",\"arn\":\"$4\""
     q "select pgvigil.import_backups($1, now(), '[{\"kind\":\"archiver\",\"name\":\"pg_stat_archiver\",\"archive_mode\":\"on\",\"archive_set\":true,
@@ -965,8 +965,8 @@ if want AB; then
     || fail "AB5 the holder inactive: '$r' (expected only hadr-ab-r's two)"
   q "update pgvigil.instances set is_active = false where instance_id in ($ABR, $ABW, $ABX)" >/dev/null
   # AB6 / AB7: the ARN, where the cloud rows carry one, decides the cluster (stand-in ARNs, no real account)
-  ABY=$(q "select pgvigil.ensure_instance('hadr-ab-y', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
-  ABZ=$(q "select pgvigil.ensure_instance('hadr-ab-z', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
+  ABY=$(q "select pgvigil.ensure_instance('hadr-ab-y', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
+  ABZ=$(q "select pgvigil.ensure_instance('hadr-ab-z', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
   ARNA='arn:aws:rds:region-a:000000000000:cluster:ab-same'; ARNB='arn:aws:rds:region-b:000000000000:cluster:ab-same'
   abread "$ABY" false ab-same "$ARNA"; abread "$ABZ" false ab-same "$ARNB"
   r=$(abf)
@@ -978,9 +978,9 @@ if want AB; then
     && ok "AB7 a writer and a reader of one ARN: the two once, on the lower id hadr-ab-y ($r; $r2)" || fail "AB7 one ARN, a writer and a reader: '$r', cells '$r2' (expected only hadr-ab-y's two, 'hadr-ab-y=- hadr-ab-z=hadr-ab-y')"
   q "update pgvigil.instances set is_active = false where instance_id in ($ABY, $ABZ)" >/dev/null
   # AB8 / AB9: a row with no ARN beside rows with one, of one identifier
-  ABA=$(q "select pgvigil.ensure_instance('hadr-ab-a', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")   # first: the lowest id
-  ABE=$(q "select pgvigil.ensure_instance('hadr-ab-e', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
-  ABD=$(q "select pgvigil.ensure_instance('hadr-ab-d', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}')")
+  ABA=$(q "select pgvigil.ensure_instance('hadr-ab-a', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")   # first: the lowest id
+  ABE=$(q "select pgvigil.ensure_instance('hadr-ab-e', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
+  ABD=$(q "select pgvigil.ensure_instance('hadr-ab-d', 'aurora', 'PostgreSQL 18.0', 180000, false, '{}', 'postgres')")
   ARNM='arn:aws:rds:region-a:000000000000:cluster:ab-mix'; ARNN='arn:aws:rds:region-b:000000000000:cluster:ab-mix'
   abread "$ABA" true ab-mix "$ARNM"; abread "$ABE" false ab-mix
   r=$(abf); r2=$(abcell)
@@ -1060,7 +1060,7 @@ fi
 # ---- 375: the hourly rollup (0150), repository rows on a stand-in instance ------------------------------------------
 imp() { q "select pgvigil.import_replication($1, $2, '$3'::jsonb)" >/dev/null; }   # imp <instance_id> <timestamptz sql> <payload>: one read
 if want RU || want LK || want LD; then
-  RU=$(q "select pgvigil.ensure_instance('ru-standin', 'self-managed', '18.0', 180000, false, '{}')")
+  RU=$(q "select pgvigil.ensure_instance('ru-standin', 'self-managed', '18.0', 180000, false, '{}', 'postgres')")
   H=$(q "select to_char(date_trunc('hour', now() at time zone 'UTC') - interval '3 hours', 'YYYY-MM-DD HH24:00:00+00')")
 fi
 if want RU; then
@@ -1194,7 +1194,7 @@ if want LD; then
   elif [[ -n "${LD_JIT:-}" ]]; then fail "LD_JIT='$LD_JIT': only 'off' is known"; fi
   JT="${LD_JIT:+ [LD_JIT=$LD_JIT: the proof store set jit off]}"   # every LD / LDR / LDB verdict says so
   echo "  LD the store's jit for a new session: $(q "select current_setting('jit')") (LD_JIT='${LD_JIT:-}'); a session with jit on: $(q "set jit = on; select 'pg_jit_available ' || pg_jit_available()::text || ', jit_above_cost ' || current_setting('jit_above_cost') || ', jit_optimize_above_cost ' || current_setting('jit_optimize_above_cost') || ', jit_inline_above_cost ' || current_setting('jit_inline_above_cost')")"
-  LD=$(q "select pgvigil.ensure_instance('ld-standin', 'self-managed', '18.0', 180000, true, '{}')")
+  LD=$(q "select pgvigil.ensure_instance('ld-standin', 'self-managed', '18.0', 180000, true, '{}', 'postgres')")
   t0=$(date +%s)
   r=$(psql "$RDSN dbname=pgvigil" -XAtq -v ON_ERROR_STOP=1 2>&1 <<SQL
 set session_replication_role = replica;   -- history stored before the upgrade: no trigger

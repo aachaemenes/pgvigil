@@ -322,16 +322,16 @@ echo "  $GOT ($N attempts)"
 WANT="full:done=3 full:refused=9 jobstart:refused=2 nodsn:refused=1 noright:failed=2 samelogin:refused=1 sysadmin:refused=1"
 [ "$GOT" = "$WANT" ] || fail "G: the audit holds '$GOT', want '$WANT'"
 [ "$(q "select count(*) from pgvigil.actions_log where instance_name like 'proof-act-%-$SUF' and (ui_user <> '$USR' or reason = '' or statement is null or engine <> 'sqlserver' or detail is null)")" = 0 ] || fail "G: a row misses the user, the reason, the statement or the engine"
-pgi=$(q "select pgvigil.ensure_instance('proof-act-pg-$SUF', 'onprem', '18', 180000, false, '{}')")
-q "select pgvigil.import_actions_log($pgi, now(), '[{\"instance_name\":\"proof-act-pg-$SUF\",\"ui_user\":\"u\",\"action\":\"cancel\",\"pid\":7,\"reason\":\"a postgres row\",\"outcome\":\"done\"}]'::jsonb)" >/dev/null
-q "select pgvigil.import_actions_log($pgi, now(), '[{\"instance_name\":\"proof-act-pg-$SUF\",\"ui_user\":\"u\",\"action\":\"explain_analyze\",\"reason\":\"a postgres row without a pid\",\"outcome\":\"done\"}]'::jsonb)" >/dev/null
+pgi=$(q "select pgvigil.ensure_instance('proof-act-pg-$SUF', 'onprem', '18', 180000, false, '{}', 'postgres')")
+q "select pgvigil.import_actions_log($pgi, now(), '[{\"instance_name\":\"proof-act-pg-$SUF\",\"ui_user\":\"u\",\"action\":\"cancel\",\"pid\":7,\"reason\":\"a postgres row\",\"outcome\":\"done\"}]'::jsonb, '9999')" >/dev/null
+q "select pgvigil.import_actions_log($pgi, now(), '[{\"instance_name\":\"proof-act-pg-$SUF\",\"ui_user\":\"u\",\"action\":\"explain_analyze\",\"reason\":\"a postgres row without a pid\",\"outcome\":\"done\"}]'::jsonb, '9999')" >/dev/null
 # the two rows above match audit()'s pattern (proof-act-%-<suf>): N counts them, so H's first expect reads the true total
 N=$((N + 2))
 [ "$(q "select string_agg(engine || '|' || action || '|' || coalesce(pid::text, 'no pid'), ' ; ' order by action_id) from pgvigil.actions_log where instance_name = 'proof-act-pg-$SUF'")" = "postgres|cancel|7 ; postgres|explain_analyze|no pid" ] \
   || fail "G: the PostgreSQL-shaped rows: $(q "select engine, action, pid from pgvigil.actions_log where instance_name = 'proof-act-pg-$SUF'")"
-if q "select pgvigil.import_mssql_actions_log(${IID[$I1]}, now(), '[{\"instance_name\":\"$I1\",\"ui_user\":\"u\",\"action\":\"kill\",\"reason\":\"a kill without a session id\",\"outcome\":\"done\"}]'::jsonb)" >"$TMPD/bad.out" 2>&1; then fail "G: a kill without a pid was stored"; fi
+if q "select pgvigil.import_mssql_actions_log(${IID[$I1]}, now(), '[{\"instance_name\":\"$I1\",\"ui_user\":\"u\",\"action\":\"kill\",\"reason\":\"a kill without a session id\",\"outcome\":\"done\"}]'::jsonb, '9999')" >"$TMPD/bad.out" 2>&1; then fail "G: a kill without a pid was stored"; fi
 grep -q "actions_log_pid_check" "$TMPD/bad.out" || { cat "$TMPD/bad.out" >&2; fail "G: the pid refusal's text"; }
-if q "select pgvigil.import_mssql_actions_log(${IID[$I1]}, now(), '[{\"instance_name\":\"$I1\",\"ui_user\":\"u\",\"action\":\"terminate\",\"pid\":7,\"reason\":\"not an action of this engine\",\"outcome\":\"done\"}]'::jsonb)" >"$TMPD/bad.out" 2>&1; then fail "G: a sqlserver row with action terminate was stored"; fi
+if q "select pgvigil.import_mssql_actions_log(${IID[$I1]}, now(), '[{\"instance_name\":\"$I1\",\"ui_user\":\"u\",\"action\":\"terminate\",\"pid\":7,\"reason\":\"not an action of this engine\",\"outcome\":\"done\"}]'::jsonb, '9999')" >"$TMPD/bad.out" 2>&1; then fail "G: a sqlserver row with action terminate was stored"; fi
 grep -q "actions_log_action_check" "$TMPD/bad.out" || { cat "$TMPD/bad.out" >&2; fail "G: the refusal's text"; }
 : > "$BODY"
 echo "G: OK"

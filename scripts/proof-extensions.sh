@@ -170,7 +170,7 @@ $want"
 echo "re-created $T2 and the role preload:"; h3 ""
 
 echo "--- C. seeded rules"
-seed() { q "select pgvigil.ensure_instance('proof-ext-$1-$SUF', 'onprem', '16.4', 160004, false, '{}')"; }
+seed() { q "select pgvigil.ensure_instance('proof-ext-$1-$SUF', 'onprem', '16.4', 160004, false, '{}', 'postgres')"; }
 imp() { q "select pgvigil.import_extensions($1, now() + make_interval(secs => $2), '$3'::jsonb)" >/dev/null; }
 ix=$(seed x); iy=$(seed y); iz=$(seed z)
 imp "$ix" 0 '[{"kind":"available","name":"plpgsql","default_version":"1.0"},

@@ -70,14 +70,14 @@ echo "recorded: OK"
 echo "--- rules: seeded rows through the import functions"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null
-RDS=$(q "select pgvigil.ensure_instance('proof-rds', 'rds', '16.4', 160004, false, '{proof}')")
-AUR=$(q "select pgvigil.ensure_instance('proof-aurora', 'aurora', '17.4', 170004, false, '{proof}')")
-ONP=$(q "select pgvigil.ensure_instance('proof-onprem', 'onprem', '18.0', 180000, false, '{proof}')")
-IDL=$(q "select pgvigil.ensure_instance('proof-idle', 'rds', '16.4', 160004, false, '{proof}')")
-PIO=$(q "select pgvigil.ensure_instance('proof-piops', 'rds', '16.4', 160004, false, '{proof}')")
-WAL=$(q "select pgvigil.ensure_instance('proof-wal', 'onprem', '18.0', 180000, false, '{proof}')")
-QUE=$(q "select pgvigil.ensure_instance('proof-queue', 'rds', '16.4', 160004, false, '{proof}')")
-TIM=$(q "select pgvigil.ensure_instance('proof-timed', 'onprem', '18.0', 180000, false, '{proof}')")
+RDS=$(q "select pgvigil.ensure_instance('proof-rds', 'rds', '16.4', 160004, false, '{proof}', 'postgres')")
+AUR=$(q "select pgvigil.ensure_instance('proof-aurora', 'aurora', '17.4', 170004, false, '{proof}', 'postgres')")
+ONP=$(q "select pgvigil.ensure_instance('proof-onprem', 'onprem', '18.0', 180000, false, '{proof}', 'postgres')")
+IDL=$(q "select pgvigil.ensure_instance('proof-idle', 'rds', '16.4', 160004, false, '{proof}', 'postgres')")
+PIO=$(q "select pgvigil.ensure_instance('proof-piops', 'rds', '16.4', 160004, false, '{proof}', 'postgres')")
+WAL=$(q "select pgvigil.ensure_instance('proof-wal', 'onprem', '18.0', 180000, false, '{proof}', 'postgres')")
+QUE=$(q "select pgvigil.ensure_instance('proof-queue', 'rds', '16.4', 160004, false, '{proof}', 'postgres')")
+TIM=$(q "select pgvigil.ensure_instance('proof-timed', 'onprem', '18.0', 180000, false, '{proof}', 'postgres')")
 metric() { # instance source metric unit value minutes-ago
   printf '{"kind":"metric","source":"%s","dim":"proof","metric":"%s","stat":"Average","unit":"%s","value":%s,"at":"%s"}' \
     "$1" "$2" "$3" "$4" "$(date -u -d "-$5 minutes" +%Y-%m-%dT%H:%M:00Z)"

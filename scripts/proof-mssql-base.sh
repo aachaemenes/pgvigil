@@ -147,7 +147,7 @@ bid=$(q "select instance_id from pgvigil.instances where name='$N2'")
 echo "C: OK"
 
 echo "--- D. a name is one engine"
-if q "select pgvigil.ensure_instance('$N1', 'onprem', 'x', 170000, false, '{}')" >"$OUT" 2>&1; then fail "D: the name was accepted as postgres"; fi
+if q "select pgvigil.ensure_instance('$N1', 'onprem', 'x', 170000, false, '{}', 'postgres')" >"$OUT" 2>&1; then fail "D: the name was accepted as postgres"; fi
 grep -q "already stored as engine sqlserver" "$OUT" || { cat "$OUT"; fail "D: the refusal's text"; }
 # the race: two sessions' FIRST call for one new name, one per engine. The first holds its insert open; the second
 # has read "no such name" by then and waits on the unique index. After the commit exactly one row exists, under

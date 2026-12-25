@@ -602,7 +602,7 @@ echo "  $JY"
 echo "Y: OK"
 
 echo "--- Z. the engine check and the roles"
-pgi=$(q "select pgvigil.ensure_instance('proof-qs-pg-$SUF', 'onprem', 'x', 170000, false, '{}')")
+pgi=$(q "select pgvigil.ensure_instance('proof-qs-pg-$SUF', 'onprem', 'x', 170000, false, '{}', 'postgres')")
 if q "select pgvigil.import_mssql_querystore($pgi, now(), '[$STORE]'::jsonb)" >/dev/null 2>"$OUT"; then fail "Z: the import took a PostgreSQL instance"; fi
 grep -q "is not a SQL Server instance" "$OUT" || fail "Z: the refusal: $(cat "$OUT")"
 SIG="pgvigil.import_mssql_querystore(int, timestamptz, jsonb)"

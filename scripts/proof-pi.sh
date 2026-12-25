@@ -68,7 +68,7 @@ echo "recorded: OK (the PI side from the API reference's shape: not proven live,
 echo "--- rules: seeded serverless windows through import_serverless"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null
-inst() { q "select pgvigil.ensure_instance('$1', 'aurora', '17.4', 170004, false, '{proof}')"; }
+inst() { q "select pgvigil.ensure_instance('$1', 'aurora', '17.4', 170004, false, '{proof}', 'postgres')"; }
 # window <id> <minutes-ago of the newest point> <points> <acu> <hit> <reads> <cpu> [<acu of the newest point>]:
 # one datapoint per 5 minutes of each metric
 window() {

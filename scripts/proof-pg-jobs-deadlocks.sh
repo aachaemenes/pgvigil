@@ -424,7 +424,7 @@ run_major() {
   local N0 IMS
   N0=$(q "select count(*) from pgvigil.actions_log where action = 'job_stop'")
   [ "$(postj jobs/actions/stop "${BODY/proof 161: stop the sleeper/proof 161\\u0000 nul},\"confirm\":\"pgv161_sleeper\"}" h)" = 400 ] || fail "B: a NUL: $(cat "$WORK/b")"
-  IMS=$(q "select pgvigil.ensure_instance('pgjd-$V-ms', 'onprem', '16', 60000, false, '{}')")
+  IMS=$(q "select pgvigil.ensure_instance('pgjd-$V-ms', 'onprem', '16', 60000, false, '{}', 'postgres')")
   q "update pgvigil.instances set engine = 'sqlserver' where instance_id = $IMS" >/dev/null
   [ "$(postj jobs/actions/stop "${BODY/\"instance_id\":$I/\"instance_id\":$IMS},\"confirm\":\"pgv161_sleeper\"}" h)" = 400 ] || fail "B: a SQL Server instance: $(cat "$WORK/b")"
   [ "$(q "select count(*) from pgvigil.actions_log where action = 'job_stop'")" = "$N0" ] || fail "B: the NUL or the SQL Server instance wrote an audit row"
@@ -444,7 +444,7 @@ run_major() {
   echo "B: OK ($R)"
 
   echo "--- C. Running now from crafted rows"
-  ISTUB=$(q "select pgvigil.ensure_instance('pgjd-$V-stub', 'onprem', '$V', 60000, false, '{}')")
+  ISTUB=$(q "select pgvigil.ensure_instance('pgjd-$V-stub', 'onprem', '$V', 60000, false, '{}', 'postgres')")
   q "select pgvigil.import_jobs($ISTUB, now() - interval '2 minutes', '[
    {\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":900,\"job_name\":\"stub-a\",\"schedule\":\"0 * * * *\",\"command\":\"select 1\",\"datname\":\"app\",\"run_as\":\"app\",\"active\":true},
    {\"kind\":\"job\",\"scheduler\":\"pg_cron\",\"job_id\":901,\"job_name\":\"stub-b\",\"schedule\":\"0 * * * *\",\"command\":\"select 2\",\"datname\":\"app\",\"run_as\":\"app\",\"active\":true},

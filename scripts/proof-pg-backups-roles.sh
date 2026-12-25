@@ -366,7 +366,7 @@ ok "F: default, instance, tag, the instance over the tag"
 
 
 echo "--- S. the rules on seeded rows"
-seed() { q "select pgvigil.ensure_instance('$1-$SUF', 'onprem', 'x', ${2:-180000}, ${3:-false}, '{}')"; }
+seed() { q "select pgvigil.ensure_instance('$1-$SUF', 'onprem', 'x', ${2:-180000}, ${3:-false}, '{}', 'postgres')"; }
 SYS=7000000000000000162
 for n in s1 s2 s3 s4; do eval "I_$n=$(seed $n 180000 true)"; done
 I_s4p=$(seed s4p)
@@ -412,7 +412,7 @@ rc8 40 1 "wal receiver"; rc8 30 1 checkpoint; rc8 20 2 "wal receiver"; rc8 10 1 
 [[ $(q "select count(*) || '|' || max(change) || '|' || max(from_timeline) || '|' || max(to_timeline) from pgvigil.pg_role_changes where instance_id = $I_s8c") == "1|timeline|1|2" \
    && $(q "select timeline_id from pgvigil.pg_role_state where instance_id = $I_s8c") == 2 ]] || fail "S8b: $(q "select change, from_timeline, to_timeline from pgvigil.pg_role_changes where instance_id = $I_s8c")"
 ok "S8: a demotion timed by the restart, a trailing checkpoint timeline ignored, a rise across a source switch counted once"
-I_s9=$(q "select pgvigil.ensure_instance('s9-$SUF', 'rds', 'x', 160000, false, '{}')")
+I_s9=$(q "select pgvigil.ensure_instance('s9-$SUF', 'rds', 'x', 160000, false, '{}', 'postgres')")
 q "select pgvigil.import_backups($I_s9, now(), '[{\"kind\":\"archiver\",\"name\":\"pg_stat_archiver\",\"archive_mode\":\"on\",\"archive_set\":true,\"is_replica\":false,\"wal_segment_bytes\":16777216,\"archive_lag_bytes\":0,\"archive_warn_minutes\":60},{\"kind\":\"cloud\",\"name\":\"db-s9\",\"resource_kind\":\"instance\",\"retention_days\":10},{\"kind\":\"snapshots_read\",\"name\":\"snapshots\",\"count\":0}]')" >/dev/null
 ret() { q "select coalesce(string_agg(severity || '|' || check_name, ','), 'none') from pgvigil.backup_rule_hits where instance_id = $I_s9 and check_name like 'retention%'"; }
 [[ $(ret) == none ]] || fail "S9 default $(ret)"

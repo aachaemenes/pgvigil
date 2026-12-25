@@ -58,10 +58,10 @@ psql "$PGVIGIL_REPO_DSN" -XAtq \
   -c "create role $MON login password '$PW' in role pg_monitor" \
   -c "create role $ACT login password '$PW' nosuperuser in role pg_signal_backend" \
   -c "create role $APP login password '$PW'" \
-  -c "select pgvigil.ensure_instance('$I1', 'onprem', '18', 180000, false, '{}')" \
-  -c "select pgvigil.ensure_instance('$I2', 'onprem', '18', 180000, false, '{}')" >/dev/null
+  -c "select pgvigil.ensure_instance('$I1', 'onprem', '18', 180000, false, '{}', 'postgres')" \
+  -c "select pgvigil.ensure_instance('$I2', 'onprem', '18', 180000, false, '{}', 'postgres')" >/dev/null
 
-[[ $(psql "$(dsn "$COL")" -XAt -c "select has_function_privilege('pgvigil.import_actions_log(int, timestamptz, jsonb)', 'EXECUTE')") == t ]] \
+[[ $(psql "$(dsn "$COL")" -XAt -c "select has_function_privilege('pgvigil.import_actions_log(int, timestamptz, jsonb, text)', 'EXECUTE')") == t ]] \
   || fail "the collector login may not call import_actions_log"
 out=$(psql "$(dsn "$COL")" -XAt -c "delete from pgvigil.actions_log" 2>&1 || true)
 [[ "$out" == *"permission denied"* ]] || fail "the collector login could delete from actions_log: $out"

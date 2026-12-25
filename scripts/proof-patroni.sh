@@ -469,7 +469,7 @@ echo "  H: pv-tls without a client certificate: $(q "select message from pgvigil
 ok "H: https on 8009 read with the CA, then with a client certificate; each wrong setting says what to change"
 
 echo "--- S. the rules on seeded rows"
-seed() { q "select pgvigil.ensure_instance('$1-$SUF', 'onprem', 'x', 180000, false, '{}')"; }
+seed() { q "select pgvigil.ensure_instance('$1-$SUF', 'onprem', 'x', 180000, false, '{}', 'postgres')"; }
 imp() { q "select pgvigil.import_patroni($1, now() - interval '$2 seconds', '$3'::jsonb)" >/dev/null; }
 R() { echo "{\"kind\":\"patroni_read\",\"url\":\"u\",\"ok\":true,\"cluster_ok\":${3:-true},\"scope\":\"$1\",\"members\":2,\"leader\":$2,\"system_identifier\":\"s-$1\"}"; }
 Mb() { echo "{\"kind\":\"patroni\",\"member\":\"$1\",\"role\":\"$2\",\"state\":\"$3\",\"api_ok\":true${4:+,$4}}"; }

@@ -208,7 +208,7 @@ t=$(synth pending); imp "$t" "now()" "[$(ag 0),$(svc 'Other (start operation pen
 t=$(synth kept); imp "$t" "now()" "[$(ag 0),$(svc Stopped Disabled)]"; imp "$t" "now() + interval '1 second'" "[$(ag 0)]"; want "$t" agent "0|1|disabled|true" "a disabled Agent after a read without the service list"
 if q "select pgvigil.import_mssql_services($s, now() + interval '9 seconds', '[{\"kind\":\"dumps\",\"dump_count\":0}]'::jsonb)" >"$OUT" 2>&1; then fail "E: a payload without an agent row was accepted"; fi
 grep -q "no agent row" "$OUT" || fail "E: the refusal's text: $(cat "$OUT")"
-pgi=$(q "select pgvigil.ensure_instance('proof-svc-pg-$SUF', 'onprem', '17.0', 170000, false, '{}')")
+pgi=$(q "select pgvigil.ensure_instance('proof-svc-pg-$SUF', 'onprem', '17.0', 170000, false, '{}', 'postgres')")
 if q "select pgvigil.import_mssql_services($pgi, now(), '[$(ag 1)]'::jsonb)" >"$OUT" 2>&1; then fail "E: a PostgreSQL instance was accepted"; fi
 grep -q "not a SQL Server instance" "$OUT" || fail "E: the PostgreSQL refusal's text: $(cat "$OUT")"
 echo "E: OK"

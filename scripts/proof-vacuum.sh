@@ -150,7 +150,7 @@ wait "$VAC_PID" 2>/dev/null || true; VAC_PID=
 echo "B: OK (one run, two samples, waited on a lock)"
 
 echo "--- C. checks on seeded imports"
-SID=$(q "select pgvigil.ensure_instance('vacuum-checks-$SUF', 'onprem', 'proof', 160004, false, '{proof}')")
+SID=$(q "select pgvigil.ensure_instance('vacuum-checks-$SUF', 'onprem', 'proof', 160004, false, '{proof}', 'postgres')")
 imp() { q "select pgvigil.import_$1($SID, '$2'::timestamptz, \$j\$$3\$j\$::jsonb)" >/dev/null; }
 T=$(q "select date_trunc('minute', now())")
 SUM='{"kind":"summary","autovacuum":"off","track_counts":"on","max_workers":3,"workers_running":2}'
@@ -181,7 +181,7 @@ imp vacuum_tables "$(at '19 hours')" "[$SET,$WRAP,$DBR,$HOTOK,$COLD]"
 echo "C: OK ($(q "select count(*) from pgvigil.vacuum_checks where instance_id=$SID") checks on the scratch instance after the release read)"
 
 echo "--- C2. more fixtures"
-S2=$(q "select pgvigil.ensure_instance('vacuum-fold-$SUF', 'onprem', 'proof', 160004, false, '{proof}')")
+S2=$(q "select pgvigil.ensure_instance('vacuum-fold-$SUF', 'onprem', 'proof', 160004, false, '{proof}', 'postgres')")
 imp2() { q "select pgvigil.import_$1($S2, '$2'::timestamptz, \$j\$$3\$j\$::jsonb)" >/dev/null; }
 SUM2='{"kind":"summary","autovacuum":"on","track_counts":"on","max_workers":3,"workers_running":1}'
 vr() { printf '{"kind":"%s","pid":%s,"dbid":1,"datname":"db","relid":%s,"table_name":"s.%s","is_auto":false,"is_wraparound":false,"phase":"%s","heap_blks_total":%s,"heap_blks_scanned":%s,"query_start":"2026-11-09T09:00:00Z","elapsed_secs":%s%s}' "$@"; }

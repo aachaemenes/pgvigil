@@ -207,10 +207,10 @@ D1=$(q "select instance_id from pgvigil.instances where 'demo' = any (tags) orde
 D1N=$(q "select name from pgvigil.instances where instance_id = $D1")
 D2=$(q "select s.instance_id from pgvigil.alert_state s join pgvigil.instances i using (instance_id) where 'demo' = any (i.tags) and s.instance_id <> $D1 order by s.last_sent_at desc limit 1")
 KEY=$(q "select finding_key from pgvigil.alert_state where instance_id = $D2 order by last_sent_at desc limit 1")
-REAL=$(q "select pgvigil.ensure_instance('prod-db1', 'onprem', 'real', 160004, false, '{prod}')")
-TAGGED=$(q "select pgvigil.ensure_instance('prod-db2', 'onprem', 'real', 160004, false, '{demo}')")
+REAL=$(q "select pgvigil.ensure_instance('prod-db1', 'onprem', 'real', 160004, false, '{prod}', 'postgres')")
+TAGGED=$(q "select pgvigil.ensure_instance('prod-db2', 'onprem', 'real', 160004, false, '{demo}', 'postgres')")
 # the demo's tag AND its name prefix, made after this demo process seeded: not one of the instances the door was given
-STALE=$(q "select pgvigil.ensure_instance('demo-proof-stale', 'onprem', 'real', 160004, false, '{demo}')")
+STALE=$(q "select pgvigil.ensure_instance('demo-proof-stale', 'onprem', 'real', 160004, false, '{demo}', 'postgres')")
 [[ -n "$D1" && -n "$D2" && -n "$KEY" && -n "$REAL" && -n "$TAGGED" && -n "$STALE" ]] || die "the rig: demo instances $D1 / $D2, key '$KEY', prod-db1 $REAL, prod-db2 $TAGGED, demo-proof-stale $STALE"
 # R1b's ground: the demo instances with a failed job run (pg_cron / pgAgent, or SQL Server Agent's job outcome row),
 # PostgreSQL's first, as [{id, name, tab}] - tab is that engine's Jobs page
