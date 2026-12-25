@@ -255,7 +255,9 @@ func rekeyPasswordLogEvents(ctx context.Context, db TxConn, id int, st *RangeSta
 // cronMessageWithheld is a stored pg_cron run (alias r) whose message the collector now withholds and the store still
 // holds: a message beside a command the password pass picks (cronMessageWordRE, the pick's own words), read on the
 // command as stored - a stored command the password mask changes still holds the word, or its URL's '://'.
-var cronMessageWithheld = `(r.return_message IS NOT NULL AND r.return_message <> '<masked>' AND r.command ~* ` + sqlLit(cronMessageWordRE) + `)`
+// A command that holds the mask's mark held a value, whatever word is left of it: migrate's file step may have masked it
+// before this one reads it (repo's remask).
+var cronMessageWithheld = `(r.return_message IS NOT NULL AND r.return_message <> '<masked>' AND (r.command ~* ` + sqlLit(cronMessageWordRE) + ` OR strpos(r.command, '<masked>') > 0))`
 
 // cronPairs reads pairs of a distinct stored text and its password-masked form (maskSQL, run by the query) and returns
 // the texts the collector's form changes, with that form: the masked text, normalized when normalized, then masked for

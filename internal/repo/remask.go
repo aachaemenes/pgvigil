@@ -24,13 +24,19 @@ type remaskTable struct {
 	json   []string // jsonb columns: every string inside them
 	hash   string   // the jsonb column whose md5 is the row's def_hash ("" = none)
 	script string   // the text column holding a job's script (jobmask.StoredScript decodes its commands), "" = none
+	only   string   // a condition on the rows read, "" = all
 }
+
+// cronPassDone leaves out of the step a pg_cron text whose password pass is still owed (a release before v0.3.2 stored it):
+// the job rules mask the start of some values alone, and what they leave is no longer a form the pass knows. migrate runs the
+// pass on the text as stored and these rules after it (RemaskCronText).
+const cronPassDone = `scheduler <> 'pg_cron' OR EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = j.instance_id AND s.passwords_masked)`
 
 // in 0272's lock order: pg_cron's and pgAgent's jobs and runs (masked by the collector as a step's text is), SQL
 // Server's runs and jobs (the description masked by the collector), then the versions of both
 var remaskTables = []remaskTable{
-	{table: "jobs", text: []string{"command"}},
-	{table: "job_runs", text: []string{"command", "return_message"}},
+	{table: "jobs", text: []string{"command"}, only: cronPassDone},
+	{table: "job_runs", text: []string{"command", "return_message"}, only: cronPassDone},
 	{table: "mssql_job_runs", text: []string{"message", "failed_message"}},
 	{table: "mssql_jobs", text: []string{"description", "last_message"}, json: []string{"steps"}},
 	{table: "job_versions", text: []string{"script"}, json: []string{"definition", "changes"}, hash: "definition", script: "script"},
@@ -47,6 +53,18 @@ const remaskBatch = 500
 // may write one where the older mark keeps another shape than today's (docs/jobs.md, Known limits).
 func remaskJobText(ctx context.Context, tx pgx.Tx) error {
 	for _, t := range remaskTables {
+		if err := t.remask(ctx, tx); err != nil {
+			return fmt.Errorf("remask %s: %w", t.table, err)
+		}
+	}
+	return nil
+}
+
+// RemaskCronText masks an instance's stored pg_cron texts by the job rules, as remaskJobText does the others: migrate calls it
+// right after the instance's password pass.
+func RemaskCronText(ctx context.Context, tx pgx.Tx, instanceID int) error {
+	for _, t := range remaskTables[:2] {
+		t.only = fmt.Sprintf("scheduler = 'pg_cron' AND instance_id = %d", instanceID)
 		if err := t.remask(ctx, tx); err != nil {
 			return fmt.Errorf("remask %s: %w", t.table, err)
 		}
@@ -78,8 +96,12 @@ func (t remaskTable) remask(ctx context.Context, tx pgx.Tx) error {
 	for i := range cols {
 		where[i] = sel[i] + " ~* $re$" + jobmask.Prefilter + "$re$"
 	}
+	only := ""
+	if t.only != "" {
+		only = "(" + t.only + ") AND "
+	}
 	if _, err := tx.Exec(ctx, "DECLARE "+cursor+" NO SCROLL CURSOR FOR SELECT tableoid::oid, ctid::text, "+
-		strings.Join(sel, ", ")+" FROM pgvigil."+t.table+" WHERE "+strings.Join(where, " OR ")); err != nil {
+		strings.Join(sel, ", ")+" FROM pgvigil."+t.table+" j WHERE "+only+"("+strings.Join(where, " OR ")+")"); err != nil {
 		return err
 	}
 	set := make([]string, len(cols))

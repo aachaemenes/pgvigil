@@ -333,9 +333,11 @@ func maskLiterals(s string) string {
 	from := 0 // what is not written yet
 	for i := 0; i < len(s); i++ {
 		if s[i] == '"' {
-			if n := strings.IndexByte(s[i+1:], '"'); n >= 0 {
-				i += n + 1
+			n := strings.IndexByte(s[i+1:], '"')
+			if n < 0 {
+				return b.String() + s[from:] // the text ends inside the name
 			}
+			i += n + 1
 			continue
 		}
 		if s[i] != '\'' {
@@ -353,7 +355,7 @@ func maskLiterals(s string) string {
 			case esc && s[i] == '\\' && i+1 < len(s):
 				i++
 				if s[i] != '\\' && s[i] != '\'' {
-					text.WriteByte('\\') // an escape the server does not print: kept as written
+					text.WriteByte('\\') // an escape the server does not print: its two bytes stay in the text
 				}
 				text.WriteByte(s[i])
 				continue

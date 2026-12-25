@@ -711,9 +711,11 @@ func PasswordPassColumns() []string {
 var indexTextPlaces = []struct {
 	table string
 	cols  []string
+	mask  func(string) string
 }{
-	{"index_inventory", []string{"index_def", "columns"}},
-	{"index_state", []string{"index_def", "covered_by_def", "undo_sql"}},
+	{"index_inventory", []string{"index_def", "columns"}, maskDefinitionPasswords},
+	{"index_state", []string{"index_def", "covered_by_def"}, maskDefinitionPasswords},
+	{"index_state", []string{"undo_sql"}, maskUndoScript},
 }
 
 // DefinitionPass is the password pass over the stored definitions alone - the schema's objects and their changes, the
@@ -731,7 +733,7 @@ func DefinitionPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (
 		places = append(places, struct {
 			table string
 			fn    rangeFn
-		}{p.table, pwTextRange(id, p.cols, "", maskDefinitionPasswords)})
+		}{p.table, pwTextRange(id, p.cols, "", p.mask)})
 	}
 	var total int64
 	for _, p := range places {
