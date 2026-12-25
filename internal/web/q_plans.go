@@ -303,10 +303,10 @@ func (a *Actions) storePlan(ctx context.Context, ds *doorSet, instanceID int, na
 
 // logExplain is serve's log line of an on-demand EXPLAIN: its error as collect.AuditDetail keeps it beside the statement
 // the operator typed, nil when the plan was made. The reply still carries the message as the server gave it.
-func logExplain(log *slog.Logger, name, datname, user, statement string, err error) {
+func logExplain(log *slog.Logger, name, datname, user, statement, mode string, settingsMask bool, err error) {
 	var words any
 	if err != nil {
-		words = collect.AuditDetail(statement, err.Error())
+		words = collect.AuditDetail(statement, err.Error(), mode, settingsMask)
 	}
 	log.Info("plans: explain", "instance", name, "datname", datname, "user", user, "err", words)
 }
@@ -315,7 +315,7 @@ func logExplain(log *slog.Logger, name, datname, user, statement string, err err
 // the outcome's words under the stored texts' masks (collect.AuditStatement, collect.AuditDetail), the same words in
 // the row and the line.
 func explainAudited(at time.Time, req actions.ExplainRequest, res actions.Result, mode string, settingsMask bool) (actions.ExplainLogRow, actions.Result) {
-	res.Detail = collect.AuditDetail(req.Statement, res.Detail)
+	res.Detail = collect.AuditDetail(req.Statement, res.Detail, mode, settingsMask)
 	req.Statement = collect.AuditStatement(req.Statement, mode, settingsMask)
 	return actions.ExplainRow(at, req, res), res
 }
@@ -339,7 +339,7 @@ func (a *Actions) Explain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), plans.ExplainTimeout+20*time.Second)
 	defer cancel()
 	row, err := plans.Explain(ctx, ds.PG[name].Monitor, ds.PG[name].Secret, in.Datname, in.Statement, pgRefusal)
-	logExplain(a.s.log, name, in.Datname, user, in.Statement, err)
+	logExplain(a.s.log, name, in.Datname, user, in.Statement, ds.queryText(name), a.settingsMaskOn(ctx, in.InstanceID), err)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return

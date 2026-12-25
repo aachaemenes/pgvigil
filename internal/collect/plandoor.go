@@ -20,13 +20,17 @@ func AuditStatement(s, mode string, settingsMask bool) string {
 }
 
 // AuditDetail is that attempt's outcome in words as its audit row (actions_log.detail) and serve's log line keep it: the
-// server's message can quote any literal of the statement, so beside a statement the credential mask changes a word it
-// quotes stays only where the masked statement still shows it. The operator's own reply keeps the message as it came.
-func AuditDetail(stmt, detail string) string {
-	if m := maskLogText(stmt); m != stmt {
+// server's message can quote any literal of the statement, so a word it quotes stays only where the statement as its audit
+// row keeps it (AuditStatement: the policy, the credential mask, the settings mask) still shows it. The operator's own reply
+// keeps the message as it came.
+func AuditDetail(stmt, detail, mode string, settingsMask bool) string {
+	if m := AuditStatement(stmt, mode, settingsMask); m != stmt {
 		detail = maskQuotedWords(detail, stmt, m)
 	}
-	return maskLogText(detail)
+	if detail = maskLogText(detail); settingsMask {
+		detail = MaskSettingsText(detail)
+	}
+	return detail
 }
 
 // PlanToStore is an on-demand plan (EXPLAIN or EXPLAIN ANALYZE) as the web's door stores it, and a pg_store_plans plan as

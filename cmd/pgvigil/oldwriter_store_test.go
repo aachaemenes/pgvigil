@@ -436,6 +436,10 @@ func TestMigrateEndReadsAfterACancel(t *testing.T) {
 func TestMigrateEndReopensAnInstanceWrittenWhileItRan(t *testing.T) {
 	e, f := gateName("owlw"), gateName("owlk")
 	ctx, r, conn, dsn, ids := gateStore(t, e, f)
+	// the newest file is pending, as at an upgrade: its statements stand as they are when it runs again
+	if _, err := conn.Exec(ctx, `DELETE FROM pgvigil.schema_version WHERE version = (SELECT max(version) FROM pgvigil.schema_version)`); err != nil {
+		t.Fatal(err)
+	}
 	saved := migrateEnd
 	t.Cleanup(func() { migrateEnd = saved })
 	migrateEnd = func(context.Context) {
@@ -456,5 +460,34 @@ func TestMigrateEndReopensAnInstanceWrittenWhileItRan(t *testing.T) {
 	}
 	if err := storeReady(ctx, r, named("normalized", "on", e)); err == nil || !strings.Contains(err.Error(), "password pass") {
 		t.Errorf("OWLAST: red - run %v; want it refused for its password pass", err)
+	}
+}
+
+// TestMigrateOnASecondHostKeepsTheFirst: every file is in place - another host's migrate applied them - and that host's
+// collector, of this release, writes its instance while this migrate runs. migrate ends well and the instance's finished
+// pass stands, so its collector starts again. Red before migrate told an upgrade from a second host's run: the pass was
+// reopened and the first host's run refused.
+func TestMigrateOnASecondHostKeepsTheFirst(t *testing.T) {
+	e, f := gateName("ow2a"), gateName("ow2b")
+	ctx, r, conn, dsn, ids := gateStore(t, e, f)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := runMigrate(ctx, log, []string{"-config", migrateFile(t, dsn, e)}); err != nil {
+		t.Fatalf("OW2HOST: the first host's migrate: %v", err)
+	}
+	saved := migrateEnd
+	t.Cleanup(func() { migrateEnd = saved })
+	migrateEnd = func(context.Context) {
+		if _, err := conn.Exec(ctx, `UPDATE pgvigil.instances SET last_seen = now() WHERE instance_id = $1`, ids[e]); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := runMigrate(ctx, log, []string{"-config", migrateFile(t, dsn, f)}); err != nil {
+		t.Errorf("OW2HOST: red - the second host's migrate returned %v, want none", err)
+	}
+	if n, masked := pwRecord(ctx, t, conn, ids[e]); n != 1 || !masked {
+		t.Errorf("OW2HOST: red - the first host's instance: record %d, passwords_masked %v; want its finished pass kept", n, masked)
+	}
+	if err := storeReady(ctx, r, named("normalized", "on", e)); err != nil {
+		t.Errorf("OW2HOST: red - the first host's run is refused: %v", err)
 	}
 }

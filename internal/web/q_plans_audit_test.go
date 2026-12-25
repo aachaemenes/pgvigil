@@ -76,7 +76,7 @@ func TestExplainDetailMasked(t *testing.T) {
 	}
 	for _, c := range cases {
 		var buf bytes.Buffer
-		logExplain(slog.New(slog.NewTextHandler(&buf, nil)), "i42", "app", "u", c.stmt, c.err)
+		logExplain(slog.New(slog.NewTextHandler(&buf, nil)), "i42", "app", "u", c.stmt, "full", false, c.err)
 		line := strings.TrimSpace(buf.String())
 		if !strings.Contains(line, `msg="plans: explain" `) || !strings.HasSuffix(line, " "+c.want) {
 			t.Errorf("EXPLAINLINE %s: red - serve's log line prints %q, want it to end %q", c.name, line, c.want)
@@ -100,4 +100,30 @@ func quoteIfNeeded(s string) string {
 		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(b.String()), "v="))
 	}
 	return s
+}
+
+// TestExplainDetailUnderThePolicies: the server's message quotes a covered setting's value (mask_settings on) or a plain
+// literal (query_text normalized and none): the audit row and serve's log line keep neither, and a message that quotes
+// nothing of the statement stays. Red before the detail followed the policy and the settings mask.
+func TestExplainDetailUnderThePolicies(t *testing.T) {
+	const said = `invalid input syntax for type integer: "Ex43v" (SQLSTATE 22P02)`
+	for _, c := range []struct {
+		name, stmt, mode string
+		settings, gone   bool
+	}{
+		{"a covered setting's value", `SELECT set_config('app.api_token', 'Ex43v', false)::int`, "full", true, true},
+		{"the same, mask_settings off", `SELECT set_config('app.api_token', 'Ex43v', false)::int`, "full", false, false},
+		{"a literal under normalized", `SELECT 'Ex43v'::int`, "normalized", true, true},
+		{"a literal under none", `SELECT 'Ex43v'::int`, "none", true, true},
+		{"a literal under full", `SELECT 'Ex43v'::int`, "full", true, false},
+	} {
+		row, logged := explainAudited(time.Now(), actions.ExplainRequest{Statement: c.stmt}, actions.Result{Outcome: actions.Failed, Detail: said}, c.mode, c.settings)
+		var buf bytes.Buffer
+		logExplain(slog.New(slog.NewTextHandler(&buf, nil)), "i43", "app", "u", c.stmt, c.mode, c.settings, errors.New(said))
+		for what, s := range map[string]string{"the audit row": row.Detail, "the EXPLAIN ANALYZE line": logged.Detail, "the EXPLAIN line": buf.String()} {
+			if strings.Contains(s, "Ex43v") == c.gone || !strings.Contains(s, "invalid input syntax for type integer") {
+				t.Errorf("AUDITPOLICY %s: red - %s is %q; the value gone: want %v", c.name, what, s, c.gone)
+			}
+		}
+	}
 }

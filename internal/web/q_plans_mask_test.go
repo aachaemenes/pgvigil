@@ -40,7 +40,7 @@ func TestExplainDoorsKeepNoPassword(t *testing.T) {
 			}
 		}
 		var out bytes.Buffer
-		logExplain(slog.New(slog.NewTextHandler(&out, nil)), "pg1", "app", "dba", stmt, errors.New(c.detail))
+		logExplain(slog.New(slog.NewTextHandler(&out, nil)), "pg1", "app", "dba", stmt, "full", true, errors.New(c.detail))
 		if strings.Contains(out.String(), value) {
 			t.Errorf("serve's log line holds the value: %s", out.String())
 		}
