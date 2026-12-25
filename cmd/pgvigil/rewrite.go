@@ -11,6 +11,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/pgdsn"
+	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
 // rewriteInstance is one instance's rewrite, in its ranges (a variable so a row can make one instance fail).
@@ -125,7 +126,9 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			}
 			in, ok, found = only, true, true
 		}
-		if s.pwDone && !s.dfDone {
+		if !s.dfDone && (s.pwDone || !ok) {
+			// for one no file names too, and one with no record (first seen after v0.3.2's upgrade: its record waits for its
+			// collector's next start): the pass needs none of its settings, and a second one changes nothing
 			var st collect.RangeStats
 			n, err := collect.DefinitionPass(ctx, conn, s.id, &st)
 			if err == nil {
@@ -179,6 +182,9 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			// next migrate runs it again and changes only what is left
 			var st collect.RangeStats
 			pw, err := collect.PasswordPass(ctx, conn, s.id, &st)
+			if err == nil { // pg_cron's texts take the job rules after the pass (repo.RemaskCronText)
+				err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return repo.RemaskCronText(ctx, tx, s.id) })
+			}
 			_, _ = fmt.Fprintf(out, "password pass %s: %d rows (statement text %d, activity text %d, log events %d, plans %d, schema %d, jobs %d, runs %d, other text %d); %s\n",
 				s.name, pw.Total(), pw.StatementText, pw.ActivityText, pw.LogEvents, pw.Plans, pw.Schema, pw.Jobs, pw.Runs, pw.OtherText, st)
 			if err != nil {

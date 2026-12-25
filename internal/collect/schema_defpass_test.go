@@ -10,7 +10,8 @@ import (
 // defPassSecret is the value planted in every definition of this file.
 const defPassSecret = "pgvdefpw7"
 
-// defPassObjects are one database's objects as the server's read returns them: a view that opens a connection with a
+// defPassObjects are one database's objects as the server's read returns them (g: a password in a function's SET clause, which
+// stands with no quotes): a view that opens a connection with a
 // password in its text, a column whose default is one, a function with one in an argument's default and a plain body, and
 // a view that holds none but names ALTER ROLE and, later, a password in its own words (pgvigil's role_findings: the
 // statement mask's bare-word rule took its text from there to its end).
@@ -21,11 +22,14 @@ func defPassObjects(extra string) []Row {
 	}
 	f := o("function", "public.f(text)", "function (p text DEFAULT 'host=h password="+defPassSecret+" dbname=d'::text) returns void language plpgsql volatile")
 	f["body"] = "BEGIN PERFORM 1;" + extra + " END"
+	g := o("function", "public.g()", "function () returns void language sql volatile cost 100 set search_path=app, app.dsn=host=h password="+defPassSecret+" dbname=d")
+	g["body"] = "SELECT 1"
 	return []Row{
 		o("view", "public.v", " SELECT r.id\n   FROM dblink('host=h user=u password="+defPassSecret+" dbname=d'::text, 'SELECT 1'::text) r(id integer)"+extra+";"),
 		o("column", "public.t.c", "text not null default 'postgres://u:"+defPassSecret+"@h/d'::text"),
 		f,
 		o("view", "public.advice", defPassAdvice),
+		g,
 	}
 }
 
@@ -44,8 +48,8 @@ func TestSchemaReadMasksADefinitionsPassword(t *testing.T) {
 			if strings.Contains(def, defPassSecret) {
 				t.Errorf("DEFPASS settings %v: red - %v stores its password: %q", settings, o["identity"], def)
 			}
-			if _, has := o["unmasked_hash"]; has != (i < 3) {
-				t.Errorf("DEFPASS settings %v: red - %v sends earlier hashes: %v, want %v", settings, o["identity"], has, i < 3)
+			if _, has := o["unmasked_hash"]; has != (i != 3) {
+				t.Errorf("DEFPASS settings %v: red - %v sends earlier hashes: %v, want %v", settings, o["identity"], has, i != 3)
 			}
 			if _, left := o[schemaDefWas]; left {
 				t.Errorf("DEFPASS: red - %v carries its earlier forms out of the read", o["identity"])
@@ -253,19 +257,25 @@ func TestDefinitionPass(t *testing.T) {
 		   VALUES ($1, 1, 'view', 'public.v', 'h', 'd', $2, $2, $3, false)`, []any{id, at, def}},
 		{`INSERT INTO pgvigil.index_inventory (instance_id, dbid, indexrelid, datname, schema_name, table_name, index_name, index_def, first_seen, snapshot_at)
 		   VALUES ($1, 1, 1, 'app', 'public', 't', 'i', $2, $3, $3)`, []any{id, idx, at}},
+		{`INSERT INTO pgvigil.index_state (instance_id, dbid, indexrelid, problem, datname, index_def, undo_sql, first_seen, snapshot_at)
+		   VALUES ($1, 1, 1, 'unused', 'app', $2::text, $2::text || ';', $3, $3)`, []any{id, idx, at}},
 	} {
 		if _, err := conn.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatalf("DEFONLY: the plant (%.60s): %v", q.sql, err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, tb := range []string{"schema_changes", "schema_objects", "index_inventory"} {
+		for _, tb := range []string{"schema_changes", "schema_objects", "index_inventory", "index_state"} {
 			_, _ = conn.Exec(ctx, `DELETE FROM pgvigil.`+tb+` WHERE instance_id = $1`, id)
 		}
 	})
 	n, err := DefinitionPass(ctx, conn, id, nil)
-	if err != nil || n != 3 {
-		t.Fatalf("DEFONLY: red - %d rows, %v; want 3", n, err)
+	if err != nil || n != 5 { // the index_state row once for its definition, once for its script
+		t.Fatalf("DEFONLY: red - %d rows, %v; want 5", n, err)
+	}
+	var undo string
+	if err := conn.QueryRow(ctx, `SELECT undo_sql FROM pgvigil.index_state WHERE instance_id = $1`, id).Scan(&undo); err != nil || undo != undoScriptSecret {
+		t.Errorf("DEFONLY: red - the undo script of an index that holds a key is %q, %v", undo, err)
 	}
 	var held, kept int
 	if err := conn.QueryRow(ctx, `WITH x AS (SELECT before || after AS s FROM pgvigil.schema_changes WHERE instance_id = $1

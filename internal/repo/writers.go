@@ -32,7 +32,8 @@ const (
 )
 
 var oldNames = []string{"pgvigil-repo", "pgvigil-serve", "pgvigil-serve-audit",
-	"pgvigil-repo 0062", "pgvigil-serve 0062", "pgvigil-serve-audit 0062"}
+	"pgvigil-repo 0062", "pgvigil-serve 0062", "pgvigil-serve-audit 0062", // v0.3.2
+	"pgvigil-repo 0062t", "pgvigil-serve 0062t", "pgvigil-serve-audit 0062t"} // v0.3.3
 
 // olderWriterWords are in every refusal of a writer older than the repository (0062: ensure_instance, import_plans,
 // import_actions_log).

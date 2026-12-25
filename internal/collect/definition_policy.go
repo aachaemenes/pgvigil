@@ -77,14 +77,20 @@ func maskIndexTexts(r Row) {
 		if !isStr {
 			continue
 		}
-		switch m := maskDefinitionPasswords(s); {
-		case m == s:
-		case k == "undo_sql":
-			r[k] = undoScriptSecret
-		default:
-			r[k] = m
+		if k == "undo_sql" {
+			r[k] = maskUndoScript(s)
+		} else {
+			r[k] = maskDefinitionPasswords(s)
 		}
 	}
+}
+
+// maskUndoScript is an index's undo script as it is stored: whole, or not at all where it holds a password or a key.
+func maskUndoScript(s string) string {
+	if maskDefinitionPasswords(s) != s {
+		return undoScriptSecret
+	}
+	return s
 }
 
 // definitionUnderPolicy is one schema object's stored definition under mode (none or normalized).

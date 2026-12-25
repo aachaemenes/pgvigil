@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -417,5 +418,71 @@ func TestPasswordPassStops(t *testing.T) {
 			}
 			t.Logf("PWSTOP %s: %d planted, %d left at the stop, second migrate %q", pass, planted, left, out.String())
 		})
+	}
+}
+
+// TestMigrateMasksDefinitionsAfterV032 (PGVIGIL_REPO_DSN): a store v0.3.2 left - its record says the password pass is done,
+// and its schema read stored a definition's password after it, in the object and in the change it recorded. migrate masks
+// both for an instance its file names and for one no file names, and records it; a second migrate does nothing more.
+func TestMigrateMasksDefinitionsAfterV032(t *testing.T) {
+	a, b := gateName("dfa"), gateName("dfb")
+	ctx, _, conn, dsn, ids := gateStore(t, a, b)
+	const v = "pgvdef032"
+	def := " SELECT dblink('host=h password=" + v + " dbname=d'::text);"
+	now := time.Now().UTC()
+	if _, err := conn.Exec(ctx, `SELECT pgvigil.ensure_month_partition('schema_changes', $1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{a, b} {
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, set_by, passwords_masked) VALUES ($1, 'full', 'on', 'migrate', true)`, []any{ids[n]}},
+			{`INSERT INTO pgvigil.schema_objects (instance_id, dbid, kind, identity, hash, def_hash, first_seen, snapshot_at, definition)
+			   VALUES ($1, 1, 'view', 'public.v', 'h', 'd', $2, $2, $3)`, []any{ids[n], now, def}},
+			{`INSERT INTO pgvigil.schema_changes (instance_id, snapshot_at, dbid, kind, identity, change, attribute, before, after)
+			   VALUES ($1, $2, 1, 'view', 'public.v', 'changed', 'definition', $3, $3)`, []any{ids[n], now, def}},
+		} {
+			if _, err := conn.Exec(ctx, q.sql, q.args...); err != nil {
+				t.Fatalf("DEF032: the plant (%.60s): %v", q.sql, err)
+			}
+		}
+	}
+	// one no file names and no record speaks of: first seen after v0.3.2's upgrade
+	c := gateName("dfc")
+	var bare int
+	if err := conn.QueryRow(ctx, `INSERT INTO pgvigil.instances (name, platform, first_seen, last_seen) VALUES ($1, 'onprem', now() + interval '1 second', now()) RETURNING instance_id`, c).Scan(&bare); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = conn.Exec(ctx, `DELETE FROM pgvigil.instances WHERE instance_id = $1`, bare) })
+	if _, err := conn.Exec(ctx, `INSERT INTO pgvigil.schema_objects (instance_id, dbid, kind, identity, hash, def_hash, first_seen, snapshot_at, definition)
+	  VALUES ($1, 1, 'view', 'public.v', 'h', 'd', $2, $2, $3)`, bare, now, def); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{QueryText: "full", MaskSettings: "on", Instances: named("full", "on", a)}
+	for run, want := range []string{"definitions %s: 2 rows masked", ""} {
+		var out bytes.Buffer
+		if err := rewriteStored(ctx, &out, dsn, cfg); err != nil {
+			t.Fatalf("DEF032: migrate failed: %v", err)
+		}
+		for _, n := range []string{a, b} {
+			if said := strings.Contains(out.String(), "definitions "+n+":"); said != (want != "") || want != "" && !strings.Contains(out.String(), fmt.Sprintf(want, n)) {
+				t.Errorf("DEF032 run %d, %s: red - out %q", run+1, n, out.String())
+			}
+			var held, done int
+			if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM pgvigil.schema_objects WHERE instance_id = $1 AND strpos(definition, $2) > 0)
+			   + (SELECT count(*) FROM pgvigil.schema_changes WHERE instance_id = $1 AND strpos(before || after, $2) > 0),
+			  (SELECT count(*) FROM pgvigil.instance_text_settings WHERE instance_id = $1 AND definitions_masked)`, ids[n], v).Scan(&held, &done); err != nil {
+				t.Fatal(err)
+			}
+			if held != 0 || done != 1 {
+				t.Errorf("DEF032 run %d, %s: red - %d stored texts hold the password, recorded %d; want 0 and 1", run+1, n, held, done)
+			}
+		}
+	}
+	var left int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM pgvigil.schema_objects WHERE instance_id = $1 AND strpos(definition, $2) > 0`, bare, v).Scan(&left); err != nil || left != 0 {
+		t.Errorf("DEF032: red - %d definitions of an instance with no record hold the password, %v", left, err)
 	}
 }

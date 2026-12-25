@@ -109,6 +109,8 @@ what happens in the other order, and what the project's own proof showed (`scrip
   done with `pgvigil migrate -config <file> -rewrite <name> -query-text <full|normalized|none> -mask-settings <on|off>`.
   `migrate` refuses to start while an older pgvigil is connected to the repository. What the passes read, and
   what they cannot recover, is in [upgrade-v0.3.2.md](upgrade-v0.3.2.md).
+  What v0.3.3 changed about definitions is in [upgrade-v0.3.3.md](upgrade-v0.3.3.md); a store it upgraded goes on to this
+  version as one of v0.3.2 does.
 - **Text v0.3.2 kept under `normalized` or `none`.** `migrate` removes `auto_explain` plans under `normalized` and
   pgAgent's step output under both. A statement an earlier version read from the server's log or from a live session under
   `normalized`, which this one does not keep, stays until the retention removes it, or until
