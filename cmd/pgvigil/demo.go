@@ -11,10 +11,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/demo"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 	"github.com/aachaemenes/pgvigil/internal/web"
 )
@@ -98,13 +97,13 @@ func runDemo(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	log.Info("demo: repository schema is current", "applied", applied)
 
-	pcfg, err := pgxpool.ParseConfig(repoDSN)
+	pcfg, err := pgdsn.ParsePool(repoDSN, "the repository dsn")
 	if err != nil {
-		return fmt.Errorf("repository dsn: %w", err)
+		return err
 	}
 	pcfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-demo"
 	pcfg.MaxConns = int32(*workers + 1)
-	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
+	pool, err := pgdsn.NewPool(ctx, pcfg)
 	if err != nil {
 		return err
 	}

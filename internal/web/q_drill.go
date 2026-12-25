@@ -108,6 +108,7 @@ func (s *Server) DrillJob(w http.ResponseWriter, r *http.Request) {
 	s.multi(w, r, []part{
 		{"job", `SELECT * FROM pgvigil.drill_job($1, $2, $3)`, []any{id, sched, job}},
 		{"runs", `SELECT * FROM pgvigil.drill_job_runs($1, $2, $3, $4, $5)`, []any{id, sched, job, from, to}},
+		s.policyPart(id),
 	})
 }
 

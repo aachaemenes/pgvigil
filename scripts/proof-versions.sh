@@ -50,12 +50,13 @@
 #   Run 2 graded: B's seed lands after run 1's real read, so the import rightly records it as a downgrade
 #   (<server_version> -> 18.2, applied at the seeded start) before the patch row; B expects both rows]
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_verproof_$SUF; T1=pgvigil_ver1_$SUF; T2=pgvigil_ver2_$SUF; MON=pgvigil_vermon_$SUF; MONPW=p$RANDOM$RANDOM
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp); CHK=scripts/tmp-proof-versions-$SUF
 cleanup() {
   rm -f "$CFG"; rm -rf "$CHK"
@@ -67,7 +68,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for d in "$REPO_DB" "$T1"; do psql "$ADMIN_DSN" -XAtq -c "create database $d" >/dev/null; done
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 
@@ -122,7 +123,7 @@ q "select pgvigil.import_versions($iid, now() + interval '1 minute',
 [[ $(q "select last_change from pgvigil.versions_fleet where instance_id=$iid") == rebuild ]] || fail "fleet last_change: $(q "select last_change from pgvigil.versions_fleet where instance_id=$iid")"
 
 echo "--- C. seeded collations, maintenance and the AWS side"
-ix=$(q "select pgvigil.ensure_instance('proof-ver-x-$SUF', 'aurora', '16.4', 160004, false, '{}')")
+ix=$(q "select pgvigil.ensure_instance('proof-ver-x-$SUF', 'aurora', '16.4', 160004, false, '{}', 'postgres', pgvigil.schema_latest())")
 F7=$(q "select to_json(now() + interval '7 days')#>>'{}'"); A60=$(q "select to_json(now() + interval '60 days')#>>'{}'")
 base='{"kind":"server","server_version_num":160004,"server_version":"16.4","version_string":"PostgreSQL 16.4","aurora_version":"16.4.2","postmaster_start":"2026-10-01T00:00:00Z"},
       {"kind":"collation","dbid":1,"datname":"app","provider":"c","locale":"en_US.UTF-8","recorded_version":"2.36","actual_version":"2.39"},
@@ -159,7 +160,7 @@ impx 120 "$base, ${eng//ENGV/16.6}, $sysup, $undated, {\"kind\":\"aws_read\"}"
 echo "fleet x: $(fl); engine history 16.4 -> 16.6"
 
 echo "--- B2/C2. an Aurora patch, a major upgrade with its engine change, a deprecated engine version"
-ia=$(q "select pgvigil.ensure_instance('proof-ver-a-$SUF', 'aurora', '16.4', 160004, false, '{}')")
+ia=$(q "select pgvigil.ensure_instance('proof-ver-a-$SUF', 'aurora', '16.4', 160004, false, '{}', 'postgres', pgvigil.schema_latest())")
 srv() { echo '{"kind":"server","server_version_num":'$1',"server_version":"'$2'","version_string":"PostgreSQL '$2'","aurora_version":"'$3'","postmaster_start":"2026-10-01T00:00:00Z"}'; }
 aeng() { echo '{"kind":"aws_engine","resource":"cluster:a","engine":"aurora-postgresql","engine_version":"'$1'","engine_status":"'$2'","auto_minor_version_upgrade":true},{"kind":"aws_read"}'; }
 impa() { q "select pgvigil.import_versions($ia, now() + make_interval(secs => $1), '[$2]')" >/dev/null; }

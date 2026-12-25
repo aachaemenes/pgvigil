@@ -54,7 +54,10 @@ SELECT 'sender' AS kind, r.pid, r.usename::text AS usename, r.application_name, 
 // the standby side: one row when this server is in recovery. The replay delay
 // is 0 when everything received has been replayed: behind an idle primary the
 // last replayed commit's timestamp never moves, which is not lag.
-const receiverSQL = `
+//
+// The receiver's conninfo (the server already obfuscates its security-sensitive fields) passes the password mask's
+// connection pair (pwPairRE) as well.
+var receiverSQL = `
 SELECT 'receiver' AS kind, w.pid, w.status, w.sender_host, w.sender_port, w.slot_name,
        w.written_lsn::text, w.flushed_lsn::text, w.latest_end_lsn::text, w.latest_end_time, w.last_msg_receipt_time,
        pg_last_wal_receive_lsn()::text AS receive_lsn,
@@ -63,7 +66,7 @@ SELECT 'receiver' AS kind, w.pid, w.status, w.sender_host, w.sender_port, w.slot
        CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0
             ELSE extract(epoch FROM clock_timestamp() - pg_last_xact_replay_timestamp()) END AS replay_delay_secs,
        pg_is_wal_replay_paused() AS replay_paused,
-       regexp_replace(w.conninfo, '(password|passfile|sslkey|sslpassword)=\S+', '\1=<masked>', 'gi') AS conninfo
+       regexp_replace(w.conninfo, ` + sqlLit(pwPairRE) + `, E'\\1=<masked>', 'gi') AS conninfo
   FROM pg_stat_wal_receiver w`
 
 // slots: wal_status and safe_wal_size exist from PG13; two_phase 14, conflicting 16, synced and inactive_since 17
@@ -87,6 +90,41 @@ SELECT 'subscription' AS kind, s.subid::bigint AS subid, s.subname::text AS subn
   JOIN pg_subscription sub ON sub.oid = s.subid
   LEFT JOIN pg_database d ON d.oid = sub.subdbid
  WHERE s.relid IS NULL %s`
+
+// subscriptions13SQL is the read below PostgreSQL 14. 13 grants public no SELECT on pg_subscription.oid (its
+// system_views.sql grants subdbid, subname, subowner, subenabled, subslotname and subpublications alone), and no
+// function of 13 gives a subscription's database (pg_stat_get_subscription returns no database), so the stat row is
+// matched to pg_subscription by its name: one subscription of that name in the cluster gives its database, flag and
+// publications; where several databases hold one name, the database is not known and the row says so in words - no
+// database, flag or publications of another subscription is ever shown as this one's. 13 has no parallel apply worker.
+const subscriptions13SQL = `
+SELECT 'subscription' AS kind, s.subid::bigint AS subid, s.subname::text AS subname,
+       CASE WHEN m.n = 1 THEN d.datname::text END AS datname,
+       s.pid, s.received_lsn::text, s.last_msg_send_time, s.last_msg_receipt_time, s.latest_end_lsn::text, s.latest_end_time,
+       CASE WHEN m.n = 1 THEN m.enabled END AS enabled,
+       CASE WHEN m.n = 1 THEN m.publications END AS publications,
+       CASE WHEN m.n > 1 THEN 'the database is not known: PostgreSQL 13 lets this login match a subscription to its database by its name alone, and '
+                           || m.n || ' databases hold a subscription named ' || s.subname END AS note
+  FROM pg_stat_subscription s
+  CROSS JOIN LATERAL (SELECT count(*) AS n, min(x.subdbid) AS subdbid, bool_and(x.subenabled) AS enabled,
+                             min(array_to_string(x.subpublications, ',')) AS publications
+                        FROM pg_subscription x
+                       WHERE x.subname = s.subname) m
+  LEFT JOIN pg_database d ON d.oid = m.subdbid AND m.n = 1
+ WHERE s.relid IS NULL`
+
+// subscriptionsRead is the subscriptions read for a server of version v whose pg_stat_subscription has the columns
+// subCols: below 14 subscriptions13SQL, from 14 the join by oid.
+func subscriptionsRead(v int, subCols map[string]bool) string {
+	if v < 140000 {
+		return subscriptions13SQL
+	}
+	leader := ""
+	if subCols["leader_pid"] {
+		leader = "AND s.leader_pid IS NULL"
+	}
+	return fmt.Sprintf(subscriptionsSQL, leader)
+}
 
 const publicationsSQL = `
 SELECT 'publication' AS kind, p.pubname::text AS pubname, p.puballtables, p.pubinsert, p.pubupdate, p.pubdelete, p.pubtruncate,
@@ -140,11 +178,7 @@ func (replicationCollector) Run(ctx context.Context, conn *pgx.Conn, info platfo
 		failed = append(failed, "subscriptions")
 		out = append(out, Row{"kind": "collector_error", "source": "subscriptions", "message": err.Error()})
 	} else {
-		leader := ""
-		if subCols["leader_pid"] {
-			leader = "AND s.leader_pid IS NULL"
-		}
-		read("subscriptions", fmt.Sprintf(subscriptionsSQL, leader))
+		read("subscriptions", subscriptionsRead(info.ServerVersionNum, subCols))
 	}
 	read("publications", publicationsSQL)
 	if conflCols, err := viewColumns(ctx, conn, "pg_catalog.pg_stat_database_conflicts"); err != nil {

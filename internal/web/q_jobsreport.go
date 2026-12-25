@@ -91,5 +91,6 @@ func (s *Server) JobsReport(w http.ResponseWriter, r *http.Request) {
 		{"jobs", sqlJobReport, []any{id}},
 		{"trend", sqlJobTrend, []any{id, from, to, bucket}},
 		{"checks", sqlJobReportChecks, []any{id}},
+		s.policyPart(id),
 	})
 }

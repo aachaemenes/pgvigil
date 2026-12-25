@@ -24,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/logparse"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
+	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
 //go:embed dist
@@ -64,7 +66,7 @@ type Options struct {
 	Actions *ActionsConfig
 	// Tags is the config's ui: block (the tree's grouping and value order).
 	Tags TagsUI
-	// AppName is the pool's application_name in pg_stat_activity; "" = pgvigil-serve (pgvigil mcp names itself pgvigil-mcp).
+	// AppName is the pool's application_name in pg_stat_activity; "" = repo.ServeName (pgvigil mcp names itself pgvigil-mcp).
 	AppName string
 }
 
@@ -83,12 +85,12 @@ func Open(ctx context.Context, log *slog.Logger, dsn string, o Options) (*Server
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("repository dsn is empty")
 	}
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
 	rp := cfg.ConnConfig.RuntimeParams
-	rp["application_name"] = "pgvigil-serve"
+	rp["application_name"] = repo.ServeName
 	if o.AppName != "" {
 		rp["application_name"] = o.AppName
 	}
@@ -100,13 +102,9 @@ func Open(ctx context.Context, log *slog.Logger, dsn string, o Options) (*Server
 	if cfg.MaxConns > 8 {
 		cfg.MaxConns = 8
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	s := &Server{pool: pool, log: log, expected: o.Expected, hosts: hostSet(o.Hosts), tls: o.TLS, tags: o.Tags}
 	if o.Login {
@@ -757,6 +755,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 	s.multiPart(w, r, []part{
 		{"jobs", sqlJobs, []any{id}},
 		{"runs", sqlJobRuns, []any{id, from, to}},
+		s.policyPart(id),
 	})
 }
 
@@ -799,6 +798,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		{"extensions", sqlConfigExtensions, []any{id}},
 		{"history", sqlConfigHistory, []any{id, from, to}},
 		{"history_total", sqlConfigHistoryTotal, []any{id}},
+		s.policyPart(id),
 	})
 }
 

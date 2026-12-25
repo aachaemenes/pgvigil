@@ -40,6 +40,7 @@
 #     host_sample cpu_pct and mem_free not NULL within three collects 30 s apart (a paused Serverless instance publishes
 #     after it resumes); no rds:storage row on Aurora.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -55,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 export SANDBOX_DSN="$ADMIN_DSN"
 
@@ -145,9 +146,9 @@ EOF
 fi
 
 echo "--- C. the rules on seeded imports"
-i1=$(q "select pgvigil.ensure_instance('host-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
-i2=$(q "select pgvigil.ensure_instance('host-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}')")
-i3=$(q "select pgvigil.ensure_instance('host-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
+i1=$(q "select pgvigil.ensure_instance('host-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i2=$(q "select pgvigil.ensure_instance('host-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i3=$(q "select pgvigil.ensure_instance('host-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
 G=1073741824
 host1() { echo "{\"kind\":\"host\",\"source\":\"system_stats\",\"os_name\":\"Red Hat Enterprise Linux 9.4 (Plow)\",\"architecture\":\"x86_64\",\"host_name\":\"db1\",\"cpu_cores\":8,\"mem_total\":$((32*G)),\"swap_total\":$((8*G)),\"swap_used\":$((2*G)),\"cpu_pct\":$1,\"mem_used\":$((20*G))}"; }
 disk() { echo "{\"kind\":\"disk\",\"source\":\"system_stats\",\"mount_point\":\"$1\",\"device\":\"/dev/$2\",\"fs_type\":\"xfs\",\"total_bytes\":$((100*G)),\"free_bytes\":$(($3*G)),\"used_bytes\":$(((100-$3)*G)),\"mounts\":[\"$1\"],\"holds_data\":$4}"; }
@@ -168,9 +169,9 @@ echo "$got"
 got3=$(q "select string_agg(check_name || '|' || severity || '|' || object, ',' order by check_name) from pgvigil.host_checks where instance_id=$i3")
 echo "$got3"
 [ "$got3" = "disk free under 10 %|warning|rds:storage" ] || fail "C: instance 3 checks"
-i5=$(q "select pgvigil.ensure_instance('host-rules-nullcpu-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
-i6=$(q "select pgvigil.ensure_instance('host-rules-repeat-$SUF', 'aurora', 'proof', 170009, false, '{proof}')")
-i7=$(q "select pgvigil.ensure_instance('host-rules-swap-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
+i5=$(q "select pgvigil.ensure_instance('host-rules-nullcpu-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i6=$(q "select pgvigil.ensure_instance('host-rules-repeat-$SUF', 'aurora', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i7=$(q "select pgvigil.ensure_instance('host-rules-swap-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
 q "select pgvigil.import_host($i5, now() - interval '9 minutes', '[{\"kind\":\"host\",\"source\":\"cloudwatch\",\"cpu_pct\":95}]'::jsonb)" >/dev/null
 for m in 7 5 3 1; do q "select pgvigil.import_host($i5, now() - interval '$m minutes', '[{\"kind\":\"host\",\"source\":\"cloudwatch\",\"mem_free\":$G}]'::jsonb)" >/dev/null; done
 for m in 9 8 6 4 2 0; do q "select pgvigil.import_host($i6, now() - interval '$m minutes', '[{\"kind\":\"host\",\"source\":\"cloudwatch\",\"cpu_pct\":95,\"metrics_at\":\"$(date -u -d '-10 min' +%Y-%m-%dT%H:%M:00Z)\"}]'::jsonb)" >/dev/null; done

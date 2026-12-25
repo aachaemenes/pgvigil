@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/actions"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
+	"github.com/aachaemenes/pgvigil/internal/repo"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -38,9 +40,14 @@ type ActionsConfig struct {
 type Actions struct {
 	s     *Server
 	audit *pgxpool.Pool
-	doors map[string]actions.Door
-	off   string // why the door is off on this server; "" = on
-	run   func(ctx context.Context, d actions.Door, r actions.Request) actions.Result
+	// writer is this binary's newest embedded migration, which the door's writes name: the repository refuses a web
+	// process older than it (0062)
+	writer string
+	doors  map[string]actions.Door
+	off    string // why the door is off on this server; "" = on
+	run    func(ctx context.Context, d actions.Door, r actions.Request) actions.Result
+	// ask is the repository's writer check before an action (nil: the store's own, askStore)
+	ask func(ctx context.Context, instanceID int) error
 
 	mu      sync.Mutex
 	suCache map[string]suEntry // the superuser roles per instance, a minute old at most
@@ -62,24 +69,30 @@ func (s *Server) NewActions(ctx context.Context, c *ActionsConfig) (*Actions, er
 		return a, nil
 	}
 	a.doors = c.Doors
-	pc, err := pgxpool.ParseConfig(c.LogDSN)
+	pc, err := pgdsn.ParsePool(c.LogDSN, "the repository dsn (the actions audit login)")
 	if err != nil {
-		a.off = "the audit login's dsn does not parse"
-		return a, fmt.Errorf("actions audit dsn: %w", err)
+		// the helper's words: why the string was refused and its cure, no byte of the string
+		a.off = err.Error()
+		return a, err
 	}
 	pc.ConnConfig.ConnectTimeout = 10 * time.Second
 	rp := pc.ConnConfig.RuntimeParams
-	rp["application_name"] = "pgvigil-serve-audit"
+	rp["application_name"] = repo.ServeAuditName
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "2000"
 	pc.MaxConns = 2
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	pool, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
 		a.off = "the audit login could not connect"
 		return a, fmt.Errorf("actions audit: %w", err)
 	}
 	var may bool
-	err = pool.QueryRow(ctx, `SELECT coalesce(has_function_privilege(to_regprocedure('pgvigil.import_actions_log(int, timestamptz, jsonb)'), 'EXECUTE'), false)`).Scan(&may)
+	if a.writer, err = repo.LatestMigration(); err != nil {
+		pool.Close()
+		a.off = "the binary's migrations could not be read"
+		return a, fmt.Errorf("actions audit: %w", err)
+	}
+	err = pool.QueryRow(ctx, `SELECT coalesce(has_function_privilege(to_regprocedure('pgvigil.import_actions_log(int, timestamptz, jsonb, text)'), 'EXECUTE'), false)`).Scan(&may)
 	switch {
 	case err != nil:
 		pool.Close()
@@ -158,6 +171,13 @@ func (a *Actions) act(w http.ResponseWriter, r *http.Request, kind actions.Kind)
 		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("the actions log cannot be written (%v): nothing was sent", err))
 		return
 	}
+	// then the repository's writer check: its refusal of a web process older than it stops the action; any other
+	// failure of the check lets the action go as before, said on the page and in the log
+	checkNote, refused := a.writerCheck(ctx, in.InstanceID, name, string(kind))
+	if refused != nil {
+		writeErr(w, http.StatusConflict, fmt.Errorf("nothing was sent: %v", refused))
+		return
+	}
 	req := actions.Request{InstanceID: in.InstanceID, Instance: name, Kind: kind, PID: in.PID, Reason: in.Reason,
 		User: user, Client: clientIP(r)}
 	var res actions.Result
@@ -171,12 +191,12 @@ func (a *Actions) act(w http.ResponseWriter, r *http.Request, kind actions.Kind)
 	at := time.Now()
 	payload, err := actions.Payload(actions.Row(at, req, res))
 	if err == nil {
-		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload))
+		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload), a.writer)
 	}
 	if err != nil {
 		a.s.log.Error("actions: the audit row was not written", "instance", name, "action", kind, "pid", in.PID, "user", user,
 			"outcome", res.Outcome, "detail", res.Detail, "err", err)
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v", res.Outcome, res.Detail, err))
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v%s", res.Outcome, res.Detail, err, checkSuffix(checkNote)))
 		return
 	}
 	a.s.log.Info("actions: attempt", "instance", name, "action", kind, "pid", in.PID, "user", user, "outcome", res.Outcome, "detail", res.Detail)
@@ -194,7 +214,47 @@ func (a *Actions) act(w http.ResponseWriter, r *http.Request, kind actions.Kind)
 	if code != http.StatusOK {
 		out["error"] = res.Detail
 	}
+	if checkNote != "" {
+		out["writer_check"] = checkNote
+	}
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// writerCheck asks the repository, before an action, whether this web process may write the actions log: the
+// four-argument import_actions_log with an empty payload, which writes nothing (0062). Its refusal of a web process
+// older than the repository comes back as refused - logged, and the action is not made. Any other failure comes back
+// as a note and the action goes as before: a kill in an incident is never held by the check.
+func (a *Actions) writerCheck(ctx context.Context, instanceID int, name, what string) (note string, refused error) {
+	ask := a.ask
+	if ask == nil {
+		ask = a.askStore
+	}
+	err := ask(ctx, instanceID)
+	switch {
+	case err == nil:
+		return "", nil
+	case repo.OlderWriterRefused(err):
+		a.s.log.Error("actions: the repository refused this web process before the action: nothing was sent", "instance", name,
+			"action", what, "err", err)
+		return "", err
+	}
+	note = fmt.Sprintf("the repository's writer check could not be made (%v): the action was sent as before", err)
+	a.s.log.Warn("actions: "+note, "instance", name, "action", what)
+	return note, nil
+}
+
+// askStore is writerCheck's call through the audit pool.
+func (a *Actions) askStore(ctx context.Context, instanceID int) error {
+	_, err := a.audit.Exec(ctx, actions.ImportSQL, instanceID, time.Now(), "[]", a.writer)
+	return err
+}
+
+// checkSuffix is the note of a failed writer check, after the words of an answer.
+func checkSuffix(note string) string {
+	if note == "" {
+		return ""
+	}
+	return "; " + note
 }
 
 // sqlActionsLog is one instance's audit, newest first.
@@ -259,14 +319,14 @@ func (a *Actions) superusers(ctx context.Context, instance, dsn string) ([]strin
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the monitoring dsn")
 	if err != nil {
-		return nil, errors.New("the monitoring dsn does not parse")
+		return nil, err
 	}
 	cfg.ConnectTimeout = 10 * time.Second
 	cfg.RuntimeParams["application_name"] = "pgvigil-actions-check"
 	cfg.RuntimeParams["statement_timeout"] = "5000"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg) // pg_roles is pg_catalog's, whatever the database's path
 	if err != nil {
 		return nil, err
 	}

@@ -72,6 +72,7 @@
 #  F. scale: 200 seeded instances x 1000 roles x up to 1400 distinct memberships x 12 hba rules (a scratch repository); role_findings
 #     for one instance under 2 s, the whole fleet's role_findings under 30 s, the fleet summary query under 30 s
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -80,7 +81,7 @@ REPO_DB=pgvigil_rolproof_$SUF; T1=pgvigil_rol1_$SUF; T2=pgvigil_rol2_$SUF
 MON=pgvigil_rolmon_$SUF; MONPW=p$RANDOM$RANDOM
 OWN=pgvigil_rown_$SUF; GRP=pgvigil_rgrp_$SUF; RW=pgvigil_rrw_$SUF; SU=pgvigil_rsu_$SUF; CR=pgvigil_rcr_$SUF; BR=pgvigil_rbr_$SUF; NW=pgvigil_rnw_$SUF
 SCH=s_$SUF
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp)
 cleanup() {
   rm -f "$CFG"
@@ -94,7 +95,7 @@ for d in "$REPO_DB" "$T1" "$T2"; do adm "create database $d" >/dev/null; done
 adm "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 ADM=$(adm "select current_user"); BOOT=$(adm "select rolname from pg_roles where oid = 10")
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 export SU_DSN; SU_DSN="$(dsn_for "$T1")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
@@ -208,7 +209,7 @@ q "select line_number, pgvigil.role_hba_text(type, databases, users, address, ne
 stok "$isu" || fail "superuser read status: $(st "$isu")"
 
 echo "--- C. seeded rules"
-seed() { q "select pgvigil.ensure_instance('proof-roles-$1-$SUF', '$2', '16.4', 160004, false, '{}')"; }
+seed() { q "select pgvigil.ensure_instance('proof-roles-$1-$SUF', '$2', '16.4', 160004, false, '{}', 'postgres', pgvigil.schema_latest())"; }
 imp() { q "select pgvigil.import_roles($1, now() + make_interval(secs => $2), '$3'::jsonb)" >/dev/null; }
 ix=$(seed x onprem); iy=$(seed y rds)
 role() { # name oid super createrole createdb login bypassrls valid_until
@@ -295,16 +296,12 @@ imp "$iz" 60 "[$ZBASE,$ZH,$ZERR,{\"kind\":\"hba_state\",\"status\":\"read\",\"no
 echo "z: regex user admits app_rw; lone_z flagged; nothing judged once a line is in error"
 
 echo "--- E. the collector's masking expressions"
-OPTX="regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*\$', '\\1=********')"
-CFGX="CASE WHEN split_part(c, '=', 1) ~* '(pass|secret|token|key)' OR c ~* 'password\\s*=' OR c ~ '://[^:/@\\s]+:[^@\\s]+@'"
+OPTX="regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*\$', E'\\\\1=********')"
+# rolconfig is masked by an expression the Go code builds: TestRolesConfigMaskOnAServer (internal/collect) runs it on a server
 grep -qF "$OPTX" internal/collect/roles.go || fail "roles.go no longer holds the options mask: $OPTX"
-grep -qF "$CFGX" internal/collect/roles.go || fail "roles.go no longer holds the rolconfig mask: $CFGX"
 mo=$(adm "select array_to_string(ARRAY(SELECT $OPTX FROM unnest(ARRAY['ldapserver=x','ldapbindpasswd=Hunter2!','radiussecrets=s1,s2']) o), ' ')")
 [[ "$mo" == "ldapserver=x ldapbindpasswd=******** radiussecrets=********" ]] || fail "options mask: '$mo'"
-mc=$(adm "select array_to_string(ARRAY(SELECT $CFGX THEN split_part(c, '=', 1) || '=********' ELSE c END
-            FROM unnest(ARRAY['app.secret_key=a','app.api_token=b','app.dsn=postgres://u:pw@h/db','search_path=app','app.db_password=c']) c), ' ')")
-[[ "$mc" == "app.secret_key=******** app.api_token=******** app.dsn=******** search_path=app app.db_password=********" ]] || fail "rolconfig mask: '$mc'"
-echo "masks: $mo | $mc"
+echo "mask: $mo"
 
 echo "--- D. role_flags and role_is_platform"
 [[ $(q "select pgvigil.role_flags(true, true, false, false, true, false, false, 5, '2030-01-01 00:00+00')") == "superuser,login,connection limit 5,valid until 2030-01-01 00:00 UTC" ]] \
@@ -317,7 +314,7 @@ q "DO \$\$
 DECLARE i int; iid int; p jsonb;
 BEGIN
   FOR i IN 1..200 LOOP
-    iid := pgvigil.ensure_instance('proof-roles-scale-' || i || '-$SUF', 'onprem', '16.4', 160004, false, '{}');
+    iid := pgvigil.ensure_instance('proof-roles-scale-' || i || '-$SUF', 'onprem', '16.4', 160004, false, '{}', 'postgres', pgvigil.schema_latest());
     SELECT jsonb_build_array(jsonb_build_object('kind','login','name','mon','is_super',false,'has_pg_monitor',true),
                              jsonb_build_object('kind','hba_state','status','read','note','','checksum','s','rules',12))
            || (SELECT jsonb_agg(jsonb_build_object('kind','role','name','r' || g,'oid',16400 + g,'super',g = 1,'inherit',true,

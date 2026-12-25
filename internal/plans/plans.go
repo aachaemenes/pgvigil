@@ -110,6 +110,12 @@ func digestKey(src Source, datname, query, planText string, at time.Time) string
 	return string(src) + ":" + hex.EncodeToString(h[:])
 }
 
+// DigestKey is digestKey for a caller outside the package that changed a plan row's text after Build (the settings
+// mask): the key is computed again over the text as stored.
+func DigestKey(src Source, datname, query, planText string, at time.Time) string {
+	return digestKey(src, datname, query, planText, at)
+}
+
 // NormalizeJSON takes EXPLAIN (FORMAT JSON)'s output (an array of one object per statement) or auto_explain's (one
 // object) and returns the first statement's object: {"Plan": {...}, "Planning Time", "Execution Time", ...}.
 func NormalizeJSON(b []byte) (map[string]any, error) {
@@ -184,13 +190,25 @@ func untab(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// planOnly drops the lines before a text plan's first node (auto_explain's "Query Text:" and "Query Parameters:").
+// planOnly drops the lines before a text plan's first node (auto_explain's "Query Text:" and "Query Parameters:"). A
+// column-0 "Query Text:" or "Query Parameters:" line is never that node, whatever the statement or a bound value in it
+// holds ('(never executed)', a node line with its cost), and a later line of either is the plan's root only in a root's
+// whole shape (RootLine: a node line with no arrow) - the parser's root by the same test.
 func planOnly(text string) string {
 	lines := strings.Split(text, "\n")
 	for i, l := range lines {
-		if isNodeLine(strings.TrimSpace(l)) {
+		if queryHeadLine(l) {
+			continue
+		}
+		if RootLine(strings.TrimSpace(l)) {
 			return strings.Join(lines[i:], "\n")
 		}
 	}
 	return text
+}
+
+// queryHeadLine reports whether a line of a text plan is auto_explain's "Query Text:" or "Query Parameters:" line at
+// column 0, the two lines it writes before the plan.
+func queryHeadLine(l string) bool {
+	return strings.HasPrefix(l, "Query Text:") || strings.HasPrefix(l, "Query Parameters:")
 }

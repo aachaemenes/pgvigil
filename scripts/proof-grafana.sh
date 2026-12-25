@@ -35,6 +35,7 @@
 #              no host disks) and one of Jobs ('Running now'), on no other panel
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 IMAGE=${PGVIGIL_GRAFANA_IMAGE:-grafana/grafana-oss:12.4.3}
 DBHOST=${PGVIGIL_GRAFANA_DBHOST:-127.0.0.1:5432}
@@ -75,7 +76,7 @@ ok "static: $(wc -l < "$WORK/objects.txt") repository objects named"
 
 # --- the repository: migrate and seed the demo -------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB"; CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\n' > "$WORK/cfg.yml"
 P() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 "$BIN" migrate -config "$WORK/cfg.yml" >/dev/null 2>&1 || fail "migrate"

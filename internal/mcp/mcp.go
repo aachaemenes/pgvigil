@@ -148,7 +148,7 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				}
 				continue
 			}
-			if resp, ok := s.Handle(ctx, l.b); ok {
+			if resp, ok := s.handle(ctx, l.b); ok {
 				if err := s.write(out, resp); err != nil {
 					return err
 				}
@@ -172,8 +172,8 @@ func (s *Server) write(out io.Writer, resp response) error {
 	return err
 }
 
-// Handle answers one request line; ok is false for a notification (no reply is sent).
-func (s *Server) Handle(ctx context.Context, line []byte) (resp response, ok bool) {
+// handle answers one request line; ok is false for a notification (no reply is sent).
+func (s *Server) handle(ctx context.Context, line []byte) (resp response, ok bool) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
 		return response{}, false

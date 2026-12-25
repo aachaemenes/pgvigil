@@ -3,8 +3,6 @@ package collect
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -269,13 +267,7 @@ func serverlogRows(ctx context.Context, dir logDir, lp *linePrefix, z *logZone, 
 		}
 		parsed, _ := logparse.ParseIn(strings.NewReader(text), time.UTC) // rewrite writes UTC times
 		for _, p := range parsed {
-			sum := md5.Sum([]byte(string(p.Kind) + "\x00" + f.Name + "\x00" + p.Key))
-			rows = append(rows, Row{
-				"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
-				"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
-				"statement": nilIfEmpty(maskText(p.Statement)), "detail": nilIfEmpty(maskText(p.Detail)),
-				"source": source + ":" + f.Name, "event_key": hex.EncodeToString(sum[:]),
-			})
+			rows = append(rows, logEventRow(p, source, f.Name))
 		}
 		if full {
 			break

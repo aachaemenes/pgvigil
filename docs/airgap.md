@@ -17,8 +17,8 @@ Nothing else: no telemetry, no update check in the collector or the UI server, n
 Every release carries, beside the binaries, a `SHA256SUMS` file, its keyless Sigstore signature (`SHA256SUMS.sig` and `SHA256SUMS.pem`), the Sigstore bundle `SHA256SUMS.bundle` (the signature, the certificate and the transparency-log entry in one file, for a verification without the log online), and one CycloneDX SBOM per target (`pgvigil_<tag>_<os>_<arch>.cdx.json`).
 
 ```sh
-TAG=v0.2.0   # the release
-BASE=https://github.com/aachaemenes/pgvigil/releases/download/$TAG
+TAG=v0.3.2   # the release
+BASE=https://github.com/achaemenes-dba/pgvigil/releases/download/$TAG
 mkdir pgvigil-$TAG && cd pgvigil-$TAG
 for f in pgvigil_${TAG}_linux_amd64 pgvigil_${TAG}_linux_amd64_fips pgvigil_${TAG}_windows_amd64.exe pgvigil_${TAG}_windows_amd64_fips.exe \
          pgvigil_${TAG}_linux_amd64.cdx.json pgvigil_${TAG}_windows_amd64.cdx.json SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem SHA256SUMS.bundle; do
@@ -26,11 +26,11 @@ for f in pgvigil_${TAG}_linux_amd64 pgvigil_${TAG}_linux_amd64_fips pgvigil_${TA
 done
 sha256sum -c SHA256SUMS --ignore-missing
 cosign verify-blob --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
-  --certificate-identity "https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/achaemenes-dba/pgvigil/.github/workflows/release.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 
-The first check proves each file is the one the checksums name; the second proves the checksums file came out of this repository's release workflow for that tag (the signer is the GitHub Actions identity of `release.yml`, recorded in the public Rekor log). Take only the files the site needs: `*_fips` builds where FIPS 140-3 cryptography is required (their `pgvigil version` prints `fips140 on (module v1.0.0)`: the Go Cryptographic Module v1.0.0, CMVP certificate #5247, is the only cryptography in them), the plain builds otherwise; the SBOM of the target for the software review.
+The first check proves each file is the one the checksums name; the second proves the checksums file came out of this repository's release workflow for that tag (the signer is the GitHub Actions identity of `release.yml`, recorded in the public Rekor log). For v0.3.1 and earlier write `aachaemenes` in place of `achaemenes-dba` in the identity, here and in step 2: the repository moved on 2026-12-22. Take only the files the site needs: `*_fips` builds where FIPS 140-3 cryptography is required (their `pgvigil version` prints `fips140 on (module v1.0.0)`: the Go Cryptographic Module v1.0.0, CMVP certificate #5247, is the only cryptography in them), the plain builds otherwise; the SBOM of the target for the software review.
 
 ## 2. Carry the folder across
 
@@ -39,7 +39,7 @@ Copy the folder as the site's transfer procedure requires. Inside the network, v
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 cosign verify-blob --offline --bundle SHA256SUMS.bundle \
-  --certificate-identity "https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/achaemenes-dba/pgvigil/.github/workflows/release.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 

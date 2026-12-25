@@ -88,10 +88,17 @@ each database that should be covered:
   its `lock_timeout` of one second bounds the wait for its own table: a DDL statement behind a lock on the log waits
   at most a second, then runs and is not logged.
   A statement that may carry a password is not kept: the rows of `CREATE` and `ALTER` of a `SERVER`, `USER MAPPING`
-  or `SUBSCRIPTION`, and every row whose query text names `password`, `secret` or `pwd`, holds a URL with a password
-  (`postgresql://user:pw@host`) or holds such a `CREATE` or `ALTER` (the other statements of a batch carry the same
-  text), are stored as `(statement not kept: it may carry a password)`. The rule errs wide: `ADD COLUMN
-  password_hash` loses its text too. The match reads the kept 10,000 characters only, so a batch of thousands of
+  or `SUBSCRIPTION`, and every row whose query text names a word of the password mask (`PASSWORD` in any case or with
+  a look-alike letter, `IDENTIFIED`, `passfile`, `sslkey` (a look-alike `k` too), `pwd`, or any URL's `://`), names
+  `secret`, or holds such a `CREATE` or `ALTER` (the other statements of a batch carry the same text), are stored as
+  `(statement not kept: it may carry a password)`. The rule errs wide: `ADD COLUMN password_hash` and a statement
+  that names any URL lose their text too. From v0.3.2 the words are the password pass's own list; a database that has
+  the block from an earlier release takes them when the block's `CREATE OR REPLACE FUNCTION
+  public.pgvigil_ddl_capture()` statement, printed by `pgvigil roles`, is run there again as a superuser (the rest of
+  the block is for a first install). The rows the earlier block kept stay in the table as it kept them, a statement
+  with a password among them, until they are deleted: the block prints, commented, the one `UPDATE` that withholds
+  them by the same rule (pgvigil never runs it; the table's owner or a superuser may), and the repository holds each
+  as the password mask leaves it. The match reads the kept 10,000 characters only, so a batch of thousands of
   statements costs no more per command than a short one. pg_monitor cannot read a user mapping's options or a
   subscription's connection string, and the log must not hand them over;
   Temporary objects and the commands an extension's script runs are not logged: the snapshot leaves both out, and an
@@ -128,8 +135,57 @@ Each database's row on the tab gives the trigger's state:
 Event triggers do not fire for shared objects (roles, databases, tablespaces) or for the event triggers themselves.
 The statement text follows the instance's `query_text` policy, like every other statement pgvigil keeps:
 `normalized` replaces the literals, and `none` keeps no text, in which case the tab says no statement was captured.
-The object definitions are schema, not data: a column default, a view's text or a check constraint is kept whole
-under every policy.
+The object definitions follow the policy too, since a definition can carry data: a view's query, a column default or
+generated expression, a check constraint, an index's predicate, a trigger's condition, a partition bound and a
+function's settings can each hold a literal. Under `full` a definition is kept whole. Under `none` it is stored as the
+fixed words `(not kept under query_text none)` - a partition as `a partition of a table (not kept under query_text
+none)`, so a dropped partition is still no drop warning. Under `normalized` every literal and number becomes `?`; a
+function's settings read `set (the values are not kept under query_text normalized)` (their values are printed
+unquoted), and an index's undo script that held a value reads that it is not kept (a script with `?` in it is no
+script). The indexes collection's definitions, covering index, undo script and key columns follow the same rule.
+
+Under `normalized`, a type modifier, a precision, a sequence's limits, a fillfactor or a cost also becomes `?`: a
+column changed from `character varying(50)` to `character varying(100)` is recorded as one change whose before and
+after read the same. To see that a definition changed at all, pgvigil keeps a SHA-256 fingerprint of the whole
+definition under every policy; that fingerprint can confirm a guessed definition (a short literal can be found by
+trying candidates). Under `normalized` a function's stored text also keeps its body's own SHA-256, 16 hex characters
+('body sha256:...'), which can confirm a guessed body.
+
+Text stored before definitions followed the policy stays until it is cleared:
+`scripts/clear-stored-definitions.sql`, run once as the repository's owner with every collector stopped, right after
+the upgrade, for the instances it lists - only instances on `none` or `normalized`, since the repository does not
+record an instance's `query_text`. Run it as `psql -v ON_ERROR_STOP=1 -f scripts/clear-stored-definitions.sql`, so
+any error stops it at once with nothing changed; run without it, an error still changes nothing (the COMMIT ends as a
+rollback) but every statement after it prints an error. A name listed twice is one name: cleared once, named once.
+Every collector is upgraded before any starts again: a collector of the earlier
+version that still reads a listed instance writes the whole text back, into its present rows and into new change rows.
+It clears every row of each listed instance not already in a fixed form, and cannot clear the dead row versions, the
+WAL, replicas or backups that still hold the old text. An instance on `normalized` loses the whole definitions stored
+before the upgrade: they are cleared to '(stored before the upgrade: cleared)', never turned into shapes, and the next
+collection writes each present object's normalized form. Once, for an object whose owner or grants change between the
+last read before the file and the first read after it, that read records one 'definition changed' row whose before
+reads the cleared words, though its definition did not change. It prints the rows it changed by table and instance, a
+line for each listed instance nothing of which changed, a line for each listed name that is no instance (whether or
+not another matched) and a line when no listed name is an instance; names print quoted, so a blank at the end of a
+name shows.
+The same file deletes each listed instance's statement text, captured plans and computed regressions: the repository
+keeps the first text it reads of a statement, so an instance narrowed from `full` goes on showing it on the
+Statements page and in the temp-file spills, worst plan and regression findings, a statement that still runs among
+them; for an instance read through pg_stat_monitor it also empties the text the running totals keep
+(`statements_monitor_total.query`, which the repository hands to the statement text at every read; the totals stay).
+The next statements read stores each running statement's text again in the policy's form (under `none` no text at
+all). A second run changes no definition of an instance on `none`; on an instance on `normalized` it clears the
+normalized definitions and recorded changes stored since the last run; and the statement text, plans and regressions
+of each listed instance are deleted at every run: after a later narrowing, run it listing only the instances narrowed
+since the last run (an instance on `normalized` listed again loses, for good, its captured plans and the normalized
+definitions and recorded definition changes stored since). What it leaves: the log lines and slow queries, the running-query and vacuum samples, the DDL
+log, the SET statements and the Performance Insights texts keep their old text until their retention drops them, the
+activity texts shared by hash until the samples naming them drop, and the actions audit (the EXPLAIN ANALYZE
+statements run from pgvigil) until it is removed by hand; an alert a channel already received keeps the text it was
+sent with. An open alert on a listed instance's worst plan or regression finding resolves once the finding has been
+gone for the channel's clear delay (10 minutes by default), with a recovery message where the channel sends
+recoveries, and alerts again when the finding comes back (a regression at the next hourly computation, a worst plan
+at its next capture, never under `none`).
 
 ## The UI
 

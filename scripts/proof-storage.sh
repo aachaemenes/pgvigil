@@ -40,6 +40,7 @@
 #  D. storage_state aurora_volume|dba-lab-pg with size_bytes > 0 and limit_bytes 140737488355328; wal files 0 (Aurora
 #     keeps no local WAL); the tablespaces read.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -57,9 +58,9 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export MON_DSN="$ADMIN_DSN user=$MON password=$MONPW"
+export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
 
 echo "--- A. the storage collection on the sandbox (pg_monitor login)"
 cat > "$CFG" <<EOF
@@ -113,11 +114,11 @@ fi
 
 echo "--- C. forecasts on seeded growth"
 G=1073741824
-i1=$(q "select pgvigil.ensure_instance('storage-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
-i2=$(q "select pgvigil.ensure_instance('storage-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
-i3=$(q "select pgvigil.ensure_instance('storage-rules-rdsauto-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
-i4=$(q "select pgvigil.ensure_instance('storage-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}')")
-i5=$(q "select pgvigil.ensure_instance('storage-rules-rdsmax-$SUF', 'rds', 'proof', 170009, false, '{proof}')")
+i1=$(q "select pgvigil.ensure_instance('storage-rules-onprem-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i2=$(q "select pgvigil.ensure_instance('storage-rules-rds-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i3=$(q "select pgvigil.ensure_instance('storage-rules-rdsauto-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i4=$(q "select pgvigil.ensure_instance('storage-rules-aurora-$SUF', 'aurora', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+i5=$(q "select pgvigil.ensure_instance('storage-rules-rdsmax-$SUF', 'rds', 'proof', 170009, false, '{proof}', 'postgres', pgvigil.schema_latest())")
 disk() { echo "{\"kind\":\"disk\",\"source\":\"$5\",\"mount_point\":\"$1\",\"total_bytes\":$(($2*G)),\"used_bytes\":$(($3*G)),\"free_bytes\":$((($2-$3)*G)),\"holds_data\":$4}"; }
 host() { echo "{\"kind\":\"host\",\"source\":\"$1\"}"; }
 q "select pgvigil.import_host($i1, now(), '[$(host system_stats), $(disk /data 100 80 true system_stats), $(disk /wal 100 90 false system_stats), $(disk /flat 100 50 false system_stats), $(disk /young 100 95 false system_stats),

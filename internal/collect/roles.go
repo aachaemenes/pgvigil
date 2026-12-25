@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -59,19 +60,27 @@ SELECT 'login' AS kind, current_user::text AS name,
        (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_super,
        pg_has_role(current_user, 'pg_monitor', 'USAGE') AS has_pg_monitor`
 
-// rolesRolesSQL lists every role. rolconfig (ALTER ROLE ... SET) keeps its names; the value of a setting whose name
-// says pass, secret, token or key, or that carries a password= keyword or a URL with a user and password, is masked
-// before it leaves the server.
-const rolesRolesSQL = `
+// rolesRolesSQLFor lists every role. rolconfig (ALTER ROLE ... SET) keeps its names; an entry is masked before it
+// leaves the server when it carries a password the password mask reads (under on: roleEntryPassword, the mask's pair
+// words and URL pattern; under off v0.3.0's password= keyword or URL with a user and a password), or by its name: under
+// mask_settings on by settingCovered (the test the server's list uses: a setting's value is the same value whether
+// the server, a role or a database carries it), under off by v0.3.0's (pass, secret, token or key).
+func rolesRolesSQLFor(maskSettings string) string {
+	covered := roleConfigCovered("c")
+	if maskSettings == "off" {
+		covered = roleConfigCoveredOff("c")
+	}
+	return `
 SELECT 'role' AS kind, r.rolname::text AS name, r.oid::bigint AS oid, r.rolsuper AS super, r.rolinherit AS inherit,
        r.rolcreaterole AS createrole, r.rolcreatedb AS createdb, r.rolcanlogin AS canlogin,
        r.rolreplication AS replication, r.rolbypassrls AS bypassrls, r.rolconnlimit AS connlimit,
        r.rolvaliduntil AS valid_until,
-       ARRAY(SELECT CASE WHEN split_part(c, '=', 1) ~* '(pass|secret|token|key)' OR c ~* 'password\s*=' OR c ~ '://[^:/@\s]+:[^@\s]+@'
-                         THEN split_part(c, '=', 1) || '=********' ELSE c END
+       ARRAY(SELECT CASE WHEN ` + covered + `
+                         THEN ` + roleConfigMasked("c") + ` ELSE c END
                FROM unnest(r.rolconfig) c) AS config
   FROM pg_roles r
  ORDER BY r.rolname`
+}
 
 // rolesMembersSQL lists every membership grant; inherit_option and set_option exist from PostgreSQL 16 (before,
 // a member inherits by its own rolinherit and SET ROLE is always allowed: NULL here).
@@ -149,7 +158,7 @@ WITH h AS (
   SELECT %s AS rule_number, %s AS file_name, h.line_number, h.type, h.database AS databases, h.user_name AS users,
          h.address, h.netmask, h.auth_method,
          CASE WHEN h.options IS NOT NULL THEN
-           ARRAY(SELECT regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*$', '\1=********') FROM unnest(h.options) o) END AS options,
+           ARRAY(SELECT regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*$', E'\\1=********') FROM unnest(h.options) o) END AS options,
          h.error
     FROM pg_hba_file_rules h
 )
@@ -170,7 +179,7 @@ func (rolesCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ platfor
 	} else if cols["inherit_option"] && cols["set_option"] {
 		inh, set = "a.inherit_option", "a.set_option"
 	}
-	for _, q := range []string{rolesLoginSQL, rolesRolesSQL, fmt.Sprintf(rolesMembersSQL, inh, set), rolesDatabaseACLSQL} {
+	for _, q := range []string{rolesLoginSQL, rolesRolesSQLFor(in.MaskSettings), fmt.Sprintf(rolesMembersSQL, inh, set), rolesDatabaseACLSQL} {
 		rows, err := rolesQuery(ctx, conn, q)
 		if err != nil {
 			return nil, err
@@ -312,12 +321,12 @@ func rolesReadOther(ctx context.Context, in config.Instance, db string) ([]Row, 
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}

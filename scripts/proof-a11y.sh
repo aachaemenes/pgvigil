@@ -12,6 +12,7 @@
 # the proof's temporary folder from npm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 : "${PGVIGIL_ADMIN_DSN:?}"
 MAX=${PGVIGIL_A11Y_MAX:-0}
 WORK=$(mktemp -d); DB="pgvigil_a11y_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""
@@ -28,7 +29,7 @@ for t in chromium node npm psql; do command -v $t >/dev/null || fail "$t is not 
 echo "== build and seed the demo into $DB, serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$WORK/pgvigil" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 240); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { cat "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done

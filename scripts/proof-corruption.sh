@@ -65,6 +65,7 @@
 #  A relation dropped between the list and its check, and a missing relation file (58P01) as damage, are proven by the
 #  unit tests only (TestAmcheckRunStatus); the start point's rotation by TestAmcheckRotation.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -119,7 +120,7 @@ export W_DSN="host=localhost port=$PW user=$MON password=$MONPW dbname=postgres 
 export N_DSN="host=localhost port=$PN user=$MON password=$MONPW dbname=postgres sslmode=disable"
 
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 config() {   # $1: the N instance's extra lines
   cat > "$CFG" <<EOF

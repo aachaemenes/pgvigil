@@ -243,27 +243,26 @@ func TestMask(t *testing.T) {
 	up := func(s string) string { return "#" + strings.ToUpper(s) + "#" }
 	tb, _ := os.ReadFile("testdata/filter.txt")
 	r := Build(Explained, time.Unix(0, 0), "", "", "select * from t40 where v = 1", string(tb))
+	if Mask(&r, "normalized", up) || r.PlanText != "" {
+		t.Errorf("normalized kept a text plan (no text-format plan is kept under normalized): %q", r.PlanText)
+	}
+	jb, _ := os.ReadFile("testdata/filter.json")
+	r = Build(Explained, time.Unix(0, 0), "", "", "select * from t40 where v = 1", string(jb))
 	rawKey := r.PlanKey
 	if !Mask(&r, "normalized", up) {
-		t.Fatal("normalized dropped the row")
+		t.Fatal("normalized dropped the JSON plan")
 	}
 	if r.PlanKey == rawKey || r.PlanKey != digestKey(Explained, "", r.Query, r.PlanText, time.Unix(0, 0)) {
 		t.Errorf("normalized must recompute a digest key over the masked text: %s (raw %s)", r.PlanKey, rawKey)
 	}
-	if k := Build(Explained, time.Unix(0, 0), "psp:7", "", "q", string(tb)); Mask(&k, "normalized", up) && k.PlanKey != "psp:7" {
+	if k := Build(Explained, time.Unix(0, 0), "psp:7", "", "q", string(jb)); !Mask(&k, "normalized", up) || k.PlanKey != "psp:7" {
 		t.Errorf("an identity key must stay: %s", k.PlanKey)
 	}
-	if !strings.Contains(r.PlanText, "Filter: #(V = 1)#") || !strings.Contains(r.PlanText, "(cost=") || r.Query != "#SELECT * FROM T40 WHERE V = 1#" {
-		t.Errorf("text masked:\n%s\n%s", r.PlanText, r.Query)
+	if strings.Contains(r.PlanText, `"(v = 1)"`) || !strings.Contains(r.PlanText, `"#(V = 1)#"`) || r.Query != "#SELECT * FROM T40 WHERE V = 1#" {
+		t.Errorf("json text not masked:\n%s\n%s", r.PlanText, r.Query)
 	}
 	if strings.Contains(string(r.Plan), `"(v = 1)"`) || !strings.Contains(string(r.Plan), `"#(V = 1)#"`) {
 		t.Errorf("json form not masked: %s", r.Plan)
-	}
-	jb, _ := os.ReadFile("testdata/filter.json")
-	r = Build(Explained, time.Unix(0, 0), "", "", "", string(jb))
-	Mask(&r, "normalized", up)
-	if strings.Contains(r.PlanText, `"(v = 1)"`) {
-		t.Errorf("json text not masked: %s", r.PlanText)
 	}
 	if Mask(&r, "none", up) {
 		t.Error("none kept the row")
@@ -276,7 +275,7 @@ func TestMask(t *testing.T) {
 }
 
 // The expression keys the review found unmasked (a window frame's offset, ON CONFLICT ... WHERE, a foreign scan's
-// remote SQL): masked in the JSON and in the text form.
+// remote SQL): masked in the JSON form; a text plan holding them is not kept under normalized (no text-format plan is).
 func TestMaskMoreKeys(t *testing.T) {
 	up := func(s string) string { return "#" + strings.ToUpper(s) + "#" }
 	js := `[{"Plan": {"Node Type": "ModifyTable", "Operation": "Insert", "Conflict Filter": "(t.x <> 4242)", "Plan Rows": 1,
@@ -291,8 +290,7 @@ func TestMaskMoreKeys(t *testing.T) {
 	}
 	txt := "WindowAgg  (cost=0.00..1.00 rows=1 width=4)\n  Window: w1 AS (ORDER BY x ROWS BETWEEN '1234'::bigint PRECEDING AND CURRENT ROW)\n  ->  Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)"
 	r = Build(Explained, time.Unix(0, 0), "", "", "", txt)
-	Mask(&r, "normalized", up)
-	if !strings.Contains(r.PlanText, "Window: #W1 AS") {
-		t.Errorf("text window not passed through the normalizer: %s", r.PlanText)
+	if Mask(&r, "normalized", up) || r.PlanText != "" {
+		t.Errorf("a text plan with a window: normalized kept it (no text-format plan is kept under normalized): %s", r.PlanText)
 	}
 }

@@ -10,6 +10,7 @@ import { storageFleetView } from './storage';
 import { dbinfoFleetView } from './dbinfo';
 import { sessionSetsSection } from './sessionsets';
 import { jobLink } from './drill';
+import { jobsPolicyNote, settingsMaskNote } from './policy';
 import { backupsFleetView } from './backups';
 import { corruptionFleetView } from './corruption';
 import { extensionsFleetView } from './extensions';
@@ -478,7 +479,7 @@ const runBadge = (v: unknown) => {
 
 export async function jobs(ctx: Ctx): Promise<HTMLElement> {
   const need = needInstance(ctx); if (need) return need;
-  const d = await get<Record<'jobs' | 'runs', Table>>('jobs', { instance: ctx.instance, ...range(ctx) });
+  const d = await get<Record<'jobs' | 'runs' | 'policy', Table>>('jobs', { instance: ctx.instance, ...range(ctx) });
   const jobCols: Col[] = [
     { key: 'scheduler' }, { key: 'job_id', label: 'id', num: true },
     { key: 'job_name', label: 'name', fmt: (v, r) => jobLink(ctx, String(v ?? r.job_id), r.scheduler, r.job_id) }, { key: 'schedule' },
@@ -499,7 +500,7 @@ export async function jobs(ctx: Ctx): Promise<HTMLElement> {
     { key: 'run_id', label: 'run', num: true }, { key: 'datname', label: 'db' },
     { key: 'return_message', label: 'message', wide: true },
   ];
-  return el('section', {}, el('h2', {}, 'Jobs'),
+  return el('section', {}, el('h2', {}, 'Jobs'), jobsPolicyNote(d.policy),
     grid(rowsOf(d.jobs), jobCols, 'No scheduled jobs (pg_cron or pgAgent not installed, or nothing scheduled).'),
     el('h3', {}, `Runs (${rangeLabel(ctx)})`), grid(rowsOf(d.runs), runCols, 'No job runs started in this range.'));
 }
@@ -540,7 +541,7 @@ export async function logs(ctx: Ctx): Promise<HTMLElement> {
 
 export async function config(ctx: Ctx): Promise<HTMLElement> {
   const need = needInstance(ctx); if (need) return need;
-  const d = await get<Record<'state' | 'settings' | 'extensions' | 'history' | 'history_total', Table>>('config', { instance: ctx.instance, ...range(ctx) });
+  const d = await get<Record<'state' | 'settings' | 'extensions' | 'history' | 'history_total' | 'policy', Table>>('config', { instance: ctx.instance, ...range(ctx) });
   const st = rowsOf(d.state)[0];
   const sec = el('section', {}, el('h2', {}, 'Configuration'));
   if (!st) { sec.append(el('p', { class: 'empty' }, 'No instance snapshot yet.')); return sec; }
@@ -569,7 +570,7 @@ export async function config(ctx: Ctx): Promise<HTMLElement> {
                 { key: 'old_value', label: 'old', wide: true, fmt: v => v == null ? '(default)' : String(v) },
                 { key: 'new_value', label: 'new', wide: true, fmt: v => v == null ? '(default)' : String(v) }],
          'No setting changed in this range.'));
-  sec.append(el('h3', {}, 'Non-default settings'),
+  sec.append(el('h3', {}, 'Non-default settings'), settingsMaskNote(d.policy),
     grid(rowsOf(d.settings), [{ key: 'name', label: 'setting', fmt: v => changed.has(String(v)) ? el('b', { title: 'changed in this range' }, String(v) + ' *') : String(v) },
                               { key: 'value', wide: true }], 'No non-default settings recorded.'));
   sec.append(await sessionSetsSection(ctx));

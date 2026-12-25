@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -62,7 +63,7 @@ func (vacuumCollector) Applies(i platform.Info) (bool, string) { return vacuumAp
 // (the columns PG17 renamed or added), %[5]s the masked query text.
 const vacuumRunningSQL = `
 SELECT CASE WHEN v.pid IS NOT NULL THEN 'vacuum' WHEN an.pid IS NOT NULL THEN 'analyze'
-            WHEN a.query ~* '^\s*vacuum' THEN 'vacuum' WHEN a.query ~* '^\s*analy[sz]e' THEN 'analyze'
+            WHEN a.query ~* E'^\\s*vacuum' THEN 'vacuum' WHEN a.query ~* E'^\\s*analy[sz]e' THEN 'analyze'
             WHEN a.query ~* '^autovacuum: VACUUM' THEN 'vacuum' WHEN a.query ~* '^autovacuum: ANALYZE' THEN 'analyze'
             ELSE 'worker' END AS kind,
        a.pid, a.datid::bigint AS dbid, a.datname::text AS datname, coalesce(v.relid, an.relid, w.relation)::bigint AS relid,
@@ -87,7 +88,7 @@ SELECT CASE WHEN v.pid IS NOT NULL THEN 'vacuum' WHEN an.pid IS NOT NULL THEN 'a
                       WHERE l.pid = a.pid AND NOT l.granted AND l.locktype = 'relation' LIMIT 1) w ON a.wait_event_type = 'Lock'
  WHERE a.pid <> pg_backend_pid()
    AND (a.backend_type = 'autovacuum worker' OR v.pid IS NOT NULL OR an.pid IS NOT NULL
-        OR (a.state = 'active' AND a.wait_event_type = 'Lock' AND a.query ~* '^\s*(vacuum|analy[sz]e)'))`
+        OR (a.state = 'active' AND a.wait_event_type = 'Lock' AND a.query ~* E'^\\s*(vacuum|analy[sz]e)'))`
 
 const vacuumSummarySQL = `
 SELECT 'summary' AS kind, current_setting('autovacuum') AS autovacuum, current_setting('track_counts') AS track_counts,
@@ -120,15 +121,23 @@ func (vacuumCollector) Run(ctx context.Context, conn *pgx.Conn, _ platform.Info)
 	if cols["num_dead_item_ids"] {
 		dead = "v.num_dead_item_ids"
 	}
-	q := fmt.Sprintf(vacuumRunningSQL, dead, col(cols, "v", "max_dead_tuples", "bigint"),
-		col(cols, "v", "indexes_total", "bigint"), col(cols, "v", "indexes_processed", "bigint"), maskSQL("a.query"))
+	build := func(textCol func(string) string) string { // the text masked, or the fallback's constant (maskfallback.go)
+		return fmt.Sprintf(vacuumRunningSQL, dead, col(cols, "v", "max_dead_tuples", "bigint"),
+			col(cols, "v", "indexes_total", "bigint"), col(cols, "v", "indexes_processed", "bigint"), textCol("a.query"))
+	}
 	out := []Row{}
-	for _, part := range []struct{ name, sql string }{{"summary", vacuumSummarySQL}, {"running", q}, {"holders", vacuumHoldersSQL}} {
-		r, err := conn.Query(ctx, part.sql)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", part.name, err)
+	for _, part := range []struct{ name, sql, notRead string }{{"summary", vacuumSummarySQL, ""}, {"running", build(maskSQL), build(notReadSQL)},
+		{"holders", vacuumHoldersSQL, ""}} {
+		var rows []Row
+		var err error
+		if part.notRead != "" {
+			rows, err = readMasked(ctx, conn, "vacuum "+part.name, part.sql, part.notRead)
+		} else {
+			var r pgx.Rows
+			if r, err = conn.Query(ctx, part.sql); err == nil {
+				rows, err = rowsToMaps(r)
+			}
 		}
-		rows, err := rowsToMaps(r)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", part.name, err)
 		}
@@ -349,12 +358,12 @@ func vacuumTablesReadOther(ctx context.Context, in config.Instance, db, qd, qt s
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}

@@ -64,6 +64,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -226,7 +227,7 @@ func ParseCustomChecks(b []byte, instances []config.Instance) (checks []CustomCh
 		Custom *[]CustomCheck `yaml:"custom"`
 	}
 	if err := yaml.Unmarshal(b, &f); err != nil {
-		return nil, false, fmt.Errorf("custom: %w", err)
+		return nil, false, fmt.Errorf("custom: %w", config.StarError(b, err))
 	}
 	if f.Custom == nil {
 		return nil, false, nil
@@ -330,6 +331,35 @@ func (*customCollector) Run(context.Context, *pgx.Conn, platform.Info) ([]Row, e
 	return nil, errors.New("custom runs per instance (RunInstance)")
 }
 
+// customUnderInstancePath is the one switch of the search path a DBA's own check is resolved under. true: pgvigil's
+// fixed path, on the instance's connection (pgdsn.InstancePath), so a name the check writes without its schema
+// resolves in pg_catalog alone and an object of the database's own schemas is written with its schema. false: the path
+// the database and the login give, on a connection of the checks' own that sends none (customConnect); the rights read
+// (customRights) stays on the instance's connection either way.
+const customUnderInstancePath = true
+
+// customConnect opens the checks' own connection to the instance, used only while customUnderInstancePath is false:
+// the string's settings, no search_path sent, and the collector's session settings (sessionSetup).
+func customConnect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
+	dsn := in.DSN()
+	if dsn == "" {
+		return nil, fmt.Errorf("connect %s: dsn %q resolved to an empty string (unset variable or unreadable file)", in.Name, in.DSNRaw)
+	}
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn")
+	if err != nil {
+		return nil, fmt.Errorf("connect %s: %w", in.Name, err)
+	}
+	conn, err := pgdsn.Connect(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect %s: %w", in.Name, err)
+	}
+	if _, err := conn.Exec(ctx, sessionSetup); err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
+		return nil, fmt.Errorf("session setup %s: %w", in.Name, err)
+	}
+	return conn, nil
+}
+
 // due says whether a check runs at now on the instance, and records the run when it does.
 func (cc *customCollector) due(inst string, c CustomCheck, now time.Time) bool {
 	cc.mu.Lock()
@@ -352,6 +382,16 @@ func (cc *customCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ pl
 			return nil, err
 		}
 	}
+	// the checks' connection: the instance's own (pgvigil's fixed path) or, by the switch, one under the login's path
+	cconn := conn
+	if !customUnderInstancePath && len(checks) > 0 {
+		c2, err := customConnect(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = c2.Close(context.WithoutCancel(ctx)) }()
+		cconn = c2
+	}
 	names := make([]string, 0, len(checks))
 	for _, c := range checks {
 		names = append(names, c.Name)
@@ -369,7 +409,7 @@ func (cc *customCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ pl
 		if !cc.due(in.Name, c, now) {
 			continue
 		}
-		res := runCustom(ctx, conn, c, in.QueryText)
+		res := runCustom(ctx, cconn, c, in.QueryText)
 		rows = append(rows, res.row(c.Name))
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

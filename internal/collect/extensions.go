@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -77,9 +78,9 @@ WITH lists AS (
   UNION ALL
   SELECT 'db_role', substr(c.cfg, strpos(c.cfg, '=') + 1)
     FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) c(cfg)
-   WHERE c.cfg LIKE 'session\_preload\_libraries=%' OR c.cfg LIKE 'local\_preload\_libraries=%'
+   WHERE c.cfg LIKE E'session\\_preload\\_libraries=%' OR c.cfg LIKE E'local\\_preload\\_libraries=%'
 )
-SELECT DISTINCT 'library' AS kind, regexp_replace(regexp_replace(btrim(e.lib, ' "'), '^.*[/\\]', ''), '\.(so|dll|dylib)$', '') AS name,
+SELECT DISTINCT 'library' AS kind, regexp_replace(regexp_replace(btrim(e.lib, ' "'), E'^.*[/\\\\]', ''), E'\\.(so|dll|dylib)$', '') AS name,
        l.via
   FROM lists l CROSS JOIN LATERAL regexp_split_to_table(coalesce(l.list, ''), ',') e(lib)
  WHERE btrim(e.lib, ' "') <> ''`
@@ -93,7 +94,7 @@ SELECT 'setting' AS kind, 'db_role_preload_libraries' AS name,
                    FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) c(cfg)
                    LEFT JOIN pg_database d ON d.oid = r.setdatabase
                    LEFT JOIN pg_roles a ON a.oid = r.setrole
-                  WHERE c.cfg LIKE 'session\_preload\_libraries=%' OR c.cfg LIKE 'local\_preload\_libraries=%'), '') AS setting,
+                  WHERE c.cfg LIKE E'session\\_preload\\_libraries=%' OR c.cfg LIKE E'local\\_preload\\_libraries=%'), '') AS setting,
        NULL::text AS unit`
 
 const extensionsSettingsSQL = `
@@ -189,12 +190,12 @@ func extensionsReadOther(ctx context.Context, in config.Instance, db string) ([]
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}

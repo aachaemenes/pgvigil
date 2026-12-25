@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -24,9 +25,9 @@ const GenericNote = "the generic plan (PREPARE + plan_cache_mode = force_generic
 // Connect opens a short-lived connection for a plan: dsn with its database replaced by datname when given, a read-only
 // default, a statement timeout and a short lock timeout, the application name app.
 func Connect(ctx context.Context, dsn, datname, app string, timeout time.Duration) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the dsn")
 	if err != nil {
-		return nil, errors.New("the dsn does not parse")
+		return nil, err
 	}
 	if datname != "" {
 		cfg.Database = datname
@@ -40,7 +41,7 @@ func Connect(ctx context.Context, dsn, datname, app string, timeout time.Duratio
 	rp["lock_timeout"] = "1000"
 	rp["default_transaction_read_only"] = "on"
 	rp["idle_in_transaction_session_timeout"] = strconv.FormatInt(timeout.Milliseconds()+5000, 10)
-	return pgx.ConnectConfig(ctx, cfg)
+	return pgdsn.Connect(ctx, cfg)
 }
 
 // Explain plans a statement without running it, through the monitoring login (dsn) in the database datname: EXPLAIN

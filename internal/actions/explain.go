@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/plans"
 )
 
@@ -147,15 +148,22 @@ func ExplainAnalyze(ctx context.Context, d Door, g ExplainGate, r ExplainRequest
 		return Result{Outcome: Failed, Detail: fmt.Sprintf("the explain login could not connect to %s: %v", dbName(r.Datname), err)}, nil
 	}
 	defer func() { _ = act.Close(context.WithoutCancel(ctx)) }()
+	// the checks are pgvigil's own reads: each under pgdsn.InstancePath for its transaction alone (ReadPinned), so no
+	// object a role made in a schema on the database's path stands in for pg_roles or the server's start; the
+	// statement below is resolved by the explain login's own path, as the application resolves it.
 	var monStart, actStart time.Time
-	if err := mon.QueryRow(ctx, `SELECT pg_postmaster_start_time()`).Scan(&monStart); err != nil {
+	if err := pgdsn.ReadPinned(ctx, mon, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT pg_postmaster_start_time()`).Scan(&monStart)
+	}); err != nil {
 		return refused("the server check failed: %v", err), nil
 	}
 	var actSuper bool
 	var acting *string
-	if err := act.QueryRow(ctx, `SELECT pg_postmaster_start_time(), (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
+	if err := pgdsn.ReadPinned(ctx, act, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT pg_postmaster_start_time(), (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
 	       (SELECT string_agg(rolname, ', ' ORDER BY rolname) FROM pg_roles WHERE rolname = ANY($1) AND pg_has_role(current_user, oid, 'MEMBER'))`,
-		signalLike).Scan(&actStart, &actSuper, &acting); err != nil {
+			signalLike).Scan(&actStart, &actSuper, &acting)
+	}); err != nil {
 		return Result{Outcome: Failed, Detail: fmt.Sprintf("the explain login's server check failed: %v", err)}, nil
 	}
 	if !monStart.Equal(actStart) {

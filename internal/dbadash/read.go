@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"strings"
 	"time"
 
-	_ "github.com/microsoft/go-mssqldb" // the sqlserver driver (BSD-3)
+	"github.com/aachaemenes/pgvigil/internal/config"
+	mssql "github.com/microsoft/go-mssqldb" // the sqlserver driver (BSD-3)
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
 // StatusKeys are dbo.Summary's status columns, in the column order of DBADash's Summary screen (0052's
@@ -84,38 +87,74 @@ func Read(ctx context.Context, dsn string) (Payload, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return Payload{}, errors.New("the dsn resolved to nothing (an unset env: variable or an unreadable file:)")
 	}
+	// before any connect: a key given twice or an authenticator the driver lacks (a password's tail after a ';')
+	if err := dsnRefusal(dsn); err != nil {
+		return Payload{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
 	defer cancel()
-	db, err := sql.Open("sqlserver", withAppName(dsn))
+	// the connector sql.Open("sqlserver", ...) makes (mssql.go OpenConnector: the same parse, the same driver), with
+	// the read's deadline on every connection it opens (readDialer)
+	p, err := msdsn.Parse(withAppName(dsn))
 	if err != nil {
-		return Payload{}, fmt.Errorf("dsn: %w", err)
+		return Payload{}, config.MSSQLDSNParseError("the DBA Dash repository's dsn")
 	}
+	until, _ := ctx.Deadline()
+	ka := p.KeepAlive
+	if ka == 0 {
+		ka = 30 * time.Second
+	}
+	connector := mssql.NewConnectorConfig(p)
+	connector.Dialer = readDialer{until: until, keepAlive: ka}
+	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return Payload{}, fmt.Errorf("connect: %w", err)
+		return Payload{}, connectErr(dsn, err)
 	}
 	defer func() { _ = conn.Close() }()
 	return readConn(ctx, conn)
 }
 
-// withAppName names the session "pgvigil-dbadash" on the SQL Server side unless the dsn names one.
+// withAppName names the session "pgvigil-dbadash" on the SQL Server side unless the dsn names an app name the way
+// go-mssqldb v1.11.2 reads its keys, in the form the driver takes the string for (msdsn/conn_str.go getDsnType L367-375:
+// 'sqlserver://' and 'odbc:' as written):
+//   - key=value: a key that is 'app name' or one of its synonyms 'app' and 'application name' (adoSynonyms L778-779),
+//     read part by part as the driver splits the string (adoKey), so a value's text is never read as a key;
+//   - a URL: the query key 'app name' in any case, decoded (splitConnectionStringURL L921-933: a query key in lower case
+//     and no synonym, so 'app' or 'application name' there names none and one is added); a URL the driver cannot parse
+//     is left to its parse;
+//   - ODBC: left as it is.
+//
+// keyTwice refuses a string that gives the app name twice, so the read adds one only where the string gives none.
 func withAppName(dsn string) string {
-	l := strings.ToLower(dsn)
-	if strings.Contains(l, "app name") || strings.Contains(l, "app+name") || strings.Contains(l, "app%20name") || strings.Contains(l, "application name") {
+	const app = "pgvigil-dbadash"
+	switch {
+	case strings.HasPrefix(dsn, "odbc:"):
 		return dsn
-	}
-	if strings.HasPrefix(l, "sqlserver://") {
-		if strings.Contains(dsn, "?") {
-			return dsn + "&app+name=pgvigil-dbadash"
+	case strings.HasPrefix(dsn, "sqlserver://"):
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return dsn
 		}
-		return dsn + "?app+name=pgvigil-dbadash"
+		for k := range u.Query() {
+			if strings.ToLower(k) == msdsn.AppName {
+				return dsn
+			}
+		}
+		if strings.Contains(dsn, "?") {
+			return dsn + "&app+name=" + app
+		}
+		return dsn + "?app+name=" + app
 	}
-	if strings.HasPrefix(l, "odbc:") {
-		return dsn
+	for _, part := range adoParts(dsn) {
+		name, _, _ := strings.Cut(part, "=")
+		if adoKey(name) == msdsn.AppName {
+			return dsn
+		}
 	}
-	return strings.TrimRight(dsn, "; ") + ";app name=pgvigil-dbadash"
+	return strings.TrimRight(dsn, "; ") + ";app name=" + app
 }
 
 func readConn(ctx context.Context, conn *sql.Conn) (Payload, error) {

@@ -70,6 +70,7 @@
 #     starts, and lk has no row in MDB's log (it ran unlogged).
 #  The ACLs above carry PostgreSQL 17's MAINTAIN privilege (m): on 16 and older the expected text lacks it.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -98,8 +99,8 @@ for d in "$REPO_DB" "$MDB" "$MDB2" "$MDB3" "$MDB4" "$MDB5" "$MDB6"; do
 done
 psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null || fail "create role $MON"
 MADE_ROLE=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export SBX_DSN="$ADMIN_DSN dbname=$MDB user=$MON password=$MONPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$MON" "password=$MONPW")"
 SU=$(psql "$ADMIN_DSN" -XAt -c "select current_user")
 m1() { psql "$ADMIN_DSN dbname=$MDB" -XAtq -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
