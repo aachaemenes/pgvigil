@@ -220,8 +220,17 @@ func logRows(evs []cwEvent, source string, from time.Time, loc *time.Location, f
 // entry's key; road_form carries the matcher's result to the text policy's store step (roadText) and is never imported.
 // The statement and a detail that can quote one are as the server wrote them, their passwords too: ApplyTextPolicy masks
 // them by the policy and gives the rows the repository's import is handed. No row goes to the store without it.
+//
+// The key is made over the entry's first line with the password mask applied ('duration: ... statement: ALTER ROLE ...
+// PASSWORD ...', 'syntax error at or near "<the password>"'), so no stored key is a digest of a password; a line the mask
+// leaves keeps the key it always had. The cost: two entries of one session in one printed second whose lines differ in
+// what the mask took alone, the duration too the same, are one event.
 func LogEventRow(p logparse.Event, source, stream string) Row {
-	sum := md5.Sum([]byte(string(p.Kind) + "\x00" + stream + "\x00" + p.Key))
+	line := maskPasswordsWhole(p.Key)
+	if m := maskLogText(p.Statement); m != p.Statement {
+		line = maskQuotedWords(line, p.Statement, m)
+	}
+	sum := md5.Sum([]byte(string(p.Kind) + "\x00" + stream + "\x00" + line))
 	detail := p.Detail
 	if logparse.DetailIsMessage(p.Kind) {
 		detail = maskText(detail)
@@ -246,25 +255,118 @@ func LogEventRow(p logparse.Event, source, stream string) Row {
 }
 
 var (
-	maskPasswordRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`)
-	// maskPasswordCutRE is maskPasswordRE with a literal the text ends inside of
-	maskPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(E?'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
-	maskConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
+	maskConnRE    = regexp.MustCompile(`(?i)` + pwPairREGo)
+	maskURLRE     = regexp.MustCompile(`(?i)` + pwURLRE)
+	maskURLHostRE = regexp.MustCompile(`(?i)` + pwURLHostTailRE)
+	maskURLTailRE = regexp.MustCompile(`(?i)` + pwURLTailRE)
+	maskURLUserRE = regexp.MustCompile(`(?i)` + pwURLUserTailRE)
+	maskTSQLRE    = regexp.MustCompile(`(?i)` + pwTSQLRE)
+	maskCmdLineRE = regexp.MustCompile(`(?i)` + pwCmdLineRE)
+	maskVerbRE    = regexp.MustCompile(`(?i)` + pwVerbWord)
+	maskRoleRE    = regexp.MustCompile(`(?i)` + pwRoleWord)
+	// the key block's two rules read upper case alone, as the server's copy does (no 'i' flag there)
+	pwKeyBlockRegexp     = regexp.MustCompile(pwKeyBlockRE)
+	pwKeyBlockOpenRegexp = regexp.MustCompile(pwKeyBlockOpenRE)
+
+	// a plan's two rules (maskPlanText): a password in a literal of its own, one the text ends inside of too, and a
+	// connection pair up to its blank
+	planPasswordRE    = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`)
+	planPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(E?'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
+	planConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
 )
 
-// maskText applies maskSQL's two rules to text read from a log, then the statements text cap.
+// maskText applies maskSQL's rules to text the collector reads (a log's, a check's cell), in maskSQL's order
+// (maskPasswords), then the statements text cap.
 func maskText(s string) string { return capStatement(maskPasswords(s)) }
 
-// maskPasswords is maskSQL's two rules, in its order.
-func maskPasswords(s string) string {
-	s = maskPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
-	return maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+// maskPasswords is maskSQL's rules in Go, in maskSQL's order: the word rules on the token read within its bound
+// (masktoken.go's maskWords, the twin of maskWordsSQL), then the pair, URL, T-SQL and key rules on the whole text.
+func maskPasswords(s string) string { return maskPasswordRules(maskWords(s)) }
+
+// maskPasswordsWhole is maskPasswords with the token read on the whole text (maskWordsWhole, no bound): a text the Go
+// collector alone writes, where no server copy's bound applies.
+func maskPasswordsWhole(s string) string { return maskPasswordRules(maskWordsWhole(s)) }
+
+// maskPasswordRules is the pair and URL rules, then the T-SQL forms' and the key-taking calls' cut, then a client tool's
+// command line's, then the private key block's two rules, after the token read, on the whole text.
+func maskPasswordRules(s string) string {
+	s = maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+	s = maskURLRE.ReplaceAllString(s, "${1}<masked>@")
+	s = maskURLHostRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskURLTailRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskURLUserRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskTSQLRE.ReplaceAllString(s, "${1}${2}${3}${4}<masked>")
+	s = maskCmdLineRE.ReplaceAllString(s, "${1}<masked>")
+	s = pwKeyBlockRegexp.ReplaceAllString(s, "${1}<masked>${2}")
+	s = pwKeyBlockOpenRegexp.ReplaceAllString(s, "${1}<masked>")
+	return s
 }
 
-// maskLogText is the credential mask of a text of the log under full: a password in a literal of its own first (the rule
-// that names it whole), then the mask that reads literals, then the log's two rules over what it leaves.
-func maskLogText(s string) string {
-	return maskPasswords(maskStored(maskPasswordCutRE.ReplaceAllString(s, "${1}'<masked>'")))
+// maskLogText is the credential mask of a statement of the log under full: PostgreSQL's password rules on the whole text
+// first, since they read a value to its end, then the mask that reads literals over what they leave.
+func maskLogText(s string) string { return maskStored(maskPasswordsWhole(s)) }
+
+// maskPlanText is the credential mask of a plan's own text and of the strings of its JSON form: the literal-aware mask
+// between a plan's two rules. PostgreSQL's password rules cut a text from a value whose end they cannot tell, and a
+// plan's filter on a column named password (Filter: (password = 'x'::text)) reads as one: the rest of the plan would go.
+func maskPlanText(s string) string {
+	s = maskStored(planPasswordCutRE.ReplaceAllString(s, "${1}'<masked>'"))
+	s = planPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
+	return planConnRE.ReplaceAllString(s, "${1}=<masked>")
+}
+
+// maskQuotedWords is the server's message beside a statement the mask changed (raw, and stmt as it is stored): the
+// message can quote any word of the statement ('syntax error at or near "<word>"', 'invalid input syntax for type
+// integer: "<value>"'), the password too. A word it quotes stays where the stored statement shows it as a whole word, or
+// where it is a plain name the statement never held (a constraint, an index) - not when the statement holds escapes,
+// which the message can show decoded. A message whose quotes do not pair off, or stand side by side ('at or near
+// ""x""'), quotes a word that holds one: everything from the first quote to the last is taken. A server whose messages
+// are translated can quote with its language's own marks (« », “ ”, „ “): such a message is taken whole.
+func maskQuotedWords(msg, raw, stmt string) string {
+	if strings.ContainsAny(msg, "«»‹›“”„‘’‚「」『』") {
+		return masked
+	}
+	first, last := strings.IndexByte(msg, '"'), strings.LastIndexByte(msg, '"')
+	switch {
+	case first < 0:
+		return msg
+	case first == last:
+		return msg[:first+1] + masked
+	case strings.Count(msg, `"`)%2 == 1 || strings.Contains(msg, `""`):
+		return msg[:first+1] + masked + msg[last:]
+	}
+	raw = strings.ToLower(raw)
+	stmt = strings.ToLower(strings.ReplaceAll(stmt, masked, " "))
+	escapes := strings.Contains(raw, `\`) || strings.Contains(raw, "&'") || strings.Contains(raw, `&"`)
+	parts := strings.Split(msg, `"`)
+	for i := 1; i < len(parts); i += 2 {
+		w := strings.ToLower(parts[i])
+		if wholeWord(stmt, w) || (!escapes && plainNameRE.MatchString(w) && !strings.Contains(raw, w)) {
+			continue
+		}
+		parts[i] = masked
+	}
+	return strings.Join(parts, `"`)
+}
+
+var plainNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_$.]*$`)
+
+// wholeWord: w stands in s with no identifier character beside it.
+func wholeWord(s, w string) bool {
+	if w == "" {
+		return false
+	}
+	for at := 0; ; {
+		k := strings.Index(s[at:], w)
+		if k < 0 {
+			return false
+		}
+		i, j := at+k, at+k+len(w)
+		if (i == 0 || !identByte(s[i-1]) || !identByte(w[0])) && (j == len(s) || !identByte(s[j]) || !identByte(w[len(w)-1])) {
+			return true
+		}
+		at = i + 1
+	}
 }
 
 // maskLogEvent is that mask over a log event's own texts, each whole before it is cut to the size kept.
@@ -273,7 +375,15 @@ func maskLogEvent(r Row) {
 		return // not a row of LogEventRow's
 	}
 	if s, ok := r["statement"].(string); ok {
-		r["statement"] = capStatement(maskLogText(s))
+		m := maskLogText(s)
+		if m != s && r["kind_of"] != string(logparse.Deadlock) {
+			for _, k := range []string{"message", "detail"} {
+				if t, ok := r[k].(string); ok {
+					r[k] = maskQuotedWords(t, s, m)
+				}
+			}
+		}
+		r["statement"] = capStatement(m)
 	}
 	if s, ok := r["detail"].(string); ok {
 		if r["kind_of"] == string(logparse.Deadlock) {

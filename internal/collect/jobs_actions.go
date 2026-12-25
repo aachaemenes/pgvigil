@@ -66,11 +66,7 @@ SELECT l.jlgjobid::bigint AS job_id, sl.jsljlgid::bigint AS run_id, sl.jslid::bi
  WHERE l.jlgstart > now() - interval '1 day' OR l.jlgstatus = 'r'`
 
 func (jobStepsCollector) Run(ctx context.Context, conn *pgx.Conn, _ platform.Info) ([]Row, error) {
-	rows, err := conn.Query(ctx, fmt.Sprintf(jobStepsSQL, maskSQL("sl.jsloutput")))
-	if err != nil {
-		return nil, fmt.Errorf("pgagent.pga_jobsteplog: %w", err)
-	}
-	out, err := rowsToMaps(rows)
+	out, err := readMasked(ctx, conn, "pgagent.pga_jobsteplog", fmt.Sprintf(jobStepsSQL, pgagentOutputSQL("st.jstkind", "st.jstcode", "sl.jsloutput")), fmt.Sprintf(jobStepsSQL, notReadSQL("sl.jsloutput")))
 	if err != nil {
 		return nil, fmt.Errorf("pgagent.pga_jobsteplog: %w", err)
 	}

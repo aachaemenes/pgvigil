@@ -198,8 +198,8 @@ func TestSchemaDDLCursor(t *testing.T) {
 	}
 	// the page read goes on from the last row by (logged_at, log_id), not by the overlap
 	for _, want := range []string{"(logged_at, log_id) > ($2::timestamptz, $3::bigint)", "ORDER BY logged_at, log_id"} {
-		if !strings.Contains(schemaDDLReadSQL, want) {
-			t.Errorf("schemaDDLReadSQL lacks %q", want)
+		if !strings.Contains(schemaDDLReadSQLFor(maskSQL), want) {
+			t.Errorf("schemaDDLReadSQLFor lacks %q", want)
 		}
 	}
 	if schemaDDLMax < schemaDDLPage {

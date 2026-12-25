@@ -102,7 +102,7 @@ func (plansCollector) read(ctx context.Context, conn *pgx.Conn, mode string) ([]
 			return nil, err
 		}
 		r := plansRow(now, dbid, userid, queryid, planid, plan, calls, total, plansDeref(datname), plansDeref(role))
-		if plans.Mask(&r, mode, normalizeSQL) {
+		if PlanToStore(&r, mode) {
 			out = append(out, r.Map())
 		}
 	}
@@ -177,8 +177,32 @@ func PolicyText(s, mode string) string {
 	return s
 }
 
+// AuditStatement is an EXPLAIN ANALYZE attempt's statement as its audit row keeps it (actions_log.statement): the
+// credential mask on the text the operator typed, then the instance's query-text policy (PolicyText).
+func AuditStatement(s, mode string) string { return PolicyText(maskLogText(s), mode) }
+
+// AuditDetail is that attempt's outcome in words as its audit row (actions_log.detail) and serve's log line keep it: the
+// server's message can quote any literal of the statement, so beside a statement the credential mask changes a word it
+// quotes stays only where the masked statement still shows it. The operator's own reply keeps the message as it came.
+func AuditDetail(stmt, detail string) string {
+	if m := maskLogText(stmt); m != stmt {
+		detail = maskQuotedWords(detail, stmt, m)
+	}
+	return maskLogText(detail)
+}
+
+// PlanToStore is an on-demand plan (EXPLAIN or EXPLAIN ANALYZE) as the web's door stores it: under the instance's
+// query-text policy, then under the credential mask a logged plan takes. False = the policy keeps no plan.
+func PlanToStore(r *plans.Row, mode string) bool {
+	if !MaskPlan(r, mode) {
+		return false
+	}
+	maskPlanPasswords(r)
+	return true
+}
+
 // MaskPlan applies an instance's query-text policy (full | normalized | none) to a plan row with the collector's own
-// normalizer: false = the policy keeps no plan. The web's on-demand EXPLAIN and the log readers' plan lines use it.
+// normalizer: false = the policy keeps no plan. The web reads a stored plan under the policy now through it.
 func MaskPlan(r *plans.Row, mode string) bool { return plans.Mask(r, mode, normalizeSQL) }
 
 // planRowsFromLog turns the auto_explain events a log reader (logs, serverlog) produced into import_plans rows: the
@@ -231,9 +255,9 @@ func jsonPlain(v any) ([]byte, error) {
 	return bytes.TrimSpace(b.Bytes()), err
 }
 
-// maskPlanPasswords is the log's credential mask over a plan under full: its query, its text and every string of its JSON
-// form, each apart and only once the plan is read, so no mask takes a quote the reader counts. The key is made again from
-// what is stored.
+// maskPlanPasswords is the credential mask over a plan under full: its query as a statement of the log (maskLogText), its
+// text and every string of its JSON form as a plan's (maskPlanText), each apart and only once the plan is read, so no
+// mask takes a quote the reader counts. The key is made again from what is stored.
 func maskPlanPasswords(r *plans.Row) {
 	r.Query = maskLogText(r.Query)
 	changed := false
@@ -243,7 +267,7 @@ func maskPlanPasswords(r *plans.Row) {
 		d.UseNumber() // a query identifier keeps its last digits
 		if err := d.Decode(&v); err == nil {
 			masked := maskAnyWith(v, func(s string) string {
-				m := maskLogText(s)
+				m := maskPlanText(s)
 				changed = changed || m != s
 				return m
 			})
@@ -254,11 +278,11 @@ func maskPlanPasswords(r *plans.Row) {
 	}
 	switch {
 	case r.Format != "json":
-		r.PlanText = maskLogText(r.PlanText)
+		r.PlanText = maskPlanText(r.PlanText)
 	case changed:
 		r.PlanText = string(r.Plan) // the text stays JSON
 	case r.Plan == nil:
-		r.PlanText = maskLogText(r.PlanText)
+		r.PlanText = maskPlanText(r.PlanText)
 	}
 	r.Rekey()
 }

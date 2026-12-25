@@ -184,8 +184,13 @@ the value's quotes doubled, or `\'...\'` inside an escape string, while a quote 
 string around it is never read as a value: `EXECUTE 'ALTER ROLE r PASSWORD ' || quote_literal(v)` stays as written)
 and a user mapping's `password` and `sslpassword` options (`OPTIONS (password '...')`, `OPTIONS (SET password '...')`,
 the option's name quoted or not). A SQL Server job's description is masked the same way (a pgAgent job's already was,
-with its whole definition; pgvigil's own query of pgAgent masks a step's `PASSWORD '...'` before it leaves the
-server). The command is stored masked (in the job row and in every version). A password in any other form is stored
+with its whole definition). pg_cron's commands and messages and a pgAgent SQL step's code, connection string and output
+take PostgreSQL's statement mask at the server first (README, *Credentials inside collected text*), so where it cannot
+tell a value's end the rest of the command is masked too, and one over 16,384 characters that names a password word (a
+pg_cron run's: 2,048) is kept to that length; a pg_cron run's message, and a pgAgent SQL step's output, beside a command
+that names one is `<masked>` whole, since the server's message can quote it. The words are read anywhere (`password_hash`,
+a URL's `://`), so such a job's messages are not kept either. A pgAgent batch step keeps its lines: only the values above
+are masked. The command is stored masked (in the job row and in every version). A password in any other form is stored
 as read: keep secrets out of job steps (a credential, a proxy, a vault lookup).
 
 ### Known limits
@@ -196,8 +201,7 @@ as read: keep secrets out of job steps (a credential, a proxy, a vault lookup).
   job dropped.
 - A key inside dynamic SQL that is itself inside dynamic SQL (its quotes doubled twice) is not read as one value: its
   text after the first pair of quotes is stored as read. `xp_encrypt_backup_key`'s `@key` (a name too generic to mask
-  by) is stored as read. PostgreSQL's `PASSWORD'...'` with no space between the word and the quote is stored as read
-  (a space or a comment there is read).
+  by) is stored as read.
 - Under an instance's `query_text` setting `normalized`, a job's message is withheld on every page, report, finding
   and alert, and in the Parquet export that carries text (docs/parquet-export.md), and each says so: a SQL Server history message too, the server's own template kept at capture
   among them, until the store marks a template at capture - a message stored while the instance stood under `full`

@@ -107,7 +107,9 @@ func (statementsCollector) Run(ctx context.Context, conn *pgx.Conn, _ platform.I
 	// then keeps both versions of one (dbid, userid, queryid, toplevel) and import_statements' upsert
 	// into statements_current fails on the second ("cannot affect row a second time"), losing the
 	// whole cycle; seen on a busy target polled every 90 s.
-	sql := fmt.Sprintf(`
+	// the read, its text column through the password mask or, for the fallback, the constant (maskfallback.go)
+	build := func(textCol func(string) string) string {
+		return fmt.Sprintf(`
 WITH pss AS MATERIALIZED (SELECT * FROM %[7]s.pg_stat_statements WHERE queryid IS NOT NULL),
 picked AS (
   (SELECT * FROM pss ORDER BY total_exec_time DESC LIMIT %[8]d)
@@ -135,16 +137,12 @@ SELECT 'stmt'                         AS kind,
        %[10]s                         AS query
   FROM picked s
   LEFT JOIN pg_database d ON d.oid = s.dbid
-  LEFT JOIN pg_roles r    ON r.oid = s.userid`, toplevel, readTime, writeTime, tempReadTime, tempWriteTime, walBytes, quoteIdent(schema), statementsTopN, statementsTopCalls, maskSQL(fmt.Sprintf("left(s.query, %d)", statementsTextMax)),
-		strings.Join(depth, ",\n       "))
-
-	srows, err := conn.Query(ctx, sql)
+  LEFT JOIN pg_roles r    ON r.oid = s.userid`, toplevel, readTime, writeTime, tempReadTime, tempWriteTime, walBytes, quoteIdent(schema), statementsTopN, statementsTopCalls, textCol(fmt.Sprintf("left(s.query, %d)", statementsTextMax)),
+			strings.Join(depth, ",\n       "))
+	}
+	out, err := readMasked(ctx, conn, "pg_stat_statements", build(maskSQL), build(notReadSQL))
 	if err != nil {
 		return nil, fmt.Errorf("pg_stat_statements: %w", err)
-	}
-	out, err := rowsToMaps(srows)
-	if err != nil {
-		return nil, err
 	}
 
 	// the extension's own bookkeeping (PG14+): dealloc count and the last reset

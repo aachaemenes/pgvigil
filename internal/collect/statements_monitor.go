@@ -92,13 +92,15 @@ func (statementsMonitorCollector) Run(ctx context.Context, conn *pgx.Conn, _ pla
 	if !cols["elevel"] {
 		elevel = "1" // no word on which statements failed: no text
 	}
-	q := fmt.Sprintf(statementsMonitorSQL, quoteIdent(schema),
-		pick("shared_blk_read_time", "blk_read_time"), pick("shared_blk_write_time", "blk_write_time"),
-		pick("temp_blk_read_time"), pick("temp_blk_write_time"), pick("wal_bytes"),
-		maskSQL(fmt.Sprintf("left(m.query, %d)", statementsTextMax)), done, elevel)
-	rows, err := conn.Query(ctx, q)
+	build := func(textCol func(string) string) string { // the text masked, or the fallback's constant (maskfallback.go)
+		return fmt.Sprintf(statementsMonitorSQL, quoteIdent(schema),
+			pick("shared_blk_read_time", "blk_read_time"), pick("shared_blk_write_time", "blk_write_time"),
+			pick("temp_blk_read_time"), pick("temp_blk_write_time"), pick("wal_bytes"),
+			textCol(fmt.Sprintf("left(m.query, %d)", statementsTextMax)), done, elevel)
+	}
+	out, err := readMasked(ctx, conn, "pg_stat_monitor", build(maskSQL), build(notReadSQL))
 	if err != nil {
 		return nil, fmt.Errorf("pg_stat_monitor: %w", err)
 	}
-	return rowsToMaps(rows)
+	return out, nil
 }

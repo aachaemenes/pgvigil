@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aachaemenes/pgvigil/internal/config"
 )
 
 func TestNormalizeSQL(t *testing.T) {
@@ -637,7 +639,7 @@ func TestMaskXML(t *testing.T) {
 	}
 	// the row: an XML value takes MaskXML, a statement MaskCredentials (its <masked> raw), PostgreSQL's <IDLE> stays
 	rows := []Row{{"graph": "<deadlock><inputbuf>PWD=Rg1secret;</inputbuf></deadlock>", "statement": "ALTER LOGIN a WITH PASSWORD = 'Rs1secret'", "query": "<IDLE>"}}
-	ApplyTextPolicy(rows, "full", "postgres")
+	ApplyTextPolicy(rows, "full", config.EngineSQLServer)
 	if g := rows[0]["graph"]; g != "<deadlock><inputbuf>PWD=&lt;masked&gt;;</inputbuf></deadlock>" {
 		t.Errorf("graph: %q", g)
 	}
@@ -683,7 +685,7 @@ func TestApplyTextPolicyMasksUnderEveryMode(t *testing.T) {
 		}
 	}
 	rows := mk()
-	applyTextPolicy(rows, "full")
+	ApplyTextPolicy(rows, "full", config.EngineSQLServer) // PostgreSQL's own mask cuts a command line from its -P on
 	if rows[0]["statement"] != "SELECT 1 WHERE N'sqlcmd -S . -P <masked>' <> name" || rows[1]["query_hash"] != int64(5) {
 		t.Errorf("full: the rest of the text or the server's hash changed: %v | %v", rows[0]["statement"], rows[1]["query_hash"])
 	}

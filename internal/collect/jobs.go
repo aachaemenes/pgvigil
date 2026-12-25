@@ -39,17 +39,54 @@ func (jobsCollector) Applies(info platform.Info) (bool, string) {
 // still read once more and closed; the import de-duplicates.
 // pg_cron's row-level security shows a non-superuser only its own jobs: the
 // monitoring login needs bypassrls or superuser-equivalent rights to see all.
-const cronJobsSQL = `
-SELECT 'job' AS kind, 'pg_cron' AS scheduler, j.jobid::bigint AS job_id, %s AS job_name, j.schedule, j.command,
+// A job's command, a run's command and its return_message take the password mask statements and activity get (maskSQL)
+// at the server, in every query_text mode, before MaskJobText and the job text policy.
+
+// jobTextMax is the bound on a job's own text that holds a password word (maskSQLBound): a job's command is one row a
+// job, kept with its versions and made into its script, so it is read longer than a statement's 2,048 characters. A
+// run's command keeps the statements' bound: a day of runs is many rows of the same text.
+const jobTextMax = 16384
+
+// jobTextSQL is maskSQL with a job text's bound.
+func jobTextSQL(expr string) string { return maskSQLBound(expr, jobTextMax) }
+
+// cronJobsSQLFor and cronRunsSQLFor are pg_cron's two reads with their text columns made by textCol: the password mask,
+// or notReadSQL for its fallback (maskfallback.go) - there a run's message is the constant too (it can quote the
+// command's words), and no text is fetched.
+func cronJobsSQLFor(textCol func(string) string) string {
+	return `
+SELECT 'job' AS kind, 'pg_cron' AS scheduler, j.jobid::bigint AS job_id, %s AS job_name, j.schedule, ` + textCol("j.command") + ` AS command,
        j.database::text AS datname, j.username::text AS run_as, j.active, j.nodename, j.nodeport
   FROM cron.job j`
+}
 
-const cronRunsSQL = `
+func cronRunsSQLFor(textCol func(string) string) string {
+	msg := cronMessageSQL("r.command", "r.return_message")
+	if textCol("") == notReadSQL("") {
+		msg = notReadSQL("r.return_message")
+	}
+	return `
 SELECT 'run' AS kind, 'pg_cron' AS scheduler, r.jobid::bigint AS job_id, r.runid::bigint AS run_id, r.job_pid,
-       r.database::text AS datname, r.username::text AS run_as, r.command, r.status, r.return_message,
+       r.database::text AS datname, r.username::text AS run_as, ` + textCol("r.command") + ` AS command, r.status,
+       ` + msg + ` AS return_message,
        r.start_time, r.end_time, extract(epoch FROM r.end_time - r.start_time) AS duration_secs
   FROM cron.job_run_details r
  WHERE r.start_time > now() - interval '1 day' OR r.end_time IS NULL`
+}
+
+// cronMessageSQL is a run's return_message in SQL, given its command's and its message's expressions: '<masked>' whole
+// beside a command that holds one of the password mask's words (pwPickWordsSQL), since the server's message can quote
+// any word of the command - a refused command's 'syntax error at or near "<word>"', a cast's 'invalid input syntax for
+// type integer: "<value>"' - and the masked message beside any other.
+func cronMessageSQL(cmd, msg string) string {
+	return `(CASE WHEN ` + msg + ` IS NOT NULL AND ` + cmd + ` ~* ` + sqlLit(pwPickWordsSQL) + ` THEN '<masked>' ELSE ` + maskSQL(msg) + ` END)`
+}
+
+// pgagentOutputSQL is a pgAgent step's output in SQL, given its step's kind and code: an SQL step's as a pg_cron run's
+// message is (the output is the server's own message), a batch step's masked by its own words alone.
+func pgagentOutputSQL(kind, code, out string) string {
+	return `(CASE WHEN ` + out + ` IS NOT NULL AND ` + kind + ` = 's' AND ` + code + ` ~* ` + sqlLit(pwPickWordsSQL) + ` THEN '<masked>' ELSE ` + jobTextSQL(out) + ` END)`
+}
 
 const pgagentJobsSQL = `
 SELECT 'job' AS kind, 'pgagent' AS scheduler, j.jobid::bigint AS job_id, j.jobname AS job_name,
@@ -110,6 +147,17 @@ func maskTree(v any) any {
 	return v
 }
 
+// pgagentCodeSQL is a pgAgent step's code in SQL: an SQL step's through the password mask, a batch step's through the
+// two rules that end where the value ends (a password in a literal of its own, a connection pair up to its blank). A
+// batch step is a script of lines, and the mask's command line rule cuts a text from sqlcmd's -P to its end;
+// MaskJobText reads the switch's own value after it.
+func pgagentCodeSQL(kind, code string) string {
+	return `CASE WHEN ` + kind + ` = 'b' THEN regexp_replace(regexp_replace(` + code +
+		`, ` + sqlLit(`((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`) + `, ` + sqlLit(`\1'<masked>'`) + `, 'gi')` +
+		`, ` + sqlLit(`(password|passfile|sslkey|sslpassword|pwd)=\S+`) + `, ` + sqlLit(`\1=<masked>`) + `, 'gi')` +
+		` ELSE ` + jobTextSQL(code) + ` END`
+}
+
 // pgagentBits is the positions of the true elements of a pgAgent schedule array, from base, as text (” = all
 // false: pgAgent reads an all-false array as "any").
 func pgagentBits(s string) string {
@@ -142,12 +190,10 @@ SELECT 'run' AS kind, 'pgagent' AS scheduler, l.jlgjobid::bigint AS job_id, l.jl
 
 func (jobsCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info) ([]Row, error) {
 	out := []Row{}
-	run := func(label, sql string) error {
-		rows, err := conn.Query(ctx, sql)
-		if err != nil {
-			return fmt.Errorf("%s: %w", label, err)
-		}
-		r, err := rowsToMaps(rows)
+	// the texts through the password mask; on its time-out or regular-expression error a read is made once more with the
+	// text '<masked: not read>' (maskfallback.go)
+	run := func(label, sql, notRead string) error {
+		r, err := readMasked(ctx, conn, label, sql, notRead)
 		if err != nil {
 			return fmt.Errorf("%s: %w", label, err)
 		}
@@ -159,10 +205,11 @@ func (jobsCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info
 		if err != nil {
 			return nil, err
 		}
-		if err := run("cron.job", fmt.Sprintf(cronJobsSQL, col(cols, "j", "jobname", "text"))); err != nil {
+		jobName := col(cols, "j", "jobname", "text")
+		if err := run("cron.job", fmt.Sprintf(cronJobsSQLFor(jobTextSQL), jobName), fmt.Sprintf(cronJobsSQLFor(notReadSQL), jobName)); err != nil {
 			return nil, err
 		}
-		if err := run("cron.job_run_details", cronRunsSQL); err != nil {
+		if err := run("cron.job_run_details", cronRunsSQLFor(maskSQL), cronRunsSQLFor(notReadSQL)); err != nil {
 			return nil, err
 		}
 		cs := ReadCronSettings(ctx, conn) // the server's clock rides in cs.Now: the runs' start_time is on it
@@ -185,10 +232,11 @@ func (jobsCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info
 		}
 	}()
 	if info.HasPgAgent {
-		if err := run("pgagent.pga_job", pgagentBits(fmt.Sprintf(pgagentJobsSQL, maskSQL("st.jstconnstr"), maskSQL("st.jstcode")))); err != nil {
+		if err := run("pgagent.pga_job", pgagentBits(fmt.Sprintf(pgagentJobsSQL, jobTextSQL("st.jstconnstr"), pgagentCodeSQL("st.jstkind", "st.jstcode"))),
+			pgagentBits(fmt.Sprintf(pgagentJobsSQL, notReadSQL("st.jstconnstr"), notReadSQL("st.jstcode")))); err != nil {
 			return nil, err
 		}
-		if err := run("pgagent.pga_joblog", fmt.Sprintf(pgagentRunsSQL, maskSQL("sl.jsloutput"))); err != nil {
+		if err := run("pgagent.pga_joblog", fmt.Sprintf(pgagentRunsSQL, pgagentOutputSQL("st.jstkind", "st.jstcode", "sl.jsloutput")), fmt.Sprintf(pgagentRunsSQL, notReadSQL("sl.jsloutput"))); err != nil {
 			return nil, err
 		}
 	}
@@ -207,7 +255,9 @@ func (jobsCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info
 // repository rewrites the newest version's script in place instead of storing a version of every job (0094).
 const JobScriptFormat = 1
 
-// sqlLit is a text as a PostgreSQL string literal.
+// sqlLit is a text as a PostgreSQL string literal that reads the same with standard_conforming_strings on or off: a
+// text with a backslash is written E'...' with each doubled. With the setting off a server reads a backslash inside a
+// plain '...' literal as an escape ('\s' as 's'), so a pattern of the password mask sent that way would match otherwise.
 func sqlLit(s string) string {
 	if strings.Contains(s, `\`) {
 		return "E'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), "'", "''") + "'"

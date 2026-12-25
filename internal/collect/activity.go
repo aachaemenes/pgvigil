@@ -98,11 +98,10 @@ func (activityCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.
 	if info.ServerVersionNum >= 140000 {
 		queryID = "a.query_id"
 	}
-	rows, err := conn.Query(ctx, fmt.Sprintf(sessionsSQL, queryID, maskSQL("a.query")))
-	if err != nil {
-		return nil, fmt.Errorf("sessions: %w", err)
-	}
-	out, err := rowsToMaps(rows)
+	// the text through the password mask; on its time-out or regular-expression error, read once more with the text
+	// '<masked: not read>' (maskfallback.go)
+	out, err := readMasked(ctx, conn, "sessions", fmt.Sprintf(sessionsSQL, queryID, maskSQL("a.query")),
+		fmt.Sprintf(sessionsSQL, queryID, notReadSQL("a.query")))
 	if err != nil {
 		return nil, fmt.Errorf("sessions: %w", err)
 	}
