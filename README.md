@@ -282,15 +282,15 @@ A tag `v*` runs `.github/workflows/release.yml`: tests, static binaries for Linu
 ```
 sha256sum -c SHA256SUMS --ignore-missing
 cosign verify-blob --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
-  --certificate-identity "https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-identity "https://github.com/achaemenes-dba/pgvigil/.github/workflows/release.yml@refs/tags/<tag>" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 # the same from the bundle alone (the signature, the certificate and the transparency-log entry in one file; no connection to the log)
 cosign verify-blob --bundle SHA256SUMS.bundle \
-  --certificate-identity "https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-identity "https://github.com/achaemenes-dba/pgvigil/.github/workflows/release.yml@refs/tags/<tag>" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 
-The first line proves the binary is the one the checksums name; the second proves the checksums file came out of this repository's release workflow for that tag. On a machine without Internet access the bundle form also needs Sigstore's trust root as three key files carried with the release (in this project's runs cosign v2.6.1 tried to refresh its trust root over the network otherwise, `--offline` or not): [docs/airgap.md](docs/airgap.md) step 2 has the commands, and `scripts/proof-upgrade.sh` runs them on a network with no route out.
+The first line proves the binary is the one the checksums name; the second proves the checksums file came out of this repository's release workflow for that tag; the repository moved from `aachaemenes/pgvigil` to `achaemenes-dba/pgvigil` on 2026-12-22, so for v0.3.1 and earlier the identity is the same address with `aachaemenes` in place of `achaemenes-dba`. On a machine without Internet access the bundle form also needs Sigstore's trust root as three key files carried with the release (in this project's runs cosign v2.6.1 tried to refresh its trust root over the network otherwise, `--offline` or not): [docs/airgap.md](docs/airgap.md) step 2 has the commands, and `scripts/proof-upgrade.sh` runs them on a network with no route out.
 
 ### PostgreSQL release table
 

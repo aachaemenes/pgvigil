@@ -93,6 +93,8 @@ if ($From) {
         if ($verLine.Count -ne 1 -or $verLine[0] -notmatch '^pgvigil_(v[^_]*)_windows_amd64\.exe$') { throw 'pgvigil install: SHA256SUMS names no pgvigil_<version>_windows_amd64.exe' }
         $version = $Matches[1]
         if ($TrustRoot) {
+            # the repository moved on 2026-12-22: a release up to v0.3.1 is signed under its old address
+            $signer = if ($version -match '^v0\.([12]\.|3\.[01]$)') { 'aachaemenes/pgvigil' } else { 'achaemenes-dba/pgvigil' }
             $cosign = Get-Command cosign.exe -ErrorAction SilentlyContinue
             if (-not $cosign) { throw 'pgvigil install: -TrustRoot needs cosign.exe on the PATH' }
             foreach ($f in 'fulcio.pem', 'rekor.pub', 'ctfe.pub') { if (-not (Test-Path -LiteralPath (Join-Path $TrustRoot $f))) { throw "pgvigil install: -TrustRoot ${TrustRoot}: no $f there" } }
@@ -102,7 +104,7 @@ if ($From) {
             $env:SIGSTORE_ROOT_FILE = Join-Path $TrustRoot 'fulcio.pem'; $env:SIGSTORE_REKOR_PUBLIC_KEY = Join-Path $TrustRoot 'rekor.pub'; $env:SIGSTORE_CT_LOG_PUBLIC_KEY_FILE = Join-Path $TrustRoot 'ctfe.pub'
             $cs = $cosign.Source; $bf = Join-Path $work 'SHA256SUMS.bundle'; $sf = Join-Path $work 'SHA256SUMS'
             $r = Invoke-Native { & $cs verify-blob --offline --bundle $bf `
-                --certificate-identity "https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags/$version" `
+                --certificate-identity "https://github.com/$signer/.github/workflows/release.yml@refs/tags/$version" `
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com $sf }
             if ($r.Code -ne 0) { throw "pgvigil install: the signature of SHA256SUMS does not verify against the trust root in $TrustRoot for ${version}: nothing was installed ($($r.Out))" }
             Write-Host "signature of SHA256SUMS verified (the release workflow of $version, with the trust root in $TrustRoot)"
@@ -162,7 +164,7 @@ if ($From) {
     return
 }
 
-$repo = 'aachaemenes/pgvigil'
+$repo = 'achaemenes-dba/pgvigil'
 $base = if ($env:PGVIGIL_BASE_URL) { $env:PGVIGIL_BASE_URL.TrimEnd('/') } else { "https://github.com/$repo/releases/download" }
 $version = $env:PGVIGIL_VERSION
 $noService = ($env:PGVIGIL_NO_SERVICE -eq '1')

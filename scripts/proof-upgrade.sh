@@ -83,7 +83,8 @@ TAG="pgvupg$RANDOM"; NET="$TAG-net"; REPO="$TAG-repo"; MIRROR="$TAG-mirror"; SYS
 PW="pw$RANDOM$RANDOM"; OPW="ow$RANDOM$RANDOM"; APW="ag$RANDOM$RANDOM"; UPW="ui$RANDOM$RANDOM"; MPW="mo$RANDOM$RANDOM"
 WORK=$(mktemp -d); SRV=""; CHR=""
 REL=https://github.com/aachaemenes/pgvigil/releases/download
-SIGNER=https://github.com/aachaemenes/pgvigil/.github/workflows/release.yml@refs/tags; ISSUER=https://token.actions.githubusercontent.com
+case "$OLD" in v0.1.*|v0.2.*|v0.3.0|v0.3.1) SIGNER=aachaemenes ;; *) SIGNER=achaemenes-dba ;; esac   # the repository moved on 2026-12-22
+SIGNER=https://github.com/$SIGNER/pgvigil/.github/workflows/release.yml@refs/tags; ISSUER=https://token.actions.githubusercontent.com
 cleanup() {
   [[ -n "$SRV" ]] && kill "$SRV" 2>/dev/null || true
   [[ -n "$CHR" ]] && kill "$CHR" 2>/dev/null || true

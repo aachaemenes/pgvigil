@@ -43,7 +43,7 @@ if [ -z "$FROM" ] && { [ -n "$FLAVOUR" ] || [ -n "$TRUST" ] || [ -n "$UPFLAGS" ]
   printf 'pgvigil install: --fips, --plain, --trust-root and the upgrade flags go with --from\n' >&2; exit 1
 fi
 
-REPO="aachaemenes/pgvigil"
+REPO="achaemenes-dba/pgvigil"
 BASE="${PGVIGIL_BASE_URL:-https://github.com/$REPO/releases/download}"
 VERSION="${PGVIGIL_VERSION:-}"
 
@@ -89,13 +89,15 @@ if [ -n "$FROM" ]; then
   VERSION=$(awk '{ n = $2; sub(/^\*/, "", n); if (n ~ /^pgvigil_v[^_]*_linux_amd64$/) { sub(/^pgvigil_/, "", n); sub(/_linux_amd64$/, "", n); print n } }' "$WORK/SHA256SUMS" | head -n 1)
   [ -n "$VERSION" ] || die "SHA256SUMS names no pgvigil_<version>_linux_amd64"
   if [ -n "$TRUST" ]; then
+    # the repository moved on 2026-12-22: a release up to v0.3.1 is signed under its old address
+    case "$VERSION" in v0.1.*|v0.2.*|v0.3.0|v0.3.1) SIGNER="aachaemenes/pgvigil" ;; *) SIGNER="$REPO" ;; esac
     command -v cosign >/dev/null 2>&1 || die "--trust-root needs cosign on the PATH"
     for f in fulcio.pem rekor.pub ctfe.pub; do [ -f "$TRUST/$f" ] || die "--trust-root $TRUST: no $f there"; done
     [ -f "$FROM/SHA256SUMS.bundle" ] || die "$FROM has no SHA256SUMS.bundle (an unsigned bundle cannot be verified)"
     cp "$FROM/SHA256SUMS.bundle" "$WORK/SHA256SUMS.bundle"
     SIGSTORE_ROOT_FILE="$TRUST/fulcio.pem" SIGSTORE_REKOR_PUBLIC_KEY="$TRUST/rekor.pub" SIGSTORE_CT_LOG_PUBLIC_KEY_FILE="$TRUST/ctfe.pub" \
       cosign verify-blob --offline --bundle "$WORK/SHA256SUMS.bundle" \
-      --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$VERSION" \
+      --certificate-identity "https://github.com/$SIGNER/.github/workflows/release.yml@refs/tags/$VERSION" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com "$WORK/SHA256SUMS" >/dev/null 2>&1 \
       || die "the signature of SHA256SUMS does not verify against the trust root in $TRUST for $VERSION: nothing was installed"
     say "signature of SHA256SUMS verified (the release workflow of $VERSION, with the trust root in $TRUST)"
