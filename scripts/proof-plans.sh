@@ -53,6 +53,7 @@
 #  E. rights: pgvigil_collector may EXECUTE import_plans; pgvigil_reader may SELECT plans, plan_rule_hits and
 #     plan_findings and EXECUTE plan_rules.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -95,7 +96,7 @@ echo "seeded plansdb: $(psql "$SUDB" -XAt -c "select count(*) from t40") rows in
 
 echo "--- the repository: $REPO_DB"
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null

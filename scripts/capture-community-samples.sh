@@ -25,6 +25,7 @@
 # Expected: one line 'capt <tool>: done, <sets> sets, <rows> rows' per tool (23), the pack's line per file and its
 # total under 1 MB, the package's tests ok, and the last line 'capture: 23 samples, <bytes> bytes, deny 0'; exit 0.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 : "${PGVIGIL_ADMIN_DSN:?PGVIGIL_ADMIN_DSN (a superuser, keyword form) is required}"
@@ -155,7 +156,7 @@ echo "ok   erp loaded (5,000 items, 200,000 order lines), the workload ran, an i
 
 # ---- serve over the two test servers ---------------------------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null
-export CAPT_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export CAPT_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 export CAPT_MS_R="sqlserver://pgvigil_read:$RPW@$ADDR?database=master&encrypt=true&TrustServerCertificate=true"
 export CAPT_PG_R="host=localhost port=$PP dbname=erp user=pgvigil_read password=$PPW"
 cat > "$WORK/cfg.yaml" <<EOF

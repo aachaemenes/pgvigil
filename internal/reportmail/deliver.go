@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/alerts"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // The sender's side, inside `pgvigil run` beside the alert sender and on its login (alerts_dsn, pgvigil_alerter):
@@ -235,22 +236,20 @@ func Run(ctx context.Context, log *slog.Logger, dsn string, chs []alerts.Channel
 		log.Info("report mail off: no smtp channel in the alerts: block, nothing is mailed")
 		return nil
 	}
-	cfg, err := pgxpool.ParseConfig(dsn)
+	// the alerts sender's login (alerts_dsn in the alerts: file, else the repository's)
+	cfg, err := pgdsn.ParsePool(dsn, "the alerts dsn")
 	if err != nil {
-		return fmt.Errorf("report mail dsn: %w", err)
+		return fmt.Errorf("report mail: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-reportmail"
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	cfg.MaxConns = 2
 	var pool *pgxpool.Pool
 	for pool == nil {
-		p, err := pgxpool.NewWithConfig(ctx, cfg)
-		if err == nil && p.Ping(ctx) == nil {
+		p, err := pgdsn.NewPool(ctx, cfg) // a pool and its first connect: it is closed when the connect fails
+		if err == nil {
 			pool = p
 			break
-		}
-		if p != nil {
-			p.Close()
 		}
 		log.Warn("report mail: repository not reachable, retrying in 1m", "err", err)
 		select {
@@ -286,13 +285,13 @@ func OnceDSN(ctx context.Context, dsn string, chs []alerts.Channel) (Result, err
 	if !smtp {
 		return Result{}, nil
 	}
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the alerts dsn")
 	if err != nil {
-		return Result{}, fmt.Errorf("report mail dsn: %w", err)
+		return Result{}, fmt.Errorf("report mail: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-reportmail"
 	cfg.MaxConns = 1
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return Result{}, err
 	}

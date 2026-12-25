@@ -97,6 +97,7 @@
 #  Instance, a slow growth over 1 s, the corruption, IO and scheduler components of a real server in trouble, the
 #  pages in a browser (proof-a11y).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 for t in psql curl jq ss; do command -v $t >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
 NOMS=${PGVIGIL_NO_MSSQL:-}
@@ -171,7 +172,7 @@ fi
 
 adm() { psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 if [ -z "$NOMS" ]; then

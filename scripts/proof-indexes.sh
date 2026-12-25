@@ -56,6 +56,7 @@
 #     (a primary key), q1_a_idx (a partition's) or ix_bad (invalid); purge(30) runs. After B: the ix_unused and ix_bad inventory rows is_present false, T2's inventory rows
 #     is_present false, the T1 day-row count for today unchanged.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -63,7 +64,7 @@ SUF=$RANDOM
 REPO_DB=pgvigil_ixproof_$SUF; T1=pgvigil_ix1_$SUF; T2=pgvigil_ix2_$SUF; MON=pgvigil_ixmon_$SUF; MONPW=p$RANDOM$RANDOM
 IMAGE=${GURUS_IMAGE:-pgvigil-gurus:18}; CTR=pgvigil-ixproof-$SUF
 CFG=$(mktemp); BUILD=$(mktemp -d)
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 cleanup() {
   rm -rf "$CFG" "$BUILD"
   docker rm -f -v "$CTR" >/dev/null 2>&1 || true
@@ -75,7 +76,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for d in "$REPO_DB" "$T1" "$T2"; do psql "$ADMIN_DSN" -XAtq -c "create database $d" >/dev/null; done
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 t2() { psql "$(dsn_for "$T2")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }

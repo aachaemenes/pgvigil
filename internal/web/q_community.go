@@ -53,6 +53,7 @@ import (
 
 	"github.com/aachaemenes/pgvigil/internal/community/kits"
 	"github.com/aachaemenes/pgvigil/internal/demo/community"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // communityTool is one entry of the catalogue.
@@ -1105,9 +1106,9 @@ func (s *Server) quickieStorePreset(ctx context.Context, conn *sql.Conn, c *comm
 // users' text. A failed read is 'not checked'.
 func (s *Server) pgChecks(ctx context.Context, name, dsn, db string) *communityCheck {
 	c := &communityCheck{DB: db, Tools: map[string][]toolNeed{}, Preset: map[string]map[string]string{}}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the monitoring login's dsn for "+name)
 	if err != nil {
-		c.Inst = append(c.Inst, hardNeed("the monitoring login's dsn for "+name+" does not parse", "correct the instance's dsn in the configuration file", "configuration"))
+		c.Inst = append(c.Inst, hardNeed(err.Error(), "correct the instance's dsn in the configuration file", "configuration"))
 		return c
 	}
 	if db != "" {
@@ -1117,7 +1118,7 @@ func (s *Server) pgChecks(ctx context.Context, name, dsn, db string) *communityC
 	cfg.RuntimeParams["application_name"] = "pgvigil-community"
 	cfg.RuntimeParams["default_transaction_read_only"] = "on"
 	cfg.RuntimeParams["statement_timeout"] = "4000"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg) // pgvigil's own reads: search_path pgdsn.InstancePath, read back
 	if err != nil {
 		c.Inst = append(c.Inst, notChecked("the connection to "+name+" on its monitoring login failed: "+err.Error()))
 		return c
@@ -1699,11 +1700,11 @@ func declinedBy(proc string, me mssqldb.Error) bool {
 
 // pgExtSchema is the schema extension ext was created in, in cfg's database ("" = not created there).
 func pgExtSchema(ctx context.Context, cfg *pgx.ConnConfig, ext string) (string, error) {
-	cfg = cfg.Copy()
+	cfg = pgdsn.Copy(cfg)
 	cfg.ConnectTimeout = 10 * time.Second
 	cfg.RuntimeParams["application_name"] = "pgvigil-community"
 	cfg.RuntimeParams["default_transaction_read_only"] = "on"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg) // pgvigil's own read: search_path pgdsn.InstancePath, read back
 	if err != nil {
 		return "", err
 	}

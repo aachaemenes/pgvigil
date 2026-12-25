@@ -57,6 +57,7 @@
 #  Instance, RDS, a parallel request's task sums on a real parallel plan, a MARS session, a negative blocker, and
 #  anything on Windows.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox}"
 CT=${PGVIGIL_MSSQL_CONTAINER:-mssql-sandbox}; ADDR=${PGVIGIL_MSSQL_ADDR:-localhost:1433}
@@ -89,7 +90,7 @@ cleanup() {
 trap cleanup EXIT
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 [ "$(sq "SELECT CASE WHEN DB_ID('$SDB') IS NULL AND SUSER_ID('$L1') IS NULL AND SUSER_ID('$L2') IS NULL THEN 1 ELSE 0 END")" = 1 ] || fail "a name of this run exists already (suffix $SUF): run again"
 sq "CREATE DATABASE [$SDB];"; MADE_SDB=1

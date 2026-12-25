@@ -992,28 +992,56 @@ func (p *Patroni) validate() error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("patroni.url: %v", err)
+		// url.Parse's error quotes the string as given, its password with it
+		return errors.New("patroni.url does not parse as a URL (it is not shown: it can hold a password)")
+	}
+	refuse := func(words string) error {
+		if u.Opaque != "" {
+			// 'patroni:pw@host:8008' or 'https:user:pw@host:8008': url.Parse keeps all after the scheme's ':' as the
+			// opaque part, which String() writes whole, a password with it
+			return fmt.Errorf("patroni.url%s (the URL is not shown: there is no '//' after its scheme, so the rest of it can hold a user part and its password)", words)
+		}
+		if s := patroniURLShown(u); s != "" {
+			return fmt.Errorf("patroni.url %q%s", s, words)
+		}
+		return fmt.Errorf("patroni.url%s (the URL is not shown: an '@' after its host means a password written with a '/', a '?' or a '#' as it is ended its user part early, so its host, port and path can be the password's text)", words)
 	}
 	switch {
 	case u.Scheme != "http" && u.Scheme != "https":
-		return fmt.Errorf("patroni.url %q: the scheme must be http or https", raw)
+		return refuse(": the scheme must be http or https")
 	case u.Hostname() == "":
-		return fmt.Errorf("patroni.url %q names no host", raw)
+		return refuse(" names no host")
 	case u.User != nil || u.RawQuery != "" || u.Fragment != "":
-		return fmt.Errorf("patroni.url %q: a scheme, a host and a port only", raw)
+		return refuse(": a scheme, a host and a port only")
 	}
 	switch strings.TrimRight(u.Path, "/") {
 	case "", "/cluster", "/patroni":
 	default:
-		return fmt.Errorf("patroni.url %q: a scheme, a host and a port only", raw)
+		return refuse(": a scheme, a host and a port only")
 	}
 	if (p.CertFile == "") != (p.KeyFile == "") {
 		return errors.New("patroni: cert_file and key_file go together")
 	}
 	if u.Scheme == "http" && (p.CAFile != "" || p.CertFile != "") {
-		return fmt.Errorf("patroni.url %q is http: ca_file, cert_file and key_file are for https", raw)
+		return refuse(" is http: ca_file, cert_file and key_file are for https")
 	}
 	return nil
+}
+
+// patroniURLShown is a parsed patroni.url as a refusal prints it: its scheme, host, port and path - no user part (a
+// token or a password can be written as the user, which Redacted() keeps), no query and no fragment (a query value can
+// be a password too) - or "" - print none of it - where an '@' stands after its host: the user part ends at the first
+// '/', '?' or '#', so a password written with one of them as it is put its head in the host and port and its tail, the
+// '@' with it, in the path, the query or the fragment. A URL with no '//' after its scheme (an opaque part) is never
+// printed: the refusal gives words of its own for it.
+func patroniURLShown(u *url.URL) string {
+	if u.Opaque != "" || strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
+		return ""
+	}
+	c := *u
+	c.User = nil
+	c.RawQuery, c.ForceQuery, c.Fragment, c.RawFragment = "", false, "", ""
+	return c.String()
 }
 
 // validAzureCloud: the clouds the Azure door knows (internal/discover's map: public, usgov, china).

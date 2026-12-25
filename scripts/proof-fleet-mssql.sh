@@ -92,6 +92,7 @@
 #   J7 running   Show 'Running now' lists exactly the status part's rows with running_since (parity with the API), 1 or
 #                more, the seeded SQL Agent job among them
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_fleetms_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""; UNWIRE=""
@@ -130,7 +131,7 @@ else echo "wiring: NOT applied (no mssqlBackupsFleetSection in this tree)"; fi
 echo "== build and seed the demo (2 days) into $DB, serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-"$WORK/pgvigil" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
+"$WORK/pgvigil" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-900}"); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { cat "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done
 grep -q 'pgvigil demo serving' "$WORK/demo.log" || { tail -5 "$WORK/demo.log"; fail "the demo did not come up"; }
@@ -379,7 +380,7 @@ CHR=$!
 for _ in $(seq 1 60); do curl -fs "http://127.0.0.1:$CDP/json/list" >/dev/null 2>&1 && break; sleep 0.5; done
 curl -fs "http://127.0.0.1:$CDP/json/list" >/dev/null || fail "chromium's CDP port never answered"
 set +e
-FM_S1=$S1 FM_S3=$S3 FM_NULDB="$NULDB" FM_PROBLEMS=$PROBLEMS FM_ALL=$ALL FM_INSTS="$INSTS" FM_SJ="$SJ" FM_PJ="$PJ" FM_JALL=$JALL FM_JPROB=$((JPROB + JACK)) FM_JRATE=$JRATE FM_RJ="$RJ" FM_NJ="$NJ" FM_ERP=$ERP FM_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB" node scripts/fleet-mssql-check.mjs "$CDP" "$BASE" | tee "$WORK/check.txt"
+FM_S1=$S1 FM_S3=$S3 FM_NULDB="$NULDB" FM_PROBLEMS=$PROBLEMS FM_ALL=$ALL FM_INSTS="$INSTS" FM_SJ="$SJ" FM_PJ="$PJ" FM_JALL=$JALL FM_JPROB=$((JPROB + JACK)) FM_JRATE=$JRATE FM_RJ="$RJ" FM_NJ="$NJ" FM_ERP=$ERP FM_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" node scripts/fleet-mssql-check.mjs "$CDP" "$BASE" | tee "$WORK/check.txt"
 rc=${PIPESTATUS[0]}; set -e
 if [[ $rc -ne 0 ]]; then
   last=$(tail -n 1 "$WORK/check.txt" 2>/dev/null || true)

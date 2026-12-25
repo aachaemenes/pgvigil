@@ -53,6 +53,7 @@
 #     setting, both printed; the served /api/perfsummary time printed for 1 h and 24 h. With SCALE_N=185 (200
 #     instances): the 1 h PostgreSQL statement without JIT about 150 ms, the endpoint under 0.5 s for 1 h.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 DB="pgvigil_it_perf_$RANDOM"; PORT=$((18000 + RANDOM % 1000)); CREATED=""; SRV=""; WORK=$(mktemp -d)
@@ -65,7 +66,7 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for t in psql curl jq python3; do command -v $t >/dev/null || fail "$t is not on this machine"; done
 psql "$PGVIGIL_ADMIN_DSN" -XAtq -c "create database $DB"; CREATED=1
-REPO="$PGVIGIL_ADMIN_DSN dbname=$DB"
+REPO="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$BIN" demo -dsn "$REPO" -days 2 -serve -listen 127.0.0.1:$PORT > "$WORK/demo.log" 2>&1 &
 SRV=$!
 T0=$SECONDS

@@ -106,6 +106,7 @@
 #     above 3 / 4 for 5 minutes added through import_alert_rule; alert_rules_run returns 1; the state is critical at 5
 #     against 4; alert_findings holds 'Sessions: idle in transaction', critical.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 SUF=$RANDOM
@@ -160,8 +161,8 @@ fi
 
 # ---- the repository, the target, the configuration -----------------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" -c "create database $TGT" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
-export TGT_DSN="$PGVIGIL_ADMIN_DSN dbname=$TGT"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
+export TGT_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 tq() { psql "$TGT_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 mkdir "$WORK/drop"
@@ -185,7 +186,7 @@ CFG=$WORK/cfg.yaml
 (( $(q "select current_setting('server_version_num')::int / 10000") >= 14 )) || fail "PGVIGIL_ADMIN_DSN is not PostgreSQL 14 or newer"
 ok "migrate applied 0085 on PostgreSQL $(q "select current_setting('server_version')")"
 
-dsn() { echo "$PGVIGIL_ADMIN_DSN dbname=$REPO user=$1 password=$PW"; }   # the admin's own route to the server, as another login
+dsn() { echo "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO" "user=$1" "password=$PW")"; }   # the admin's own route to the server, as another login
 psql "$PGVIGIL_REPO_DSN" -XAtq -c "create role $COL login password '$PW' in role pgvigil_collector" \
   -c "create role $ALR login password '$PW' in role pgvigil_alerter" \
   -c "create role $RDR login password '$PW' in role pgvigil_reader" >/dev/null

@@ -40,6 +40,7 @@
 #  NOT PROVEN HERE: firing on Windows, the Availability Group block on an AG, Managed Instance's 41914, RDS, Cloud SQL,
 #  Azure SQL Database (their stop words only).
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?}" "${PGVIGIL_MSSQL_CONTAINER:?}" "${PGVIGIL_MSSQL_ADDR:?}"
 CT=$PGVIGIL_MSSQL_CONTAINER; ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -155,7 +156,7 @@ if [ "$FIRED" = 0 ]; then echo "F: OK (as Microsoft's page says: no alert fires 
 
 echo "--- G. pgvigil's own read"
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null || fail "G: the repository"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB" B9D_SA="sqlserver://sa:$(printf %s "$MSSQL_SA_PASSWORD" | jq -sRr @uri)@$PGVIGIL_MSSQL_ADDR?database=master&encrypt=true&TrustServerCertificate=true"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")" B9D_SA="sqlserver://sa:$(printf %s "$MSSQL_SA_PASSWORD" | jq -sRr @uri)@$PGVIGIL_MSSQL_ADDR?database=master&encrypt=true&TrustServerCertificate=true"
 N=b9d-alerts-$SUF
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances:\n  - name: %s\n    engine: sqlserver\n    dsn: env:B9D_SA\n' "$N" > "$W/cfg.yaml"
 "$BIN" migrate -config "$W/cfg.yaml" > "$W/g.out" 2>&1 || { tail -5 "$W/g.out"; fail "G: migrate"; }

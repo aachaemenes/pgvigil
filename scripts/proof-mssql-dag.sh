@@ -112,6 +112,7 @@
 #  is in the distributed group; a member group whose primary is not monitored on a live server (J proves it over
 #  stubbed rows); a queue held over its threshold for five minutes; SQL Server 2016 to 2019 and 2025.
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
 trap 'echo "FAIL: line $LINENO: $BASH_COMMAND" >&2; exit 1' ERR
@@ -253,7 +254,7 @@ IFS='|' read -r LINKID ID1 ID2 <<<"$IDS"
 echo "A: OK"
 
 psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 { echo "repository:"; echo "  dsn: env:PGVIGIL_REPO_DSN"; echo "instances:"
   for n in "${NODES[@]}"; do echo "  - name: ${N[$n]}"; echo "    engine: sqlserver"; echo "    dsn: env:$(dsnvar "$n")"; done; } > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null

@@ -53,6 +53,7 @@
 #     none of P1-P5 (B1-B5) and holds '<masked>' (B6).
 #  C. nothing else of the statements changes: the SQL Server row keeps its UPDATE text, the PostgreSQL row pg_sleep.
 set -u
+. "$(dirname "$0")/dsn.sh"
 SUF=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 S1="S3cretA$SUF"; S2="k3yB$SUF"; S3="Sup3rC$SUF"; S4="PwD$SUF"
 P1="k3yP$SUF"; P2="dollarQ$SUF"; P3="escE$SUF"; P4="cryptW$SUF"; P5="pgpK$SUF"
@@ -104,7 +105,7 @@ pgq "create extension if not exists pgcrypto" >/dev/null || die "pgcrypto"
 
 printf "CREATE LOGIN pgv_mask_mon WITH PASSWORD = '%s', CHECK_POLICY = OFF; GRANT VIEW SERVER STATE TO pgv_mask_mon; GRANT VIEW ANY DEFINITION TO pgv_mask_mon;" "$MONPW" | sqs >/dev/null || die "the monitoring login"
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" || die "the repository database"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 export MSSQL_MON_DSN="sqlserver://pgv_mask_mon:$MONPW@127.0.0.1:$SQLPORT?database=master&encrypt=true&TrustServerCertificate=true"
 export PG_MON_DSN="host=127.0.0.1 port=$PGPORT user=postgres password=$PGPW dbname=postgres sslmode=disable"
 CFG=$TMPD/pgvigil.yaml

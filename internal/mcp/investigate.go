@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // The agent door (docs/agents.md): with a login IN ROLE pgvigil_reader, pgvigil_investigator, pgvigil mcp also serves the
@@ -58,9 +60,9 @@ func noAnswer(write bool) error {
 
 // NewAgentDoor connects the read-write connection (application_name pgvigil-mcp-agent) and LISTENs.
 func NewAgentDoor(ctx context.Context, dsn string) (*AgentDoor, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the dsn")
 	if err != nil {
-		return nil, errors.New("the dsn does not parse")
+		return nil, err
 	}
 	d := &AgentDoor{cfg: cfg}
 	if err := d.connect(ctx); err != nil {
@@ -70,13 +72,13 @@ func NewAgentDoor(ctx context.Context, dsn string) (*AgentDoor, error) {
 }
 
 func (d *AgentDoor) connect(ctx context.Context) error {
-	c := d.cfg.Copy()
+	c := pgdsn.Copy(d.cfg)
 	c.ConnectTimeout = 15 * time.Second
 	c.RuntimeParams["application_name"] = agentApp
 	c.RuntimeParams["default_transaction_read_only"] = "off"
 	c.RuntimeParams["statement_timeout"] = "15000"
 	c.RuntimeParams["lock_timeout"] = "5000"
-	conn, err := pgx.ConnectConfig(ctx, c)
+	conn, err := pgdsn.Connect(ctx, c)
 	if err != nil {
 		return fmt.Errorf("the agent's connection: %w", err)
 	}

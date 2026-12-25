@@ -377,25 +377,10 @@ func planRefusal(t Target) string {
 	return ""
 }
 
-// withApp names the session on the SQL Server side (the URL and the ADO forms; an odbc: string is left as it is).
+// withApp names the session on the SQL Server side unless the dsn names one, as the driver reads its keys (the URL and
+// the key=value forms; an odbc: string is left as it is).
 func withApp(dsn, app string) string {
-	l := strings.ToLower(dsn)
-	switch {
-	case strings.HasPrefix(l, "odbc:"):
-		return dsn
-	case strings.HasPrefix(l, "sqlserver://"):
-		if strings.Contains(l, "app+name=") || strings.Contains(l, "app%20name=") || strings.Contains(l, "app name=") {
-			return dsn
-		}
-		if strings.Contains(dsn, "?") {
-			return dsn + "&app+name=" + app
-		}
-		return dsn + "?app+name=" + app
-	}
-	if strings.Contains(l, "app name") || strings.Contains(l, "application name") {
-		return dsn
-	}
-	return strings.TrimRight(dsn, "; ") + ";app name=" + app
+	return mssqlopen.WithAppName(dsn, app)
 }
 
 // openAction opens one short-lived connection that cannot hang behind a lock.

@@ -49,6 +49,7 @@
 #     disabled_triggers warning 1, bloat warning 1, txn_idle, lockwait and locks with a value (not '-'). prepared_txns
 #     keeps no row: max_prepared_transactions is 0 on the sandbox (its SQL is planned, not computed on a row).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -70,8 +71,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" -c "create database $MDB" \
   -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 psql "$ADMIN_DSN dbname=$MDB" -XAtq -c "create table t_proof (n int)" -c "grant select, delete on t_proof to $MON" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export SBX_DSN="$ADMIN_DSN dbname=$MDB user=$MON password=$MONPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 m() { psql "$ADMIN_DSN dbname=$MDB" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
@@ -93,7 +94,7 @@ checks_cfg() {   # $1 = 1: rows_n is on the list
   cat >> "$CFG" <<EOF
 custom:
   - name: value_n
-    sql: SELECT count(*) AS value FROM t_proof
+    sql: SELECT count(*) AS value FROM public.t_proof
     every: 1m
     instances: [$A]
     warning: 2
@@ -103,7 +104,7 @@ custom:
     instances: [$A]
   - name: write_try
     description: a write-shaped statement (the grant lets the login delete; the read-only transaction refuses it)
-    sql: DELETE FROM t_proof RETURNING n
+    sql: DELETE FROM public.t_proof RETURNING n
     rule: rows
     instances: [$A]
   - name: tag_dev
@@ -113,7 +114,7 @@ custom:
 EOF
   if [[ $1 == 1 ]]; then cat >> "$CFG" <<EOF
   - name: rows_n
-    sql: SELECT n FROM t_proof WHERE n > 100 ORDER BY n
+    sql: SELECT n FROM public.t_proof WHERE n > 100 ORDER BY n
     rule: rows
     instances: [$A]
     warning: 0
@@ -253,7 +254,7 @@ for c in txn_idle lockwait locks; do
 done
 
 echo "--- H. a superuser login is refused"
-export SU_DSN="$ADMIN_DSN dbname=$MDB"
+export SU_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB")"
 head_cfg
 cat >> "$CFG" <<EOF
   - name: proof-custom-su-$SUF

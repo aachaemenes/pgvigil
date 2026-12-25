@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // RefusedError is a configuration or a login the export will not run with. Exit 3: a service manager must not
@@ -31,9 +33,9 @@ func connect(ctx context.Context, dsn string, timeout time.Duration) (*pgx.Conn,
 	if strings.TrimSpace(dsn) == "" {
 		return nil, refused("export.dsn resolves to nothing: fill in the environment variable or the file it names")
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "export.dsn")
 	if err != nil {
-		return nil, refused("export.dsn does not parse as a connection string") // the parser's message can carry the dsn
+		return nil, refused("%s", err.Error()) // pgdsn's words: why and the cure, no byte of the string
 	}
 	rp := cfg.RuntimeParams
 	rp["application_name"] = AppName
@@ -45,7 +47,7 @@ func connect(ctx context.Context, dsn string, timeout time.Duration) (*pgx.Conn,
 	rp["plan_cache_mode"] = "force_custom_plan" // each window's bounds planned as values: the partitions pruned at plan time
 	rp["jit"] = "off"
 	rp["TimeZone"] = "UTC"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.Connect(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("the export's login cannot connect to the repository: %w", err)
 	}
@@ -55,16 +57,16 @@ func connect(ctx context.Context, dsn string, timeout time.Duration) (*pgx.Conn,
 // connectDoor opens the short session that writes the export's own row through export_run_record / export_off. It
 // is the one session that is not read only, and it runs nothing but those two calls.
 func connectDoor(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "export.dsn")
 	if err != nil {
-		return nil, refused("export.dsn does not parse as a connection string")
+		return nil, refused("%s", err.Error())
 	}
 	rp := cfg.RuntimeParams
 	rp["application_name"] = AppName
 	rp["statement_timeout"] = "15000"
 	rp["lock_timeout"] = "5000"
 	rp["TimeZone"] = "UTC"
-	return pgx.ConnectConfig(ctx, cfg)
+	return pgdsn.Connect(ctx, cfg)
 }
 
 // guardSQL asks, as the export's own login, whether that login could write to the repository:

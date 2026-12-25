@@ -62,6 +62,7 @@
 #     its successor, as the mute edit); the ceiling's edge by the server's clock: an end 168 h + 5 s away 403, 167 h done.
 #   The last line: 'proof-uiroles: <n> FAIL' and rc 1.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 BIN=$(realpath "${PGVIGIL_BIN:-bin/pgvigil}")
@@ -89,7 +90,7 @@ freeport() {
   die "no free port"
 }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || die "create database $DB"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1" 2>&1; }
 CFG=$WORK/none.yaml
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"

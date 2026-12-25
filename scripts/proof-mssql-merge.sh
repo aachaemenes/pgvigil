@@ -117,6 +117,7 @@
 #
 # Expected, part W: in the header of part W below.
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
 IMG="${PGVIGIL_MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04}"
@@ -436,7 +437,7 @@ SQL
   echo "--- T4. stored merge rows through the import"
   CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil || fail "the build"
   psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" >/dev/null; MADE_REPO=1
-  export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+  export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
   printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$WORK/cfg.yaml"
   "$WORK/pgvigil" migrate -config "$WORK/cfg.yaml" > "$OUT" 2>&1 || { cat "$OUT"; fail "the migrate"; }
   q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
@@ -697,7 +698,7 @@ SQL
 export MSSQL_MERGE_PUB_DSN="sqlserver://$LM:$PM@$H:$PPORT?database=master&encrypt=true&TrustServerCertificate=true"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances:\n  - name: mergeproof-pub\n    engine: sqlserver\n    dsn: env:MSSQL_MERGE_PUB_DSN\n' > "$CFG"
 psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" >/dev/null; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 "$BIN" migrate -config "$CFG" > "$OUT" 2>&1 || { mask < "$OUT"; fail "the migrate"; }
 ok "MG2: $LM, no sysadmin"

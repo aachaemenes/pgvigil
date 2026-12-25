@@ -116,6 +116,7 @@
 #  Not here: queue mode (the request queue is not in this tree); the real agent's
 #  run (its own job); go test ./internal/repo (secdef_reader_test.go: the runner's repo part).
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.." || exit 97
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection, keyword form, no dbname}"
 for t in psql curl jq python3; do command -v $t >/dev/null || { echo "FAIL (setup) $t is required"; exit 1; }; done
@@ -153,9 +154,9 @@ DBPORT=$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAt -c "select inet_server_p
 qa "create database $REPO" >/dev/null || die "create database $REPO"
 qa "create database $TGT" >/dev/null || die "create database $TGT"
 psql "$PGVIGIL_ADMIN_DSN dbname=$TGT" -XAtq -c "create extension if not exists pgcrypto" >/dev/null || die "pgcrypto in the target"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 "$BIN" demo -dsn env:PGVIGIL_REPO_DSN -instances 3 -days 2 >"$WORK/demo.out" 2>"$WORK/demo.log" || die "demo seed: $(tail -3 "$WORK/demo.log")"
-export TGT_DSN="$PGVIGIL_ADMIN_DSN dbname=$TGT"
+export TGT_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT")"
 CFG=$WORK/cfg.yaml
 cat > "$CFG" <<EOF
 repository:
@@ -270,7 +271,7 @@ refused() { # refused <tag> <dsn> <words>
 refused collector "$(dsn_of "$(L cola)")" pgvigil_collector
 refused auth "$(dsn_of "$(L autha)")" pgvigil_auth
 refused writer "$(dsn_of "$(L wra)")" "may change the repository's tables"
-refused superuser "$PGVIGIL_ADMIN_DSN dbname=$REPO" superuser
+refused superuser "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")" superuser
 refused superuser_by_role "$PGVIGIL_ADMIN_DSN dbname=$REPO options='-c role=$(L rd)'" superuser
 if [[ $(qa "select count(*) from pg_roles where rolname = 'pg_read_all_data'") == 1 ]]; then refused read_all_data "$(dsn_of "$(L rada)")" pg_read_all_data
 else NOTPROVEN+=("R2 pg_read_all_data on this server: the role exists from PostgreSQL 14"); fi

@@ -135,6 +135,7 @@
 #  NOT PROVEN HERE: Azure SQL Managed Instance, an elastic pool, the Basic / S0 / S1 tiers (where the server-state
 #  DMVs ask for the server admin instead of VIEW DATABASE STATE), Microsoft Entra authentication, a geo-replica.
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 # a stop under set -e names its line and command (lab 1's first green run ended with exit 1 and no message)
 trap 'echo "STOPPED: line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 cd "$(dirname "$0")/.."
@@ -207,7 +208,7 @@ echo "  $MON_USER: $R"
 [ "$R" = "DATABASE|CONNECT,VIEW DATABASE STATE|0" ] && echo "R: OK" || bad "R: the collector's user holds '$R' (want DATABASE|CONNECT,VIEW DATABASE STATE|0)"
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

@@ -94,6 +94,7 @@
 #  NOT PROVEN HERE: an availability group on SQL Server 2016 (a Windows cluster's group), a second server for the
 #  proofs that compare two (they run against one), an edition other than Developer, SQL Server 2016 before SP3.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 set +x   # a trace would print the passwords
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection to a PostgreSQL in keyword form, no dbname}"
@@ -219,7 +220,7 @@ echo "  the server: $(cat "$OUT/build.txt"); @@SERVERNAME $P_NAME; Always On ena
 # C
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" >/dev/null || { echo "FAIL: the repository database $REPO_DB" >&2; exit 1; }
 MADE_REPO=1
-export PGV16_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGV16_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 export PGV16_DSN="sqlserver://sa:$MSSQL_SA_PASSWORD@$ADDR?database=master&encrypt=true&TrustServerCertificate=true"
 CFG=$WORK/v16.yaml
 printf 'repository:\n  dsn: env:PGV16_REPO_DSN\ninstances:\n  - name: %s\n    engine: sqlserver\n    dsn: env:PGV16_DSN\n' "$INST" > "$CFG"
@@ -452,7 +453,7 @@ for name in "${PROOFS[@]}"; do
     continue
   fi
   log=$OUT/$name.log; t1=$SECONDS; prc=0
-  PATH="$WORK/shim:$PATH" PGVIGIL_BIN="$BIN" PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=postgres" PGVIGIL_ADMIN_DSN="$PGVIGIL_ADMIN_DSN" \
+  PATH="$WORK/shim:$PATH" PGVIGIL_BIN="$BIN" PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=postgres")" PGVIGIL_ADMIN_DSN="$PGVIGIL_ADMIN_DSN" \
     PGVIGIL_MSSQL_AG=pgv16_no_group PGVIGIL_MSSQL_CONTAINER="$CT" PGVIGIL_MSSQL_ADDR="$ADDR" \
     PGVIGIL_MSSQL_CONTAINER2="$CT-none" PGVIGIL_MSSQL_ADDR2="127.0.0.1:9" PGVIGIL_MSSQL_CONTAINERS="$CT" PGVIGIL_MSSQL_ADDRS="$ADDR" \
     timeout -k 120 "$PTIMEOUT" bash "scripts/proof-mssql-$name.sh" > "$log" 2>&1 &

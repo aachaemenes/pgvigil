@@ -29,6 +29,7 @@
 #             suggested, status, severity, detail, platforms and whose row count equals the grid's
 #   bundle    internal/web/dist/app.js carries the grid's heading 'Best practice' and its verdict words
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_bestp_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); SRV=""
@@ -51,7 +52,7 @@ ok "the bundle carries the grid's heading and its verdict words"
 echo "== build and seed the demo into $DB, serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-"$WORK/pgvigil" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
+"$WORK/pgvigil" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-240}"); do
   grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break

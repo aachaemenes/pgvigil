@@ -130,6 +130,7 @@
 #  O20 Report mail refuses the Applications page and a route's channel (A14)
 # On a tree without 0136 every row FAILs as 'not on this tree': the red run.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
@@ -145,7 +146,7 @@ cleanup() {
 }
 trap cleanup EXIT
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || { echo "FAIL setup: create database"; exit 1; }
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q()  { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" > "$WORK/migrate.out" 2>&1 || { echo "FAIL setup: migrate"; tail -5 "$WORK/migrate.out"; exit 1; }
@@ -421,8 +422,8 @@ PGVIGIL_PASSWORD="$UPW" "$BIN" user add -config "$WORK/owner.yaml" "$USR" > "$WO
 # no superuser serves: its reads on the UI's login, its audit (every write) on a collector login
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $UIL login in role pgvigil_reader, pgvigil_auth" \
   -c "create role $COLL login in role pgvigil_collector" > "$WORK/logins.out" 2>&1 || bad "H setup: the serve's logins ($(tail -1 "$WORK/logins.out"))"
-printf 'repository:\n  dsn: "%s"\ninstances: []\n' "$PGVIGIL_ADMIN_DSN dbname=$DB user=$COLL" > "$WORK/serve.yaml"
-export PGVIGIL_UI_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=$UIL"
+printf 'repository:\n  dsn: "%s"\ninstances: []\n' "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$COLL")" > "$WORK/serve.yaml"
+export PGVIGIL_UI_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$UIL")"
 freeport() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 startserve() {   # $1 port, then serve's own flags
   local port=$1; shift
@@ -930,7 +931,7 @@ LONGB=mailw-$(python3 -I -c 'print("w" * 57)')     # a base name of 63 character
 # the passes send as a login IN ROLE pgvigil_alerter (alerts_dsn); the repository dsn names a login that
 # does not exist, so a pass that fell back to it would fail
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $ALR login in role pgvigil_alerter" > "$WORK/alr.out" 2>&1 || bad "O setup: the alerter's login ($(tail -1 "$WORK/alr.out"))"
-export PGVIGIL_ALERTS_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=$ALR" PGVIGIL_NO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=pgvigil_app_none_$SUF"
+export PGVIGIL_ALERTS_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$ALR")" PGVIGIL_NO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=pgvigil_app_none_$SUF"
 cat > "$WORK/o.yaml" <<EOF
 repository:
   dsn: env:PGVIGIL_NO_DSN

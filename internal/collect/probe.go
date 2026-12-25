@@ -224,7 +224,12 @@ func (h *Heartbeat) noteRemote(instance, addr string) {
 	}
 	h.mu.Lock()
 	host := targetHost(h.targets[instance])
+	off := h.probeOff[instance]
 	h.mu.Unlock()
+	if hostHidden(host) || off {
+		return // a name-form target's, or a port or a failover partner a password's text can have given: the address
+		// the driver dialled can be that text
+	}
 	h.probe.noteRemote(instance, host, addr)
 }
 

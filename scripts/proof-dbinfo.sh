@@ -34,6 +34,7 @@
 #  D. GET /api/dbinfo?instance=<a's>: 200 with the five parts and both databases; ?db=0 400 "db must be";
 #     GET /api/dbinfo/fleet: 200 with grow in databases.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -57,9 +58,9 @@ adm -c "create database $DBB owner $OWN encoding 'SQL_ASCII' lc_collate 'C' lc_c
 adm -c "comment on database $DBA is 'proof database a'"
 psql "$ADMIN_DSN dbname=$DBA" -XAtq -v ON_ERROR_STOP=1 -c "create extension pg_trgm" \
   -c "create table proof_fill as select g, repeat('x', 1000) as pad from generate_series(1, 10000) g" -c "analyze proof_fill"
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export MON_DSN="$ADMIN_DSN user=$MON password=$MONPW"
+export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
 
 echo "--- A. two databases with known facts (pg_monitor login)"
 cat > "$CFG" <<EOF

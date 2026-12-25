@@ -19,9 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // The Patroni read of the rolechange collection (task 376; the repository side is migration 0144: import_rolechange
@@ -121,7 +120,7 @@ func patroniEndpointOf(in config.Instance) (patroniEndpoint, error) {
 // patroniDefaultBase is http://<the dsn's host>:8008: a socket directory or no host = this machine.
 func patroniDefaultBase(dsn string) string {
 	host := "127.0.0.1"
-	if c, err := pgx.ParseConfig(dsn); err == nil && c.Host != "" && !strings.HasPrefix(c.Host, "/") {
+	if c, err := pgdsn.Parse(dsn, "the instance's dsn"); err == nil && c.Host != "" && !strings.HasPrefix(c.Host, "/") {
 		host = c.Host
 	}
 	return "http://" + net.JoinHostPort(host, patroniPort)

@@ -25,6 +25,8 @@ func TestEveryInstanceDSNCallerIsKnown(t *testing.T) {
 		"internal/collect/schema.go":     "a per-database connect: connectCounted",
 		"internal/collect/tables.go":     "a per-database connect: connectCounted",
 		"internal/collect/vacuum.go":     "a per-database connect: connectCounted",
+		"internal/collect/heartbeat.go":  "connectCounted: the dsn's key order for the dial target; its dial is dialWithSecret",
+		"internal/collect/custom.go":     "customConnect (the custom checks under the login's own path): dialWithSecret",
 		"internal/collect/secret.go":     "reads the dsn's user as written: no dial",
 		"internal/collect/rolechange.go": "the Patroni REST host from the dsn: no database dial",
 		"internal/mssql/mssql.go":        "Connect: readSecret",

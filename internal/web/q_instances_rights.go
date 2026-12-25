@@ -17,11 +17,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mssql"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // rightsRow is one right as the page shows it; the two engines' reads are turned into it.
@@ -93,7 +92,11 @@ func readRights(ctx context.Context, engine, plat, dsn string, at time.Time) (ri
 		}
 		return out, nil
 	case config.EnginePostgres:
-		conn, err := pgx.Connect(cctx, dsn)
+		cfg, err := pgdsn.Parse(dsn, "the instance's dsn")
+		if err != nil {
+			return rightsAnswer{}, err
+		}
+		conn, err := pgdsn.ConnectInstance(cctx, cfg) // pgvigil's own reads: search_path pgdsn.InstancePath, read back
 		if err != nil {
 			return rightsAnswer{}, err
 		}

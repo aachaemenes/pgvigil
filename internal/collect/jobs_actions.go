@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/actions"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
@@ -113,7 +114,7 @@ func JobStatement(kind, scheduler string, jobID int64, pid int) string {
 // operating-system user pgx would use), "" when the dsn does not parse. The page offers a pg_cron job's Enable and
 // Disable only where the job's owner is this role.
 func ActionsLoginName(dsn string) string {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the actions dsn")
 	if err != nil {
 		return ""
 	}
@@ -183,8 +184,9 @@ func jobRefused(format string, a ...any) JobActionResult {
 
 // jobConn opens a short-lived connection that cannot hang on a busy server; read-only for every connection but the one
 // that writes pgAgent's jobnextrun, which sets it off explicitly (a role or database default of on would win otherwise).
-func jobConn(ctx context.Context, dsn string, sec *secrets.Ref, app string, readOnly bool) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+// which names the string in the words of a refusal.
+func jobConn(ctx context.Context, dsn, which string, sec *secrets.Ref, app string, readOnly bool) (*pgx.Conn, error) {
+	cfg, err := pgdsn.Parse(dsn, which)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +205,9 @@ func jobConn(ctx context.Context, dsn string, sec *secrets.Ref, app string, read
 	} else {
 		rp["default_transaction_read_only"] = "off"
 	}
-	return pgx.ConnectConfig(ctx, cfg)
+	// pgvigil's own statements on a monitored server (pg_catalog's views and cron's or pgagent's tables by their
+	// schema): the session's search_path is pgdsn.InstancePath, sent at its start and read back
+	return pgdsn.ConnectInstance(ctx, cfg)
 }
 
 // ExecuteJobAction runs the checks and, when they pass, sends the action. It never returns an error: every way out
@@ -218,7 +222,7 @@ func ExecuteJobAction(ctx context.Context, d actions.Door, r JobActionRequest) J
 	if d.Monitor == "" {
 		return jobRefused("instance %s: the monitoring dsn resolved to an empty string", r.Instance)
 	}
-	mon, err := jobConn(ctx, d.Monitor, d.Secret, "pgvigil-actions-check", true)
+	mon, err := jobConn(ctx, d.Monitor, "the monitoring dsn", d.Secret, "pgvigil-actions-check", true)
 	if err != nil {
 		return jobRefused("the monitoring login could not connect to check the target: %v", err)
 	}
@@ -708,7 +712,7 @@ SELECT current_user::text,
 // actionsLogin connects the actions login and checks it: the same server as the monitoring login, no superuser, and
 // for a stop pg_signal_backend. A non-nil result is the refusal or failure to return.
 func actionsLogin(ctx context.Context, mon *pgx.Conn, d actions.Door, write bool) (*pgx.Conn, *JobActionResult) {
-	act, err := jobConn(ctx, d.Actions, nil, "pgvigil-actions", !write)
+	act, err := jobConn(ctx, d.Actions, "the actions dsn", nil, "pgvigil-actions", !write)
 	if err != nil {
 		return nil, &JobActionResult{Outcome: actions.Failed, Detail: fmt.Sprintf("the actions login could not connect: %v", err)}
 	}

@@ -38,6 +38,7 @@
 #        entra-identity (E1's test writes it to a file; no login, no password): the instance stored as engine
 #        sqlserver, platform azuresqldb
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 STATE=${PGVIGIL_LAB_STATE:-.lab/azure-sqldb.env}
@@ -73,7 +74,7 @@ psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $STORE" >/de
 export PGV_POOL1_DSN="$PGVIGIL_POOL_DSN" PGV_POOL2_DSN; PGV_POOL2_DSN=$(dsn "$POOL_USER" "$POOL_PW" "$AZ_DB2")
 cat > "$WORK/pgvigil.yaml" <<EOF
 repository:
-  dsn: "$PGVIGIL_ADMIN_DSN dbname=$STORE"
+  dsn: "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$STORE")"
 instances:
   - name: pool1
     engine: sqlserver

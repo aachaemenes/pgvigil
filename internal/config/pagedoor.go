@@ -8,8 +8,10 @@ package config
 
 import (
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
@@ -96,7 +98,12 @@ func ownIdentity(name, what string) string {
 	return "instance " + name + " signs in with this server's own identity (" + what + "): Community tools and custom reports run on it only from pgvigil.yaml"
 }
 
+// notOpened names the key in its driver's own spelling (MSSQLKey, PGKey); key "" is a name the driver does not know,
+// which is not printed: it can be a password's text after a ';' or a space written as it is.
 func notOpened(name, key string) string {
+	if key == "" {
+		return "instance " + name + ": a driver option of its credential is not one a page door opens (a name the driver does not know; it is not shown, since it can be a password's text): Community tools and custom reports run on it only from pgvigil.yaml"
+	}
 	return "instance " + name + ": its driver option " + key + " is not one a page door opens: Community tools and custom reports run on it only from pgvigil.yaml"
 }
 
@@ -108,37 +115,129 @@ func ownSocket(name, host string) string {
 	return "instance " + name + " signs in through this server's own socket (host '" + host + "'): Community tools and custom reports run on it only from pgvigil.yaml"
 }
 
-// optionRefusal: a key outside the lists refuses. fold: the driver reads its keys without case (go-mssqldb); pgx
-// reads them as written, so an upper-case PostgreSQL key is a startup setting, never the allowed option
-func optionRefusal(name, key, value string, allowed map[string]string, fold bool) string {
-	k := strings.TrimSpace(key)
-	if fold {
-		k = strings.ToLower(k)
+// optionRefusal: a key outside the lists refuses. The key is read as its driver compares it - SQL Server
+// (sqlServer): in lower case with no synonym folded (MSSQLPlainKey), since a page row's options go into the URL
+// config.BuildDSN writes and a credential's keys come from the driver's own parse, which folds a synonym in the
+// key=value form alone; a synonym there is no key the driver reads, so it refuses, named as the synonym list spells it
+// (as public main names it); PostgreSQL: as written (PGKey), since pgx sends any other name - an upper-case key too -
+// to the server as a setting, never the allowed option - and only those spellings are ever printed: a name the
+// driver does not know is the fixed words, and no value is printed.
+func optionRefusal(name, key, value string, allowed map[string]string, sqlServer bool) string {
+	k := PGKey(key)
+	if sqlServer {
+		k = MSSQLPlainKey(key)
+		if k == "" && MSSQLSynonym(key) {
+			return notOpened(name, strings.ToLower(key))
+		}
 	}
-	lk := strings.ToLower(k)
 	switch {
-	case lk == "sslrootcert" && value != "system":
+	case k == "sslrootcert" && value != "system":
 		return fileOnHost(name, k)
-	case pageIdentityOptions[lk] || strings.HasPrefix(lk, "krb5-"):
+	case pageIdentityOptions[k] || strings.HasPrefix(k, "krb5-"):
 		return ownIdentity(name, k)
-	case allowed[k] == "":
+	case k == "" || allowed[k] == "":
 		return notOpened(name, k)
 	}
 	return ""
 }
 
 // pgHostRefusal: a host list pgx would read as this server's own socket - none at all (pgx's default is the local
-// socket), an empty element, a path or an abstract socket ('@')
-func pgHostRefusal(name, host string) string {
+// socket), an empty element, a path or an abstract socket ('@'). The host is named only when shown (hostShown: it
+// stands before the password); else the words say it is not shown.
+func pgHostRefusal(name, host string, shown bool) string {
+	refuse := func() string {
+		if shown {
+			return ownSocket(name, host)
+		}
+		return "instance " + name + " signs in through this server's own socket (its host stands after the password in its credential and is not shown: in the keyword form a password written with a space as it is ends at that space, and its text after it can be host= and a value): Community tools and custom reports run on it only from pgvigil.yaml"
+	}
 	if strings.TrimSpace(host) == "" {
-		return ownSocket(name, host)
+		return refuse()
 	}
 	for _, h := range strings.Split(host, ",") {
 		if h = strings.TrimSpace(h); h == "" || strings.HasPrefix(h, "/") || strings.HasPrefix(h, "@") {
-			return ownSocket(name, host)
+			return refuse()
 		}
 	}
 	return ""
+}
+
+// hostShown reports a keyword string whose host key stands before its password key, or that gives no host or no
+// password: such a host cannot be the password's text. order is the string's keys as it gives them
+// (pgSettingsOrdered).
+func hostShown(order []string) bool {
+	h, p := slices.Index(order, "host"), pgSecretAt(order)
+	return h < 0 || p < 0 || h < p
+}
+
+// pgSecretAt is the place of a PostgreSQL string's first secret among its keys, -1 for none: the password, or the
+// client key's password (sslpassword) - each written with an unquoted space or an '&' as it is ends in text read as
+// keys after it.
+func pgSecretAt(keys []string) int {
+	at := -1
+	for _, k := range []string{"password", "sslpassword"} {
+		if i := slices.Index(keys, k); i >= 0 && (at < 0 || i < at) {
+			at = i
+		}
+	}
+	return at
+}
+
+// PGPortShown says whether a PostgreSQL connection string's port may be named beside its host (the collector's dial
+// target, which the store keeps for every reader): false where the string gives the port as a pair after its password
+// (the keyword form, a URL's query) - a password written with an unquoted space or an '&' as it is ends in text read
+// as that key - and where the string does not read here; true for a port in a URL's host part, a pair before the
+// password, or none given (PGPORT or 5432). A URL is read as pgx reads it (PGURLRead: its own parser, where a '#' and a
+// ';' are plain bytes; net/url cut a fragment at a '#' and dropped a pair holding a ';', so a query port after such a
+// password read as no port after it): its query's port after its query's password, or a URL that reader does not read
+// to its end, gives false.
+func PGPortShown(dsn string) bool {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		_, query, ok := PGURLRead(dsn)
+		if !ok {
+			return false
+		}
+		po, pw := slices.Index(query, "port"), pgSecretAt(query)
+		return po < 0 || pw < 0 || po < pw
+	}
+	_, order, err := pgSettingsOrdered(dsn)
+	if err != nil {
+		return false
+	}
+	po, pw := slices.Index(order, "port"), pgSecretAt(order)
+	return po < 0 || pw < 0 || po < pw
+}
+
+// HostHoldsKeyText says whether a host read from a connection string holds '=', ';', a quote or a space of any kind:
+// such a host is the string's other keys run together - with the separator left out before the password ('server=sql1
+// password=<it>' in SQL Server's key=value form, an empty 'host=' or a no-break space in PostgreSQL's keyword form) the
+// driver reads the password's pair as the host - and no server's network name holds one of those bytes. A host that
+// holds one is named in no dial target and no words.
+func HostHoldsKeyText(host string) bool {
+	return strings.ContainsFunc(host, func(r rune) bool {
+		return r == '=' || r == ';' || r == '"' || r == '\'' || unicode.IsSpace(r)
+	})
+}
+
+// PGHostShown says whether a PostgreSQL connection string's host may be written into the collector's dial target,
+// PGPortShown's rule for the host: false where the string gives the host as a pair after its password
+// (the keyword form; a URL's query host after its query password, which pgx reads over the host part) - a password
+// written with an unquoted space or an '&' as it is ends in text read as that key - and where the string does not read
+// here; true for a URL's host part, a pair before the password, or none given.
+func PGHostShown(dsn string) bool {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		_, query, ok := PGURLRead(dsn)
+		if !ok {
+			return false
+		}
+		h, pw := slices.Index(query, "host"), pgSecretAt(query)
+		return h < 0 || pw < 0 || h < pw
+	}
+	_, order, err := pgSettingsOrdered(dsn)
+	if err != nil {
+		return false
+	}
+	return hostShown(order)
 }
 
 // PageDoorRefusal says why a page instance's door does not open for the auth and options its row holds, "" when it
@@ -162,8 +261,8 @@ func PageDoorRefusal(name, engine, auth, options string) string {
 			return "instance " + name + ": its driver options do not read as name=value pairs: Community tools and custom reports run on it only from pgvigil.yaml"
 		}
 		for _, k := range sortedQueryKeys(q) {
-			if lk := strings.ToLower(strings.TrimSpace(k)); lk == "server" || lk == "host" {
-				continue // BuildDSN leaves them out: the host is the form's
+			if strings.EqualFold(k, "server") || strings.EqualFold(k, "host") {
+				continue // BuildDSN leaves them out, compared as it compares them: the host is the form's
 			}
 			if why := optionRefusal(name, k, q.Get(k), pageMSOptions, true); why != "" {
 				return why
@@ -213,7 +312,7 @@ func PageDSNRefusal(name, engine, dsn string) string {
 	case EngineSQLServer:
 		cfg, err := msdsn.Parse(dsn)
 		if err != nil {
-			return "instance " + name + ": its credential does not read as a SQL Server connection string"
+			return "instance " + name + ": " + MSSQLDSNParseWords("its credential")
 		}
 		for _, k := range sortedKeys(cfg.Parameters) {
 			v := cfg.Parameters[k]
@@ -224,7 +323,11 @@ func PageDSNRefusal(name, engine, dsn string) string {
 				if strings.EqualFold(v, "ActiveDirectoryServicePrincipal") || strings.EqualFold(v, "ActiveDirectoryApplication") {
 					continue
 				}
-				return ownIdentity(name, "fedauth="+v)
+				// a value go-mssqldb knows, in its spelling; any other is not printed (a password's text after a ';')
+				if f := MSSQLFedauth(v); f != "" {
+					return ownIdentity(name, "fedauth="+f)
+				}
+				return ownIdentity(name, "fedauth, its value one the driver does not know and not shown")
 			}
 			if why := optionRefusal(name, k, v, pageMSOptions, true); why != "" {
 				return why
@@ -238,11 +341,11 @@ func PageDSNRefusal(name, engine, dsn string) string {
 			// pgvigil writes the keyword form; a URL is a hand edit, and net/url and pgx part on ';' and '#'
 			return "instance " + name + ": its credential is a URL, not the keyword form pgvigil writes: Community tools and custom reports run on it only from pgvigil.yaml"
 		}
-		kv, err := pgSettings(dsn)
+		kv, order, err := pgSettingsOrdered(dsn)
 		if err != nil {
 			return "instance " + name + ": its credential does not read as a PostgreSQL connection string"
 		}
-		if why := pgHostRefusal(name, kv["host"]); why != "" {
+		if why := pgHostRefusal(name, kv["host"], hostShown(order)); why != "" {
 			return why
 		}
 		for _, k := range sortedKeys(kv) {
@@ -266,11 +369,25 @@ func PageDSNRefusal(name, engine, dsn string) string {
 // pgSettings reads a PostgreSQL connection string as pgconn does: a URL (postgres:// or postgresql://, its query's
 // keys) or keyword = value pairs, a value bare or in single quotes with backslash escapes. A key twice is an error.
 func pgSettings(dsn string) (map[string]string, error) {
+	kv, _, err := pgSettingsOrdered(dsn)
+	return kv, err
+}
+
+// pgSettingsOrdered is pgSettings with the keys the string gives as pairs (the keyword form's, a URL query's), in the
+// order it gives them.
+func pgSettingsOrdered(dsn string) (map[string]string, []string, error) {
+	var order []string
+	kv, err := pgSettingsInto(dsn, &order)
+	return kv, order, err
+}
+
+func pgSettingsInto(dsn string, order *[]string) (map[string]string, error) {
 	out := map[string]string{}
 	put := func(k, v string) error {
 		if _, ok := out[k]; ok {
 			return errDup
 		}
+		*order = append(*order, k)
 		out[k] = v
 		return nil
 	}
@@ -292,7 +409,27 @@ func pgSettings(dsn string) (map[string]string, error) {
 		if db := strings.TrimPrefix(u.Path, "/"); db != "" {
 			out["dbname"] = db
 		}
-		for k, vs := range u.Query() {
+		// the query's keys in the string's order (url.Values is a map: its order is no order), each once
+		q := u.Query()
+		for _, part := range strings.Split(u.RawQuery, "&") {
+			name, _, _ := strings.Cut(part, "=")
+			k, err := url.QueryUnescape(name)
+			if err != nil {
+				continue
+			}
+			vs, ok := q[k]
+			if !ok {
+				continue
+			}
+			if len(vs) != 1 {
+				return nil, errDup
+			}
+			if err := put(k, vs[0]); err != nil {
+				return nil, err
+			}
+			delete(q, k)
+		}
+		for k, vs := range q { // a key the split did not name as url.Query read it (none known): as before
 			if len(vs) != 1 {
 				return nil, errDup
 			}

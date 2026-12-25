@@ -85,6 +85,7 @@
 # a scheduled page whose grids were all empty failed with 'the page drew no grid'). C reads the body so: every grid of
 # the page in order, an empty one with its sentence; the count of empty grids is in each mail's line.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); R=$RANDOM
@@ -115,7 +116,7 @@ echo "== build, seed the demo into $REPO"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 BIN=$WORK/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 timeout "${PGVIGIL_DEMO_WAIT_S:-600}" "$BIN" demo -dsn "$PGVIGIL_REPO_DSN" -days 1 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log"; fail "the demo seed failed or passed ${PGVIGIL_DEMO_WAIT_S:-600} s"; }
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 [[ $(q "select count(*) from pgvigil.schema_version where version = '0107_report_mail.sql'") == 1 ]] || fail "0107 is not applied"
@@ -127,7 +128,7 @@ ok "the demo seeded (anchor $ANCHOR); the window $FROM to $TO"
 
 psql "$PGVIGIL_REPO_DSN" -XAtq -c "create role $COL login password '$PW' in role pgvigil_collector" \
   -c "create role $ALR login password '$PW' in role pgvigil_alerter" -c "create role $RDR login password '$PW' in role pgvigil_reader" >/dev/null
-dsn() { echo "$PGVIGIL_ADMIN_DSN dbname=$REPO user=$1 password=$PW"; }
+dsn() { echo "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO" "user=$1" "password=$PW")"; }
 export PGV_ALERTS_DSN; PGV_ALERTS_DSN=$(dsn "$ALR")
 as() { local who=$1; shift; psql "$(dsn "$who")" -XAt "$@" 2>&1 || true; }
 mkdir -p "$WORK/sink" "$WORK/drop"

@@ -97,6 +97,7 @@
 #     64 MB bounds of one run, whether the interval floor seeks (the access path was not looked at), a browser
 #     render of the page.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 ADMIN_DSN=${PGVIGIL_ADMIN_DSN:-${PGVIGIL_REPO_DSN:?PGVIGIL_ADMIN_DSN: a superuser connection without dbname}}
 for t in psql curl jq docker iconv sha256sum ss od head; do command -v $t >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
 [ -n "${PGVIGIL_BIN:-}" ] || command -v go >/dev/null || { echo "FAIL: go is not on this machine and PGVIGIL_BIN names no binary" >&2; exit 1; }
@@ -178,7 +179,7 @@ fi
 
 adm() { psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 # the logins: the monitoring login, one without VIEW SERVER STATE, one with it and no way into a database
@@ -677,7 +678,7 @@ fi
 echo "--- DEMO. a two-day demo"
 adm -c "create database $DEMO_DB"; MADE_DEMO=1
 DPORT=$(freeport 18331 18370)
-PGV_DEMO_DSN="$ADMIN_DSN dbname=$DEMO_DB" "$BIN" demo -dsn env:PGV_DEMO_DSN -days 2 -serve -listen "127.0.0.1:$DPORT" > "$WORK/demo.log" 2>&1 & DEMO_PID=$!
+PGV_DEMO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$DEMO_DB")" "$BIN" demo -dsn env:PGV_DEMO_DSN -days 2 -serve -listen "127.0.0.1:$DPORT" > "$WORK/demo.log" 2>&1 & DEMO_PID=$!
 for _ in $(seq 1 600); do grep -q "demo serving" "$WORK/demo.log" && break; kill -0 $DEMO_PID 2>/dev/null || break; sleep 1; done
 grep -q "demo serving" "$WORK/demo.log" || { tail -5 "$WORK/demo.log" >&2; fail "DEMO: the demo never served"; }
 D=http://127.0.0.1:$DPORT/api

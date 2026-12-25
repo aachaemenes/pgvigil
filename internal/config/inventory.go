@@ -397,8 +397,8 @@ func BuildDSN(c Conn) (string, error) {
 		return "", errors.New("the driver options hold no password: it goes in the password field, to its own file")
 	}
 	host := strings.TrimSpace(c.Host)
-	if host == "" || strings.ContainsAny(host, " /?#@'\"") {
-		return "", fmt.Errorf("not a host: %q", c.Host)
+	if err := hostRefusal(host); err != nil {
+		return "", err
 	}
 	if c.Port < 0 || c.Port > 65535 {
 		return "", fmt.Errorf("not a port: %d", c.Port)
@@ -456,7 +456,8 @@ func BuildDSN(c Conn) (string, error) {
 		if x := strings.TrimSpace(c.Extra); x != "" {
 			ex, err := url.ParseQuery(strings.TrimPrefix(x, "?"))
 			if err != nil {
-				return "", fmt.Errorf("the source's options: %w", err)
+				// url.ParseQuery's own message quotes the text it could not read
+				return "", errors.New("the source's options do not read as name=value pairs")
 			}
 			for k, vs := range ex {
 				if strings.EqualFold(k, "server") || strings.EqualFold(k, "host") {
@@ -464,7 +465,8 @@ func BuildDSN(c Conn) (string, error) {
 				}
 				switch lk := strings.ToLower(strings.TrimSpace(k)); {
 				case lk == "fedauth" || lk == "user id" || lk == "user" || lk == "uid":
-					return "", fmt.Errorf("the driver options choose no sign-in (%s): the authentication and the login do", k)
+					// named as the driver's lists spell it (lk is one of the four), never as the row writes it
+					return "", fmt.Errorf("the driver options choose no sign-in (%s): the authentication and the login do", lk)
 				case lk == "authenticator" && (c.Auth != "windows" || len(vs) != 1 || !strings.EqualFold(vs[0], "krb5")):
 					return "", fmt.Errorf("the driver options' authenticator: only krb5, with auth windows")
 				}
@@ -529,6 +531,36 @@ func BuildDSN(c Conn) (string, error) {
 		return strings.Join(kv, " "), nil
 	}
 	return "", fmt.Errorf("unknown engine %q", c.Engine)
+}
+
+// hostRefusal is nil for a host the field takes, else says in fixed words what the refused host holds, and never
+// prints the host: a login and its password pasted into the host field, or a whole URL or connection string, would
+// print with it. Its callers pass the words to the Admin page's reply as they stand; it runs before any message that
+// prints a host (BuildDSN, PageCloudRefusal).
+func hostRefusal(host string) error {
+	if host == "" {
+		return errors.New("not a host: the host is empty")
+	}
+	var holds []string
+	// a ';' and an '=' too: a keyword connection string typed into the field ('Server=db1;Uid=mon;Pwd=...') holds
+	// neither a space nor any byte above, and no host that could ever connect holds either
+	for _, c := range []struct{ chars, words string }{
+		{" ", "a space"}, {"@", "an '@'"}, {"/", "a '/'"}, {"?", "a '?'"}, {"#", "a '#'"}, {`'"`, "a quote"},
+		{";", "a ';'"}, {"=", "an '='"},
+	} {
+		if strings.ContainsAny(host, c.chars) {
+			holds = append(holds, c.words)
+		}
+	}
+	if len(holds) == 0 {
+		return nil
+	}
+	list := strings.Join(holds, ", ")
+	if n := len(holds); n > 1 {
+		list = strings.Join(holds[:n-1], ", ") + " and " + holds[n-1]
+	}
+	return fmt.Errorf("not a host: it holds %s (it is not shown: it can hold a password; the host field takes a name or "+
+		"an address, and a login and its password go in their own fields)", list)
 }
 
 // optionHoldsPassword says whether driver options name a password (they are stored in the repository as written).

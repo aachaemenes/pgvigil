@@ -207,6 +207,7 @@
 #     RED (ebf9a9c): not reached; on its own no 'Installed community tools' heading on a demo instance.
 #  A. the audit: the log's run rows (run, community_run, community_help) = the runs this proof made.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 : "${PGVIGIL_ADMIN_DSN:?PGVIGIL_ADMIN_DSN (a superuser, keyword form) is required}"
@@ -254,15 +255,15 @@ fi
 
 # ---- the repository, the target, the logins ------------------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" -c "create database $TGT" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
-export TGT_SU="$PGVIGIL_ADMIN_DSN dbname=$TGT"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
+export TGT_SU="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 tq() { psql "$TGT_SU" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 tq "create table t (n int); insert into t values (1), (2);
     create function pgcr_fn(k int) returns table (k int, sq int) language sql as \$\$ select k, k * k \$\$;"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $MON login password '$PW' in role pg_monitor" >/dev/null
 tq "grant select on t to $MON"
-as_dsn() { echo "$PGVIGIL_ADMIN_DSN dbname=$1 user=$2 password=$PW"; }   # the admin's own route to the server, as another login
+as_dsn() { echo "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$1" "user=$2" "password=$PW")"; }   # the admin's own route to the server, as another login
 export TGT_MON; TGT_MON=$(as_dsn "$TGT" "$MON")
 export TGT_DOWN; TGT_DOWN="host=127.0.0.1 port=$(freeport) dbname=postgres user=$MON password=$PW connect_timeout=2"   # nothing listens there
 

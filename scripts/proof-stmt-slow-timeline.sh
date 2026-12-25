@@ -77,6 +77,7 @@
 # Not proven here: a real SQL Server capture or Agent history (see above); the pages in a browser (the slice's
 # report has the shots); pg_cron or pgAgent themselves (not installed on the sandbox).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_REPO_DSN:?a superuser keyword DSN of the PostgreSQL sandbox, without dbname}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -141,7 +142,7 @@ su "grant execute on function pg_catalog.pg_read_binary_file(text, bigint, bigin
 export MON_DSN="host=localhost port=$PORT user=$MON password=$MONPW dbname=postgres sslmode=disable"
 
 psql "$ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO_DB" >/dev/null; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

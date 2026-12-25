@@ -64,6 +64,7 @@
 #   for the value cases (an e-mail, a $ amount, a name with digits, a UUID, an array literal with inner quotes,
 #   an IP address) - every value masked. A to D unchanged (the shapes of the workload's messages do not change).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -120,7 +121,7 @@ export MON_DSN="host=localhost port=$PORT user=$MON password=$MONPW dbname=postg
 export MON13_DSN="host=127.0.0.1 port=$P13 user=$MON password=$MONPW dbname=postgres sslmode=disable"
 
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

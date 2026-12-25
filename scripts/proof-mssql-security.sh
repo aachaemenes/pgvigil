@@ -91,6 +91,7 @@
 #     'has expired' (0), none for -1 and NULL; auth_scheme info. Off rules hit: login_audit_failed, login_audit_all,
 #     hide_instance, local_windows_group, proxy_public.
 set -u
+. "$(dirname "$0")/dsn.sh"
 PARTS=${PGVIGIL_PARTS:-MABCDES}
 has() { case "$PARTS" in *"$1"*) return 0 ;; esac; return 1; }
 SUF=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -144,7 +145,7 @@ sq "SELECT 1" >/dev/null 2>&1 || die "SQL Server did not answer"
 echo "server: $(sq "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(40))")"
 
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" || die "the repository database"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf "CREATE LOGIN sec_lp WITH PASSWORD = '%s', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF; GRANT VIEW SERVER STATE TO sec_lp; GRANT VIEW ANY DEFINITION TO sec_lp; CREATE LOGIN sec_bare WITH PASSWORD = '%s', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;\n" "$LPW" "$LPW" | sqi >/dev/null || die "the lesser logins"
 sq "CREATE USER sec_lp FOR LOGIN sec_lp;" msdb || die "sec_lp's msdb user"

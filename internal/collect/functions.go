@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -286,12 +287,9 @@ func eachDatabase(ctx context.Context, conn *pgx.Conn, in config.Instance, sourc
 	return out, nil
 }
 
-// readOn sets the read's search_path on a connection this collection owns (RunOnce opens one per run; the others are
-// opened in readOther), so it is not put back.
+// readOn runs the read on a connection this collection owns (RunOnce's, or readOther's through connectCounted): each
+// is opened by pgdsn.ConnectInstance, so its search_path is pgdsn.InstancePath and the read sets none of its own.
 func readOn(ctx context.Context, conn *pgx.Conn, connected bool, read func(ctx context.Context, c *pgx.Conn, connected bool) ([]Row, error)) ([]Row, error) {
-	if _, err := conn.Exec(ctx, `SET search_path = pg_catalog`); err != nil {
-		return nil, fmt.Errorf("search_path: %w", err)
-	}
 	return read(ctx, conn, connected)
 }
 
@@ -301,9 +299,9 @@ func readOther(ctx context.Context, in config.Instance, db string, read func(ctx
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
 	conn, err := connectCounted(ctx, in, cfg)

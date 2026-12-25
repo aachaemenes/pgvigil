@@ -54,12 +54,13 @@
 #   No reset mark from the database's stats_reset: from PG 15 a single-table reset (c_upd) moves its database's
 #   stats_reset too, so every table there would count as reset (the limit is documented)]
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_tcproof_$SUF; T1=pgvigil_tc1_$SUF; T2=pgvigil_tc2_$SUF; XDB=pgvigil_tcx_$SUF
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 TMPD=$(mktemp -d); BG=; SRVPID=
 cleanup() {
   # shellcheck disable=SC2086

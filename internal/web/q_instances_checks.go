@@ -22,11 +22,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/microsoft/go-mssqldb/msdsn"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // fileInstance finds an instance of pgvigil.yaml by its name.
@@ -55,19 +55,19 @@ const (
 )
 
 // fileDSNError says why a file instance's dsn cannot be used, in fixed words, or "". A parse error is never passed on:
-// pgconn's ParseConfigError carries the whole string and masks a password only in its usual spellings.
+// pgconn's ParseConfigError carries the whole string and masks a password only in its usual spellings, and
+// go-mssqldb's names a key's value or the place where the text ended.
 func fileDSNError(engine, dsn string) string {
 	if strings.TrimSpace(dsn) == "" {
 		return emptyFileDSN
 	}
-	var err error
-	switch engine {
-	case config.EngineSQLServer:
-		_, err = msdsn.Parse(dsn)
-	default:
-		_, err = pgx.ParseConfig(dsn)
+	if engine == config.EngineSQLServer {
+		if _, err := msdsn.Parse(dsn); err != nil {
+			return config.MSSQLDSNParseWords("the instance's dsn in pgvigil.yaml")
+		}
+		return ""
 	}
-	if err != nil {
+	if _, err := pgdsn.Parse(dsn, "the instance's dsn"); err != nil {
 		return unparsedFileDSN
 	}
 	return ""
@@ -124,7 +124,10 @@ func testFileConnection(ctx context.Context, engine, dsn string) (bool, string) 
 	defer cancel()
 	db, err := openBoundedMSSQL(dsn, "pgvigil-admin-test")
 	if err != nil {
-		return false, unparsedFileDSN
+		// the opener's own refusal (a key given twice, an authenticator or a fedauth it does not open, a Windows
+		// sign-in gmsa: refuses): its words name the cure and hold no part of the string (fileDSNError already took a
+		// string the driver does not parse)
+		return false, err.Error()
 	}
 	defer func() { _ = db.Close() }()
 	var srv, ver, login string

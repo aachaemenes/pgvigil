@@ -29,6 +29,7 @@
 # of each API; NOT PROVEN live: a Cloud SQL or AlloyDB server (none in the lab: creating one is a new billed
 # resource, the lab owner's word) - the mapping is proven by internal/discover's unit tests on recorded answers.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 export PATH="$HOME/go/bin:/usr/local/go/bin:$PATH"
 STAGE=${1:-run}
@@ -195,7 +196,7 @@ pagecloud)
   umask 077
   TMPD=$(mktemp -d); SRVPID=; RUNPID=
   UPW=$(printf 'Pv9%sa!' "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')")
-  ADMIN="$PGVIGIL_ADMIN_DSN dbname=postgres"; PGDSN="$PGVIGIL_ADMIN_DSN dbname=$PGDB"
+  ADMIN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=postgres")"; PGDSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$PGDB")"
   cleanup() {
     [[ -n "$RUNPID" ]] && kill "$RUNPID" 2>/dev/null || true
     [[ -n "$SRVPID" ]] && kill "$SRVPID" 2>/dev/null || true

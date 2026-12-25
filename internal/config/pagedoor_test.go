@@ -45,7 +45,8 @@ func TestPageDoorRefusal(t *testing.T) {
 		{EnginePostgres, "password", "krbsrvname=postgres", "this server's own identity (krbsrvname)"},
 		{EnginePostgres, "password", "gssencmode=require", "this server's own identity (gssencmode)"},
 		{EnginePostgres, "password", "options=-crole=admin", "driver option options is not one"},
-		{EnginePostgres, "password", "search_path=x", "driver option search_path is not one"},
+		// a server setting is no driver keyword: its name is not printed (it could be a password's text)
+		{EnginePostgres, "password", "search_path=x", "a driver option of its credential is not one a page door opens (a name the driver does not know"},
 		{EnginePostgres, "password", "application_name=x", "driver option application_name is not one"},
 		{EnginePostgres, "md5", "", "authentication md5 is not one"},
 		{"mongodb", "password", "", "has no page door"},
@@ -79,7 +80,7 @@ func TestPageDSNRefusal(t *testing.T) {
 		{EngineSQLServer, "sqlserver://reader:pw@db.example?krb5-keytabfile=/k", "own identity (krb5-keytabfile)"},
 		// go-mssqldb reads the query through url.URL.Query(): a malformed pair is dropped, the driver never sees it
 		{EngineSQLServer, "sqlserver://reader:pw@db.example?encrypt=%zz", ""},
-		{EngineSQLServer, "sqlserver://reader:pw@db.example?encrypt=true&encrypt=false", "does not read"},
+		{EngineSQLServer, "sqlserver://reader:pw@db.example?encrypt=true&encrypt=false", MSSQLDSNParseWords("its credential")},
 		{EnginePostgres, "host=db.example port=5432 dbname=erp user=reader password=pw sslmode=require", ""},
 		{EnginePostgres, "host=db.example dbname='my db' user='o\\'neil' password='p w' sslrootcert=system", ""},
 		// a URL is never what BuildDSN writes: refused (net/url and pgx read a ';' or a '#' apart)
@@ -90,7 +91,7 @@ func TestPageDSNRefusal(t *testing.T) {
 		{EnginePostgres, "host=db.example dbname=erp user=reader", "no login and password"},
 		{EnginePostgres, "host=db.example dbname=erp user=reader password=pw passfile=/p", "own identity (passfile)"},
 		{EnginePostgres, "host=db.example dbname=erp user=reader password=pw sslrootcert=/ca.pem", "names a file on this server's host (sslrootcert)"},
-		{EnginePostgres, "host=db.example dbname=erp user=reader password=pw statement_timeout=0", "driver option statement_timeout is not one"},
+		{EnginePostgres, "host=db.example dbname=erp user=reader password=pw statement_timeout=0", "a driver option of its credential is not one a page door opens (a name the driver does not know"},
 		{EnginePostgres, "postgres://reader:pw@db.example/erp?service=prod", "a URL"},
 		// pgx splits at \r, \v and \f too, and its last key wins: a second key hidden behind one of them
 		{EnginePostgres, "host=h user=u password=x\vpassword=", "does not read"},
@@ -101,8 +102,9 @@ func TestPageDSNRefusal(t *testing.T) {
 		{EnginePostgres, "host=/var/run/postgresql user=u password=p", "this server's own socket"},
 		{EnginePostgres, "host=@pg user=u password=p", "this server's own socket"},
 		{EnginePostgres, "user=u password=p dbname=erp", "this server's own socket"},
-		// pgx's keywords are read as written: an upper-case key is a startup setting, not the allowed option
-		{EnginePostgres, "host=h user=u password=p SSLMODE=disable", "driver option SSLMODE is not one"},
+		// pgx's keywords are read as written: an upper-case key is a startup setting, not the allowed option, and its
+		// name is not printed
+		{EnginePostgres, "host=h user=u password=p SSLMODE=disable", "a driver option of its credential is not one a page door opens (a name the driver does not know"},
 		{EnginePostgres, "host=db.example user=reader user=other password=pw", "does not read"},
 		{EnginePostgres, "host=db.example password='unclosed", "does not read"},
 		{EnginePostgres, "", "not readable on this host"},

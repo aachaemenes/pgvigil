@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // queueNotYet is the words of every door that is off in queue mode: the actions and plans this release does not send
@@ -58,15 +60,15 @@ func (s *Server) queue() *queueState {
 // dsn, which must hold pgvigil_requester and must NOT be the collector's (an error serve exits on, naming the role);
 // every family's door that does not go through the queue gets queueNotYet.
 func (s *Server) SetQueue(ctx context.Context, dsn string) error {
-	pc, err := pgxpool.ParseConfig(dsn)
+	pc, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return fmt.Errorf("actions.via queue: the repository dsn: %w", err)
+		return fmt.Errorf("actions.via queue: %w", err)
 	}
 	pc.MaxConns = 4
 	pc.ConnConfig.RuntimeParams["application_name"] = "pgvigil-serve-queue"
 	pc.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
 	pc.ConnConfig.RuntimeParams["lock_timeout"] = "2000"
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	pool, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
 		return fmt.Errorf("actions.via queue: %w", err)
 	}
@@ -96,7 +98,11 @@ func (s *Server) SetQueue(ctx context.Context, dsn string) error {
 // listen holds LISTEN pgvigil_result and wakes the waits of each id it hears.
 func (q *queueState) listen(ctx context.Context, dsn string) {
 	for ctx.Err() == nil {
-		conn, err := pgx.Connect(ctx, dsn)
+		var conn *pgx.Conn
+		cfg, err := pgdsn.Parse(dsn, "the repository dsn")
+		if err == nil {
+			conn, err = pgdsn.Connect(ctx, cfg)
+		}
 		if err == nil {
 			_, err = conn.Exec(ctx, `LISTEN pgvigil_result`)
 		}

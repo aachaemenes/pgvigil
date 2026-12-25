@@ -95,6 +95,35 @@ order), the check is refused and asks for a reload.
 - hypopg must be installed in the statement's database (`CREATE EXTENSION hypopg`, the client DBA's choice), in any
   schema: pgvigil calls its functions in that schema.
   Without it the answer is "not planner-checked: hypopg is not installed in database X" and the attempt is audited.
+  Where that schema also holds a function named hypopg_create_index or hypopg_reset that is not hypopg's own (a role
+  allowed to CREATE there - every role in public before PostgreSQL 15, and on a later database upgraded or restored
+  from one - can add one with an extra defaulted parameter, and a call by name then fails as ambiguous), the answer is
+  "not planner-checked: a function <name> that is not hypopg's stands in its schema <schema>; pgvigil calls none of
+  them" (with two, "functions <name>, <name> that are not hypopg's stand ..."): nothing is called. Drop each function
+  it names, or keep hypopg in a schema only its owner may create in.
+  The index advisor reads the same once per run, beside its read of the installed extensions, for every hypopg
+  function it calls (hypopg, hypopg_create_index, hypopg_relation_size, hypopg_reset), and is skipped in the same
+  words, naming every such function, before it calls pg_qualstats or hypopg. So too where pg_qualstats' schema holds a
+  function that is not pg_qualstats' own named as one the advisor calls (pg_qualstats_index_advisor,
+  pg_qualstats_example_query) or as one pg_qualstats_index_advisor itself calls (pg_qualstats, pg_qualstats_deparse_qual,
+  pg_qualstats_get_idx_col, pg_qualstats_get_qualnode_rel): "a function <name> that is not pg_qualstats' stands in its
+  schema <schema>; pgvigil calls none of them". One the advisor calls, taking double precision (the numeric category's
+  preferred type), would otherwise be resolved to and run as the monitoring login; one beside the index advisor's own
+  calls would make them fail as ambiguous. The advisor's calls cast their values to the extensions' own types besides
+  (integer, bigint for the query id, text for hypopg_create_index), so their own forms are exact matches. The type is
+  named with its schema (pg_catalog.text) where the call is made under the login's own search_path - as
+  hypopg_create_index is, here and on the plan page - since a type written alone there may be one another role made.
+  Where hypopg does not answer a suggested index's estimated size, the suggestion's note says why ("the estimated size
+  was not read: <the server's answer>"). Where a hypopg_reset of the run fails (a function of that name another role
+  made in hypopg's schema after the run's read makes it ambiguous), the run's note says so: which suggestions were
+  tested before it, which were then costed while a hypothetical index it left stood (their costs and gain may count
+  it, and each says so in its own note), and, where the reset at the run's end fails too while a hypothetical index of
+  the run still stands, that the run's hypothetical indexes stand in the server's session until it ends - on a direct
+  connection that is the end of the run; through a connection pooler that keeps the session open, a later client's
+  plans there may count them. Where no index of the run stands at its end (every create was refused, or the last
+  reset passed), a failed end says nothing of indexes. Where the run's connection has already closed (a run cut off
+  by its time limit can close it), the note says so instead: no reset could be sent, and through a pooler whether the
+  server's session ended too is not read by pgvigil. The note's list of suggestions joins their statements with ' | '.
 - The monitoring login must be able to plan the statement (SELECT on its tables, or `pg_read_all_data` on PostgreSQL
   14 and later), as for EXPLAIN.
 

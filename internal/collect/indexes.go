@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -331,11 +332,8 @@ func (indexesCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ platf
 
 // indexesRead runs the five reads on one database's connection; any failure fails the database as a whole, so its
 // stored rows stay as they were. The connection is this collection's own (RunOnce opens one per run; the other
-// databases' are opened here), so its search_path is set for the reads and not put back.
+// databases' are opened here), each opened by pgdsn.ConnectInstance, so its search_path is pgdsn.InstancePath.
 func indexesRead(ctx context.Context, conn *pgx.Conn) ([]Row, error) {
-	if _, err := conn.Exec(ctx, `SET search_path = pg_catalog`); err != nil {
-		return nil, fmt.Errorf("search_path: %w", err)
-	}
 	out := []Row{}
 	for _, q := range []struct{ name, sql string }{
 		{"database", indexesDBSQL}, {"unused", indexesUnusedSQL}, {"redundant", indexesRedundantSQL}, {"invalid", indexesInvalidSQL},
@@ -381,9 +379,9 @@ func indexesReadOther(ctx context.Context, in config.Instance, db string) ([]Row
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
 	conn, err := connectCounted(ctx, in, cfg)

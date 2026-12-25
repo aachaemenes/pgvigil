@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // The worker's clock: the lease is renewed every beatEvery (0200 keeps a worker live 45 s, a run's lease 25 s); the
@@ -164,13 +165,13 @@ func Run(ctx context.Context, log *slog.Logger, cfg *config.Config, src Source) 
 		log.Info("request queue off on this collector (cq.enabled in pgvigil.yaml)")
 		return nil
 	}
-	pc, err := pgxpool.ParseConfig(cfg.Repository.DSN())
+	pc, err := pgdsn.ParsePool(cfg.Repository.DSN(), "the repository dsn")
 	if err != nil {
 		return fmt.Errorf("cq: %w", err)
 	}
 	pc.MaxConns = int32(cfg.CQ.Workers + 3)
 	pc.ConnConfig.RuntimeParams["application_name"] = "pgvigil-cq"
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	pool, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
 		return fmt.Errorf("cq: %w", err)
 	}
@@ -346,7 +347,11 @@ func (w *Worker) cancelIDs(ids []int64) {
 // connection is opened again after listenRetry (the 5 s poll covers the gap, and a pooler that never lets it hold).
 func (w *Worker) listen(ctx context.Context) {
 	for ctx.Err() == nil {
-		conn, err := pgx.Connect(ctx, w.cfg.Repository.DSN())
+		var conn *pgx.Conn
+		cfg, err := pgdsn.Parse(w.cfg.Repository.DSN(), "the repository dsn")
+		if err == nil {
+			conn, err = pgdsn.Connect(ctx, cfg)
+		}
 		if err == nil {
 			_, err = conn.Exec(ctx, `LISTEN pgvigil_request`)
 		}

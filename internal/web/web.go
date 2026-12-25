@@ -26,6 +26,7 @@ import (
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/logparse"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 //go:embed dist
@@ -113,9 +114,9 @@ const DefaultStaleSecs = 3 * 3600
 // uiPoolConfig is the UI pool's configuration: the session settings serve sends at every connect and the pool's
 // size. Open connects with it; TestUIPoolConfig reads it, so a setting dropped here fails a test.
 func uiPoolConfig(dsn string, o Options) (*pgxpool.Config, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
 	rp := cfg.ConnConfig.RuntimeParams
 	rp["application_name"] = "pgvigil-serve"
@@ -155,12 +156,9 @@ func Open(ctx context.Context, log *slog.Logger, dsn string, o Options) (*Server
 	if err != nil {
 		return nil, err
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	// pgdsn.NewPool pings, so its failure is the repository's first answer (the words serve's stop has always said)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	s := &Server{pool: pool, log: log, expected: o.Expected, hosts: hostSet(o.Hosts), tls: o.TLS, tags: o.Tags, version: o.Version}

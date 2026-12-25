@@ -88,6 +88,7 @@
 # on the pgv-pg13-proof container by hand, in the report; activity_sample.query_id is NULL on 13, so the client split
 # finds no sample there).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_REPO_DSN:?a superuser keyword DSN of the PostgreSQL sandbox, without dbname}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -167,7 +168,7 @@ export MON_DSN="host=127.0.0.1 port=$PORT user=mon password=$PW dbname=postgres 
 
 # ---- the repository and the two configurations (P only for the collector; P and P2 for serve)
 psql "$ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO_DB" >/dev/null; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$WORK/collect.yaml" <<EOF
 repository:

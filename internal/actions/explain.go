@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/plans"
 )
 
@@ -147,8 +148,13 @@ func ExplainAnalyze(ctx context.Context, d Door, g ExplainGate, r ExplainRequest
 		return Result{Outcome: Failed, Detail: fmt.Sprintf("the explain login could not connect to %s: %v", dbName(r.Datname), err)}, nil
 	}
 	defer func() { _ = act.Close(context.WithoutCancel(ctx)) }()
+	// the checks are pgvigil's own reads: each under pgdsn.InstancePath for its transaction alone (ReadPinned), so no
+	// object a role made in a schema on the database's path stands in for pg_roles or the server's start; the
+	// statement below is resolved by the explain login's own path, as the application resolves it.
 	var monStart, actStart time.Time
-	if err := mon.QueryRow(ctx, `SELECT pg_postmaster_start_time()`).Scan(&monStart); err != nil {
+	if err := pgdsn.ReadPinned(ctx, mon, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT pg_postmaster_start_time()`).Scan(&monStart)
+	}); err != nil {
 		return refused("the server check failed: %v", err), nil
 	}
 	// the SESSION user's rights (REPORT ROLE): a role set at connect (ALTER ROLE ... SET role) or by the statement itself
@@ -160,13 +166,15 @@ func ExplainAnalyze(ctx context.Context, d Door, g ExplainGate, r ExplainRequest
 	// contact's address
 	var actSuper, superMember, actOwner, ownerMember, readAll, hashes bool
 	var acting, secrets *string
-	if err := act.QueryRow(ctx, `SELECT pg_postmaster_start_time(), (SELECT rolsuper FROM pg_roles WHERE rolname = session_user),
+	if err := pgdsn.ReadPinned(ctx, act, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT pg_postmaster_start_time(), (SELECT rolsuper FROM pg_roles WHERE rolname = session_user),
 	       `+plans.SuperMemberCol+`,
 	       (SELECT string_agg(rolname, ', ' ORDER BY rolname) FROM pg_roles WHERE rolname = ANY($1) AND pg_has_role(session_user, oid, 'MEMBER')),
 	       (SELECT string_agg(rolname, ', ' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('pgvigil_alerter', 'pgvigil_auth', 'pgvigil_collector') AND pg_has_role(session_user, oid, 'MEMBER')),
 	       coalesce(has_schema_privilege(session_user, to_regnamespace('pgvigil')::oid, 'CREATE'), false),
 	       `+plans.RepoSecretsCols,
-		signalLike).Scan(&actStart, &actSuper, &superMember, &acting, &secrets, &actOwner, &ownerMember, &readAll, &hashes); err != nil {
+			signalLike).Scan(&actStart, &actSuper, &superMember, &acting, &secrets, &actOwner, &ownerMember, &readAll, &hashes)
+	}); err != nil {
 		return Result{Outcome: Failed, Detail: fmt.Sprintf("the explain login's server check failed: %v", err)}, nil
 	}
 	if !monStart.Equal(actStart) {

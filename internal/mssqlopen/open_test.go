@@ -56,7 +56,7 @@ func TestConnectorChosenPerAuth(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.conn.Auth, err)
 		}
-		got, err := connector(dsn, nil)
+		got, _, err := connector(dsn, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", c.conn.Auth, err)
 		}
@@ -263,7 +263,7 @@ func TestDocumentedStrings(t *testing.T) {
 			t.Errorf("%s: %v", c.filled, err)
 			continue
 		}
-		got, err := connector(c.filled, nil)
+		got, _, err := connector(c.filled, nil)
 		if err != nil {
 			t.Errorf("%s: %v", c.filled, err)
 			continue
@@ -383,7 +383,7 @@ func TestOpenDialerKeepsTheSignIn(t *testing.T) {
 		rows = append(rows, row{"Kerberos by default", "sqlserver://sql01?encrypt=true", true})
 	}
 	for _, c := range rows {
-		fc, err := connector(c.dsn, nil)
+		fc, _, err := connector(c.dsn, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

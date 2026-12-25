@@ -101,22 +101,10 @@ func Read(ctx context.Context, dsn string) (Payload, error) {
 	return readConn(ctx, conn)
 }
 
-// withAppName names the session "pgvigil-dbadash" on the SQL Server side unless the dsn names one.
+// withAppName names the session "pgvigil-dbadash" on the SQL Server side unless the dsn names one, as the driver reads
+// its keys.
 func withAppName(dsn string) string {
-	l := strings.ToLower(dsn)
-	if strings.Contains(l, "app name") || strings.Contains(l, "app+name") || strings.Contains(l, "app%20name") || strings.Contains(l, "application name") {
-		return dsn
-	}
-	if strings.HasPrefix(l, "sqlserver://") {
-		if strings.Contains(dsn, "?") {
-			return dsn + "&app+name=pgvigil-dbadash"
-		}
-		return dsn + "?app+name=pgvigil-dbadash"
-	}
-	if strings.HasPrefix(l, "odbc:") {
-		return dsn
-	}
-	return strings.TrimRight(dsn, "; ") + ";app name=pgvigil-dbadash"
+	return mssqlopen.WithAppName(dsn, "pgvigil-dbadash")
 }
 
 func readConn(ctx context.Context, conn *sql.Conn) (Payload, error) {

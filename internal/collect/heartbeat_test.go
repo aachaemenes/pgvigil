@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -560,7 +561,7 @@ func TestLoadTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := PgTarget(cfg); got != want {
+		if got := PgTarget(cfg, dsn, "pg1"); got != want {
 			t.Errorf("PgTarget(%q) = %q (want %q)", dsn, got, want)
 		}
 	}
@@ -569,8 +570,18 @@ func TestLoadTarget(t *testing.T) {
 // slowPG is a PostgreSQL server for one purpose: it accepts, reads the startup message, waits delay, then logs the
 // client in (AuthenticationOk, the parameters pgx reads, ReadyForQuery) and answers every simple query with one
 // CommandComplete after qdelay - an instance whose login takes delay and whose session setup takes qdelay (the
-// slow-connect tier's TestConnectTimed: the session setup after the connect must stay outside its time).
+// slow-connect tier's TestConnectTimed: the session setup after the connect must stay outside its time). The one
+// prepared statement a connect sends, ConnectInstance's read-back of the session's search_path, is answered with
+// pgdsn.InstancePath after qdelay too (parse, describe, bind and execute as the extended protocol asks, one text
+// column): a query after the login, which the connect's time leaves out as it leaves out the session setup.
 func slowPG(t *testing.T, delay, qdelay time.Duration) (port int, stop func()) {
+	t.Helper()
+	return slowPGPath(t, delay, qdelay, pgdsn.InstancePath)
+}
+
+// slowPGPath is slowPG whose read-back of the session's search_path answers path: a path other than pgvigil's is what
+// a pooler that drops the search_path startup parameter gives back.
+func slowPGPath(t *testing.T, delay, qdelay time.Duration, path string) (port int, stop func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -610,19 +621,81 @@ func slowPG(t *testing.T, delay, qdelay time.Duration) (port int, stop func()) {
 				return
 			}
 			n := int(h[1])<<24 | int(h[2])<<16 | int(h[3])<<8 | int(h[4])
-			if _, err := io.ReadFull(c, make([]byte, n-4)); err != nil {
+			body := make([]byte, n-4)
+			if _, err := io.ReadFull(c, body); err != nil {
 				return
 			}
+			var reply []byte
 			switch h[0] {
 			case 'X':
 				return
 			case 'Q':
 				time.Sleep(qdelay)
-				if _, err := c.Write(append(msg('C', []byte("SET\x00")), msg('Z', []byte{'I'})...)); err != nil {
+				reply = append(msg('C', []byte("SET\x00")), msg('Z', []byte{'I'})...)
+			case 'P': // Parse
+				reply = msg('1', nil)
+			case 'D': // Describe: of the statement, no parameter and one text column; of a portal, the column
+				col := msg('T', append([]byte{0, 1}, append([]byte("current_setting\x00"),
+					0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0)...))
+				reply = col
+				if len(body) > 0 && body[0] == 'S' {
+					reply = append(msg('t', []byte{0, 0}), col...)
+				}
+			case 'B': // Bind
+				reply = msg('2', nil)
+			case 'E': // Execute: the one row, after qdelay as a query is answered
+				time.Sleep(qdelay)
+				v := []byte(path)
+				row := append([]byte{0, 1, byte(len(v) >> 24), byte(len(v) >> 16), byte(len(v) >> 8), byte(len(v))}, v...)
+				reply = append(msg('D', row), msg('C', []byte("SELECT 1\x00"))...)
+			case 'S': // Sync
+				reply = msg('Z', []byte{'I'})
+			}
+			if len(reply) > 0 {
+				if _, err := c.Write(reply); err != nil {
 					return
 				}
 			}
 		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+}
+
+// startupRefusingPG is a server that answers every startup with a FATAL ErrorResponse of SQLSTATE 08P01 and the
+// message msg, and closes the connection: PgBouncer's answer to a client it turns away before it links a server
+// connection - a startup parameter it does not pass ('unsupported startup parameter: <key>'), or a server behind it it
+// cannot reach ('server login has been failing, ...') - each with 08P01, the code of every error it sends without one
+// of its own (pgbouncer_1_26_1 proto.c L256-270).
+func startupRefusingPG(t *testing.T, msg string) (port int, stop func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		n := int(hdr[0])<<24 | int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+		if _, err := io.ReadFull(c, make([]byte, n-4)); err != nil {
+			return
+		}
+		body := []byte("SFATAL\x00VFATAL\x00C08P01\x00M" + msg + "\x00\x00")
+		out := []byte{'E', 0, 0, 0, 0}
+		m := uint32(len(body) + 4)
+		out[1], out[2], out[3], out[4] = byte(m>>24), byte(m>>16), byte(m>>8), byte(m)
+		_, _ = c.Write(append(out, body...))
 	}
 	go func() {
 		for {
@@ -660,8 +733,9 @@ func loadJSON(t *testing.T, b beat, instance string) map[string]any {
 // TestConnectTimed: the slow-connect tier's measure (the design's S1, the pass's #6) - a connect that opens is timed
 // where it is made, the instance's own (Connect) and a collection's per-database one (connectCounted) alike: the beat's
 // load row carries 'timed' 1 and its time in 'connect_ms_sum' / 'connect_ms_max' (300 ms or more for a login answered
-// 300 ms late, under 1 s: the session setup Connect runs after it answers 1 s late and is not counted); a connect that
-// fails is counted, never timed.
+// 300 ms late, under 1 s: the read-back of the session's search_path after the login and the session setup Connect
+// runs after it each answer 1 s late, and neither is counted - the time is the login's); a connect that fails is
+// counted, never timed.
 func TestConnectTimed(t *testing.T) {
 	port, stop := slowPG(t, 300*time.Millisecond, time.Second)
 	defer stop()
@@ -701,7 +775,7 @@ func TestConnectTimed(t *testing.T) {
 			t.Errorf("%s: timed %v, want 1 (the load row: %v)", name, timed, m)
 		}
 		if s, ok := sum.(float64); !ok || s < 300 || s >= 1000 {
-			t.Errorf("%s: connect_ms_sum %v, want 300 to under 1000 (the session setup's 1 s not counted)", name, sum)
+			t.Errorf("%s: connect_ms_sum %v, want 300 to under 1000 (the path's read-back and the session setup, 1 s each, not counted)", name, sum)
 		}
 		if x, ok := mx.(float64); !ok || x < 300 || x >= 1000 {
 			t.Errorf("%s: connect_ms_max %v, want 300 to under 1000", name, mx)
@@ -720,6 +794,217 @@ func TestConnTookFloor(t *testing.T) {
 	}
 	if got := connTook(time.Now().Add(-2 * time.Second)); got < 2*time.Second {
 		t.Errorf("connTook of a 2 s connect: %v, want 2 s or more", got)
+	}
+}
+
+// TestPgvigilRefusalIsAnAnswer: pgvigil's own refusals at an instance connect - the session's search_path read back as
+// another path (the connection had opened and pgvigil closed it), and a pooler's refusal of the search_path startup
+// parameter this connect sent (SQLSTATE 08P01, 'unsupported startup parameter: search_path') - are the server's
+// answer, not a server lost: the instance's connect streak ends as at a refused login, so 'server unreachable' never
+// carries them; the load row counts each attempt (opened for the path refusal alone, never as no answer: its one
+// noanswer is the lost server before them); and the run keeps its error unmarked, so the collection's own streak -
+// 'collection failing' - carries pgvigil's words.
+func TestPgvigilRefusalIsAnAnswer(t *testing.T) {
+	pathPort, stopPath := slowPGPath(t, 0, 0, "public, pg_catalog")
+	defer stopPath()
+	p08Port, stop08 := startupRefusingPG(t, "unsupported startup parameter: search_path")
+	defer stop08()
+	h := &Heartbeat{runs: map[[2]string]*runAgg{}, load: map[string]*loadAgg{}, streaks: map[[2]string]*streak{}}
+	current.Store(h)
+	defer current.Store(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cases := []struct {
+		name   string
+		port   int
+		words  string
+		opened float64
+	}{
+		{"pathref", pathPort, "search_path reads", 3},
+		{"startref", p08Port, "SQLSTATE 08P01", 0},
+	}
+	for _, c := range cases {
+		dsn := fmt.Sprintf("host=127.0.0.1 port=%d user=x dbname=x sslmode=disable", c.port)
+		// a lost server first: the streak stands at 1 when the refusals come
+		_ = h.instanceConnect(c.name, lostServer(), time.Now())
+		for range 3 {
+			conn, err := Connect(ctx, config.Instance{Name: c.name, DSNRaw: dsn})
+			if err == nil {
+				_ = conn.Close(ctx)
+				t.Fatalf("%s: Connect opened a session pgvigil refuses", c.name)
+			}
+			if !strings.Contains(err.Error(), c.words) {
+				t.Errorf("%s: %v - want pgvigil's words %q", c.name, err, c.words)
+			}
+			if ce := (*connectError)(nil); errors.As(err, &ce) {
+				t.Errorf("%s: the run's error is marked as the instance's connect failure, so no collection streak would carry it: %v", c.name, err)
+			}
+			h.record(c.name, "postgres", "activity", Result{Err: err}, time.Now(), 0)
+		}
+		if f := h.streaks[[2]string{c.name, connectStreak}].fails; f != 0 {
+			t.Errorf("%s: the connect streak reads %d after three refusals - want 0 (the server answered)", c.name, f)
+		}
+		if s := h.streaks[[2]string{c.name, "activity"}]; s == nil || s.fails != 3 || !strings.Contains(s.lastErr, c.words) {
+			t.Errorf("%s: the collection's streak %+v - want 3 failed runs carrying %q", c.name, s, c.words)
+		}
+	}
+	b := h.take()
+	for _, c := range cases {
+		m := loadJSON(t, b, c.name)
+		if m["attempts"] != float64(4) || m["opened"] != c.opened || m["noanswer"] != float64(1) {
+			t.Errorf("%s: the load row %v - want attempts 4, opened %v, noanswer 1 (the lost server's; the server answered each refusal)", c.name, m, c.opened)
+		}
+	}
+}
+
+// lostServer is a dial's failure as the driver gives it for a host that does not answer: a *net.OpError, which
+// NoAnswer reads as no answer (a plain error with the same text is not one).
+func lostServer() error {
+	return &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 9), Port: 5432},
+		Err: errors.New("connect: connection timed out")}
+}
+
+// readBackFaultPG is slowPG whose server logs the client in and answers the first statement after it - the read-back
+// of the session's search_path - with an ErrorResponse of SQLSTATE 08P01, then ReadyForQuery at the Sync: an 08P01
+// after the login, at a query.
+func readBackFaultPG(t *testing.T) (port int, stop func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := func(typ byte, body []byte) []byte {
+		b := []byte{typ, 0, 0, 0, 0}
+		n := uint32(len(body) + 4)
+		b[1], b[2], b[3], b[4] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+		return append(b, body...)
+	}
+	param := func(k, v string) []byte { return msg('S', []byte(k+"\x00"+v+"\x00")) }
+	serve := func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		n := int(hdr[0])<<24 | int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+		if _, err := io.ReadFull(c, make([]byte, n-4)); err != nil {
+			return
+		}
+		var out []byte
+		out = append(out, msg('R', []byte{0, 0, 0, 0})...)
+		out = append(out, param("server_version", "16.0")...)
+		out = append(out, param("client_encoding", "UTF8")...)
+		out = append(out, param("standard_conforming_strings", "on")...)
+		out = append(out, msg('K', []byte{0, 0, 0, 1, 0, 0, 0, 2})...)
+		out = append(out, msg('Z', []byte{'I'})...)
+		if _, err := c.Write(out); err != nil {
+			return
+		}
+		failed := false
+		for {
+			h := make([]byte, 5)
+			if _, err := io.ReadFull(c, h); err != nil {
+				return
+			}
+			n := int(h[1])<<24 | int(h[2])<<16 | int(h[3])<<8 | int(h[4])
+			if _, err := io.ReadFull(c, make([]byte, n-4)); err != nil {
+				return
+			}
+			var reply []byte
+			switch h[0] {
+			case 'X':
+				return
+			case 'P', 'Q':
+				if !failed {
+					failed = true
+					reply = msg('E', []byte("SERROR\x00VERROR\x00C08P01\x00Mprotocol fault at the read-back\x00\x00"))
+				}
+				if h[0] == 'Q' {
+					reply = append(reply, msg('Z', []byte{'I'})...)
+				}
+			case 'S':
+				reply = msg('Z', []byte{'I'})
+			}
+			if len(reply) > 0 {
+				if _, err := c.Write(reply); err != nil {
+					return
+				}
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+}
+
+// TestPoolerAnswerIsAFailedConnect: every 08P01 at an instance connect that is not a pooler's refusal of a startup
+// parameter this connect sent is a failed connect, as a server lost is: PgBouncer's answers while the server behind it
+// is down ('server login has been failing, cached error: connect failed (server_login_retry)', sent at once to a login
+// that needs a server connection while the last server login failed, pgbouncer_1_26_1 objects.c L883; 'client_login_timeout
+// (server down)', janitor.c L368) - the instance's connect streak counts each (4 with the lost server before them, so
+// 'server unreachable' fires), the run is marked as the instance's connect failure, and nothing is a Refusal. Beside
+// them two GUARDS (no form of today's code makes them fail; a change that read an 08P01 or a deadline at the read-back,
+// after the login, as pgvigil's refusal would): a
+// read-back of the session's search_path that ends at the caller's deadline, and one the server answers with 08P01 -
+// each a failed connect, never pgvigil's refusal (the deadline is counted as no answer as well).
+func TestPoolerAnswerIsAFailedConnect(t *testing.T) {
+	fastPort, stopFast := startupRefusingPG(t, "server login has been failing, cached error: connect failed (server_login_retry)")
+	defer stopFast()
+	loginPort, stopLogin := startupRefusingPG(t, "client_login_timeout (server down)")
+	defer stopLogin()
+	slowPort, stopSlow := slowPGPath(t, 0, 4*time.Second, pgdsn.InstancePath)
+	defer stopSlow()
+	faultPort, stopFault := readBackFaultPG(t)
+	defer stopFault()
+	h := &Heartbeat{runs: map[[2]string]*runAgg{}, load: map[string]*loadAgg{}, streaks: map[[2]string]*streak{}}
+	current.Store(h)
+	defer current.Store(nil)
+	cases := []struct {
+		name     string
+		port     int
+		wait     time.Duration
+		noanswer float64
+	}{
+		{"fastfail", fastPort, 10 * time.Second, 1},
+		{"loginto", loginPort, 10 * time.Second, 1},
+		{"readbackdeadline", slowPort, 1500 * time.Millisecond, 4},
+		{"readback08", faultPort, 10 * time.Second, 1},
+	}
+	for _, c := range cases {
+		dsn := fmt.Sprintf("host=127.0.0.1 port=%d user=x dbname=x sslmode=disable", c.port)
+		_ = h.instanceConnect(c.name, lostServer(), time.Now())
+		for range 3 {
+			ctx, cancel := context.WithTimeout(context.Background(), c.wait)
+			conn, err := Connect(ctx, config.Instance{Name: c.name, DSNRaw: dsn})
+			cancel()
+			if err == nil {
+				_ = conn.Close(context.Background())
+				t.Fatalf("%s: Connect opened a session", c.name)
+			}
+			if refused, _ := pgdsn.Refused(err); refused {
+				t.Errorf("%s: read as pgvigil's own refusal, so the streak ends and 'server unreachable' never fires: %v", c.name, err)
+			}
+			if ce := (*connectError)(nil); !errors.As(err, &ce) {
+				t.Errorf("%s: the run's error is not marked as the instance's connect failure: %v", c.name, err)
+			}
+		}
+		if f := h.streaks[[2]string{c.name, connectStreak}].fails; f != 4 {
+			t.Errorf("%s: the connect streak reads %d after the lost server and three failed connects - want 4", c.name, f)
+		}
+	}
+	b := h.take()
+	for _, c := range cases {
+		m := loadJSON(t, b, c.name)
+		if m["attempts"] != float64(4) || m["noanswer"] != c.noanswer {
+			t.Errorf("%s: the load row %v - want attempts 4, noanswer %v", c.name, m, c.noanswer)
+		}
 	}
 }
 

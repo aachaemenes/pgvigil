@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
 
@@ -51,18 +52,14 @@ func Open(ctx context.Context, dsn string) (*Repo, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, fmt.Errorf("repository dsn is empty (env or file indirection resolved to nothing)")
 	}
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-repo"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	return &Repo{pool: pool}, nil
 }

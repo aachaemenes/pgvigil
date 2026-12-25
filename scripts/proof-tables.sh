@@ -59,12 +59,13 @@
 #     slow_in_window over seeded samples: one execution of at least 120 s (pid 101), the 2 s one (pid 102) dropped
 #  G. purge(30) runs and returns a count.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_tblproof_$SUF; T1=pgvigil_tbl1_$SUF; T2=pgvigil_tbl2_$SUF; MON=pgvigil_tblmon_$SUF; MONPW=p$RANDOM$RANDOM
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp); HOLD_PID=
 cleanup() {
   # shellcheck disable=SC2086
@@ -158,7 +159,7 @@ CHK=$(q "select check_name from pgvigil.table_checks where instance_id=$iid and 
 echo "A: OK ($(q "select count(*) from pgvigil.tables where instance_id=$iid") tables over $(q "select count(*) from pgvigil.table_databases where instance_id=$iid") databases in ${took}s; t_bloated $(row bloat_pct t_bloated) % bloat; t_locked and t_idxlocked skipped and kept)"
 
 echo "--- B. pg_monitor-only login"
-export MON_DSN; MON_DSN="$ADMIN_DSN dbname=$T1 user=$MON password=$MONPW"
+export MON_DSN; MON_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$T1" "user=$MON" "password=$MONPW")"
 cat > "$CFG" <<EOF
 repository:
   dsn: env:PGVIGIL_REPO_DSN

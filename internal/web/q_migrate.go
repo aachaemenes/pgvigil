@@ -46,6 +46,7 @@ import (
 
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/dbadash"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // maxMoveAdd is the most servers one add takes (the 16 KB body holds about 50 with their InstanceIDs).
@@ -142,13 +143,13 @@ func (s *Server) importPool(ctx context.Context) (*pgxpool.Pool, error) {
 	if s.actions == nil || s.actions.audit == nil {
 		return nil, errors.New(s.instancesOff())
 	}
-	pc := s.actions.audit.Config()
+	pc := pgdsn.PoolConfig(s.actions.audit)
 	pc.MaxConns, pc.MinConns = 1, 0
 	rp := pc.ConnConfig.RuntimeParams
 	rp["application_name"] = "pgvigil-serve-dbadash-import"
 	rp["statement_timeout"] = "300000"
 	rp["lock_timeout"] = "60000"
-	p, err := pgxpool.NewWithConfig(ctx, pc)
+	p, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
 		return nil, err
 	}

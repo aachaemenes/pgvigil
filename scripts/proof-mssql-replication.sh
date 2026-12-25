@@ -114,6 +114,7 @@
 #  peer-to-peer, a pull subscription's agent on a live subscriber, an Azure SQL Managed Instance distributor, SQL
 #  Server 2016-2019 and 2025, a distributor in an availability group.
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
 IMG="${PGVIGIL_MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04}"
@@ -584,7 +585,7 @@ instances:
     dsn: env:MSSQL_PUB_DSN
 EOF
 psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" >/dev/null; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 "$BIN" migrate -config "$CFG" >/dev/null
 # rd <instance>: one read of mssql_replication; an error or a read that is not 'ok' ends the run

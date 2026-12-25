@@ -51,6 +51,7 @@
 # 0.15-0.40 at about USD 0.07 an hour each plus the disks: longer than the planned 'about 1 h', under the
 # USD 5 stop.
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 # the line only at the top level: inside $(...) errexit is off and the run goes on, so a line there would be false
 trap 'erc=$?; [ "$BASH_SUBSHELL" -eq 0 ] && echo "STOPPED: line $LINENO: $BASH_COMMAND (exit $erc)" >&2' ERR
 cd "$(dirname "$0")/.."
@@ -94,7 +95,7 @@ if [ -n "${PGVIGIL_BIN:-}" ]; then BIN=$PGVIGIL_BIN; else
   CGO_ENABLED=0 go build -trimpath -o "$WORK/pgvigil" ./cmd/pgvigil; BIN=$WORK/pgvigil; fi
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 pgdsn() { printf 'host=%s port=5432 user=%s password=%s dbname=postgres sslmode=require' "$1" "$MON_USER" "$MON_PW"; }
 export CR_SRC_DSN; CR_SRC_DSN=$(pgdsn "$PRI_IP")

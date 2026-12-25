@@ -68,6 +68,7 @@
 #  head that is a background worker (autovacuum), a deadlock of more than two sessions or with a parallel exchange,
 #  Azure SQL Database and Managed Instance, the page's look (looked at by hand against Darling 13.5 and 14.2 / 14.3).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox}"
@@ -104,7 +105,7 @@ adm() { psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 [ "$(adm -c "select count(*) from pg_database where datname in ('$REPO_DB', '$PGDB')")" = 0 ] || fail "a database of this run exists already (suffix $SUF): run again"
 adm -c "create database $REPO_DB"; MADE_REPO=1
 adm -c "create database $PGDB"; MADE_PGDB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 pq() { psql "$ADMIN_DSN dbname=$PGDB" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 pq "create table t (id int primary key, v int not null); insert into t values (1, 0), (2, 0); create table qt (id int)"
@@ -123,7 +124,7 @@ docker exec -u 0 "$CT" rm -f "/tmp/pgvbh_login_$SUF.sql"
 [ $rc = 0 ] || fail "the login was not created"
 sq "GRANT VIEW SERVER STATE TO [$L1]; GRANT VIEW ANY DEFINITION TO [$L1];"
 export MSSQL_MON_DSN="sqlserver://$L1:$P1@$ADDR?database=master&encrypt=true&TrustServerCertificate=true"
-export PG_MON_DSN="$ADMIN_DSN dbname=$PGDB"
+export PG_MON_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$PGDB")"
 NP=proof-bh-pg-$SUF; NS=proof-bh-ms-$SUF
 cat > "$CFG" <<EOF
 repository:

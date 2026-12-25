@@ -64,6 +64,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
 	"github.com/aachaemenes/pgvigil/internal/mssqlread"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/plans"
 )
 
@@ -682,14 +683,14 @@ func runPGSized(ctx context.Context, cfg *pgx.ConnConfig, app, stmt string, args
 	if refusal == nil {
 		refusal = pgRefusal
 	}
-	cfg = cfg.Copy()
+	cfg = pgdsn.Copy(cfg)
 	cfg.ConnectTimeout = 10 * time.Second
 	rp := cfg.RuntimeParams
 	rp["application_name"] = app
 	rp["default_transaction_read_only"] = "on"
 	rp["statement_timeout"] = strconv.FormatInt(timeout.Milliseconds(), 10)
 	rp["lock_timeout"] = "2000"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.Connect(ctx, cfg)
 	if err != nil {
 		return nil, "", fmt.Errorf("connect: %w", err)
 	}
@@ -699,9 +700,18 @@ func runPGSized(ctx context.Context, cfg *pgx.ConnConfig, app, stmt string, args
 		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// a query first: the transaction's snapshot is taken, so a SET TRANSACTION READ WRITE in the report is refused
+	// a query first: the transaction's snapshot is taken, so a SET TRANSACTION READ WRITE in the report is refused. The
+	// refusal is pgvigil's own read: under pgdsn.InstancePath for this transaction (PinLocal), then the login's own
+	// path again for the DBA's statement (LoginPathLocal), so a name the report writes resolves as the login's do
+	login, err := pgdsn.PinLocal(ctx, tx)
+	if err != nil {
+		return nil, "", err
+	}
 	if why, err := refusal(ctx, tx); err != nil || why != "" {
 		return nil, why, err
+	}
+	if err := pgdsn.LoginPathLocal(ctx, tx, login); err != nil {
+		return nil, "", err
 	}
 	qctx, qcancel := context.WithCancel(ctx)
 	defer qcancel()
@@ -721,25 +731,10 @@ func runPGSized(ctx context.Context, cfg *pgx.ConnConfig, app, stmt string, args
 	return []resultSet{set}, "", nil
 }
 
-// mssqlApp names the session on the SQL Server side (the URL and the ADO forms; an odbc: string is left as it is).
+// mssqlApp names the session on the SQL Server side unless the dsn names one, as the driver reads its keys (the URL and
+// the key=value forms; an odbc: string is left as it is).
 func mssqlApp(dsn, app string) string {
-	l := strings.ToLower(dsn)
-	switch {
-	case strings.HasPrefix(l, "odbc:"):
-		return dsn
-	case strings.HasPrefix(l, "sqlserver://"):
-		if strings.Contains(l, "app+name=") || strings.Contains(l, "app%20name=") || strings.Contains(l, "app name=") {
-			return dsn
-		}
-		if strings.Contains(dsn, "?") {
-			return dsn + "&app+name=" + app
-		}
-		return dsn + "?app+name=" + app
-	}
-	if strings.Contains(l, "app name") || strings.Contains(l, "application name") {
-		return dsn
-	}
-	return strings.TrimRight(dsn, "; ") + ";app name=" + app
+	return mssqlopen.WithAppName(dsn, app)
 }
 
 // openMS opens one connection on the read login and refuses a sysadmin; the caller closes both.
@@ -1443,9 +1438,9 @@ func (s *Server) runOnInstance(ctx context.Context, ds *doorSet, d *reportDef, t
 		run.finish(t0, sets, why, err)
 		return run
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the monitoring dsn")
 	if err != nil {
-		run.finish(t0, nil, "", errors.New("the monitoring dsn does not parse"))
+		run.finish(t0, nil, "", err)
 		return run
 	}
 	args := pgx.NamedArgs{"from": from, "to": to}

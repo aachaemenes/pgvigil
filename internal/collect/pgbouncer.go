@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -99,9 +100,9 @@ func (pgBouncerCollector) RunInstance(ctx context.Context, _ *pgx.Conn, _ platfo
 	if dsn == "" {
 		return fail(fmt.Errorf("pgbouncer DSN %q resolved to an empty string (unset variable or unreadable file)", in.PgBouncerDSNRaw))
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the pgbouncer DSN")
 	if err != nil {
-		return fail(fmt.Errorf("pgbouncer DSN: %w", err))
+		return fail(err)
 	}
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	if cfg.ConnectTimeout == 0 || cfg.ConnectTimeout > pgBouncerTimeout {
@@ -109,7 +110,7 @@ func (pgBouncerCollector) RunInstance(ctx context.Context, _ *pgx.Conn, _ platfo
 	}
 	ctx, cancel := context.WithTimeout(ctx, pgBouncerTimeout)
 	defer cancel()
-	conn, err := pgx.ConnectConfig(ctx, cfg) // not counted for the instance (task 201): this is the pooler's own login
+	conn, err := pgdsn.Connect(ctx, cfg) // not counted for the instance: this is the pooler's own login
 	if err != nil {
 		return fail(fmt.Errorf("connect to the pooler: %w", err))
 	}

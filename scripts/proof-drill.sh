@@ -29,6 +29,7 @@
 #      table page the range picker set to 24h leaves the page on the same table (the hash keeps db= and rel=, w=24h)]
 #  The last line says PASS only when A, B and C all ran; otherwise "PASS (A only; B, C not proven)".
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 BIN=${PGVIGIL_BIN:-}
@@ -43,7 +44,7 @@ cleanup() {
 trap cleanup EXIT
 if [[ -z "$BIN" ]]; then CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil; BIN="$WORK/pgvigil"; fi
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q() { psql "$DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 echo "== seed the demo (2 days) and serve it on 127.0.0.1:$PORT"
 "$BIN" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &

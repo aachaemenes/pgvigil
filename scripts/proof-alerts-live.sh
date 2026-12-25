@@ -35,6 +35,7 @@
 #  line for each; one PagerDuty incident opened then resolved, both events under the dedup key
 #  pgvigil:<instance>:<finding key>.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?a superuser connection to a PostgreSQL sandbox, keyword form}"
 for v in PGV_LIVE_SMTP_USER PGV_LIVE_SMTP_PASS PGV_LIVE_MAIL_TO PGV_LIVE_TEAMS PGV_LIVE_SLACK PGV_LIVE_PD; do
@@ -69,9 +70,9 @@ cleanup() {
 trap cleanup EXIT
 
 psql "$ADMIN_DSN" -XAtq -c "create database $DB" >/dev/null
-export PGV_LIVE_REPO="$ADMIN_DSN dbname=$DB"
+export PGV_LIVE_REPO="$(dsn_set "$ADMIN_DSN" "dbname=$DB")"
 export PGV_LIVE_MON="$ADMIN_DSN"
-export PGV_LIVE_ALERTS="$ADMIN_DSN dbname=$DB user=$ALR password=$PW"
+export PGV_LIVE_ALERTS="$(dsn_set "$ADMIN_DSN" "dbname=$DB" "user=$ALR" "password=$PW")"
 q() { psql "$PGV_LIVE_REPO" -XAtq -c "$1"; }
 INST=live-$SUF
 export INST

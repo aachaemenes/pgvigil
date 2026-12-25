@@ -38,9 +38,10 @@
 #             WAIT, ReadIOPS, ReadLatency and DiskQueueDepth rows too (the instance was awake a full period); across
 #             the two reads no metric holds two datapoints under 300 s apart (each span stored once)
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
-SANDBOX_DSN=${SANDBOX_DSN:-"$PGVIGIL_ADMIN_DSN dbname=sandbox"}
+SANDBOX_DSN=${SANDBOX_DSN:-"$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=sandbox")"}
 PROFILE=${AWS_PROFILE:-dba-lab}; REGION=${AWS_REGION:-us-east-2}; CLUSTER=${CLUSTER:-dba-lab-pg}; WAIT=${WAIT:-420}
 DB=pgvigil_proof_io_$RANDOM
 CFG=$(mktemp); LOG=$(mktemp); SRVPID=
@@ -54,7 +55,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 export SANDBOX_DSN
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -c "$1"; }
 

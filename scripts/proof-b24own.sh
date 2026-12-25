@@ -31,6 +31,7 @@
 #     own=1 shows both; P3 an own backend waiting on a lock the other login holds is shown by default.
 #  Red before 0265: S1 'no column is_own'.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 export PATH="$HOME/go/bin:/usr/local/go/bin:$PATH"
@@ -81,8 +82,8 @@ psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" -c "c
   -c "create role $PGCOL login password '$PGPW' in role pg_monitor" -c "create role $PGOTHER login password '$PGPW'" >/dev/null || fail "PostgreSQL setup"
 psql "$PGVIGIL_ADMIN_DSN dbname=$TGT" -XAtq -c "create table hold (id int primary key, v int); insert into hold values (1, 0);
   grant select, update on hold to $PGCOL, $PGOTHER" >/dev/null || fail "the target's table"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
-export PGV_B24_PG="$PGVIGIL_ADMIN_DSN dbname=$TGT user=$PGCOL password=$PGPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
+export PGV_B24_PG="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT" "user=$PGCOL" "password=$PGPW")"
 export PGV_B24_SS="sqlserver://$MON:$(urlq "$MON_PW")@127.0.0.1:$PORT_SQL?database=master&encrypt=true&TrustServerCertificate=true"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances:\n  - name: ss\n    engine: sqlserver\n    dsn: env:PGV_B24_SS\n  - name: pg\n    dsn: env:PGV_B24_PG\n' > "$WORK/cfg.yaml"

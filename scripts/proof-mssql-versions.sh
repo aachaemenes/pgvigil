@@ -106,6 +106,7 @@
 #  the same rows again and that proof's own count (the second read smaller than the first) cannot hold; the seeded
 #  history is what lets it run here, and a new server's behaviour is the collector's stated one, not proven.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection to a PostgreSQL in keyword form, no dbname}"
 for t in docker psql pg_dump curl jq python3 ss flock timeout od; do command -v "$t" >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
@@ -219,7 +220,7 @@ done
 # connection string in the environment, by name)
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" || { echo "FAIL: the repository database $REPO_DB" >&2; exit 1; }
 MADE_REPO=1
-export PGVV_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVV_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 CFG=$WORK/versions.yaml
 {
   printf 'repository:\n  dsn: env:PGVV_REPO_DSN\ninstances:\n'
@@ -425,7 +426,7 @@ run_proof() {
   if [ -e "$OUT/stop" ]; then exec 9>&-; return 0; fi
   t0=$SECONDS
   # the image too: a proof that takes no container (checks) starts a server of the version's image of its own
-  PGVIGIL_BIN="$BIN" PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=postgres" PGVIGIL_MSSQL_AG="$AG" \
+  PGVIGIL_BIN="$BIN" PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=postgres")" PGVIGIL_MSSQL_AG="$AG" \
     MSSQL_IMAGE="$IMAGE_REPO:$ver-latest" PGVIGIL_MSSQL_IMAGE="$IMAGE_REPO:$ver-latest" \
     PGVIGIL_MSSQL_CONTAINER="$a" PGVIGIL_MSSQL_ADDR="$addr_a" PGVIGIL_MSSQL_CONTAINER2="$b" PGVIGIL_MSSQL_ADDR2="$addr_b" \
     PGVIGIL_MSSQL_CONTAINERS="$a $b" PGVIGIL_MSSQL_ADDRS="$addr_a $addr_b" \

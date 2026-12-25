@@ -17,13 +17,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gopkg.in/yaml.v3"
 
 	"github.com/aachaemenes/pgvigil/internal/alerts"
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 	"github.com/aachaemenes/pgvigil/internal/reportmail"
 )
@@ -747,12 +747,9 @@ func dsnParts(v string) (secrets, idents []string) {
 	pgURL := strings.HasPrefix(v, "postgres://") || strings.HasPrefix(v, "postgresql://")
 	pgKeyword := !strings.Contains(v, "://") && !strings.Contains(v, ";") && strings.Contains(v, "=")
 	if pgURL || pgKeyword {
-		if c, err := pgconn.ParseConfig(v); err == nil {
-			secrets = append(secrets, c.Password)
-			idents = append(idents, c.Host, c.User, c.Database)
-			for _, f := range c.Fallbacks {
-				idents = append(idents, f.Host)
-			}
+		if pw, ids, ok := pgdsn.DriverReads(v); ok {
+			secrets = append(secrets, pw)
+			idents = append(idents, ids...)
 		}
 	}
 	return secrets, idents
@@ -1035,9 +1032,9 @@ func (m *masker) readRepository(ctx context.Context, dsn string, maxErr int) rep
 	if strings.TrimSpace(dsn) == "" {
 		return none("no repository connection string (repository.dsn is not set, or its env: or file: gave nothing in the environment of this command)")
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the repository dsn")
 	if err != nil {
-		return none("the connection string does not parse")
+		return none(err.Error())
 	}
 	if cfg.ConnectTimeout <= 0 || cfg.ConnectTimeout > 10*time.Second {
 		cfg.ConnectTimeout = 10 * time.Second
@@ -1047,7 +1044,7 @@ func (m *masker) readRepository(ctx context.Context, dsn string, maxErr int) rep
 	cfg.RuntimeParams["statement_timeout"] = "10000"
 	cfg.RuntimeParams["lock_timeout"] = "2000"
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, err := pgx.ConnectConfig(cctx, cfg)
+	conn, err := pgdsn.Connect(cctx, cfg)
 	cancel()
 	if err != nil {
 		return none("no connection: " + oneLine(m.text(err.Error()), 600))

@@ -55,6 +55,7 @@
 #  through TLS, the page's look (looked at by hand against pgbouncer-pages.md's console reads), PostgreSQL 13 (0081 is
 #  migrated there by hand: the CI matrix's lowest version).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
@@ -91,8 +92,8 @@ psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB" -c "cre
 psql "$ADMIN_DSN dbname=$MDB" -XAtq -v ON_ERROR_STOP=1 -c "create table public.pgv_pool_t (id int primary key, v int)" \
   -c "insert into public.pgv_pool_t values (1, 0)" -c "grant select, update on public.pgv_pool_t to $APP" \
   -c "grant connect on database $MDB to $APP" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export SBX_DSN="$ADMIN_DSN dbname=$MDB user=$MON password=$MONPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$MON" "password=$MONPW")"
 export PGB_DSN="host=127.0.0.1 port=$PGBPORT dbname=pgbouncer user=$STATSU password=$STATSPW sslmode=disable"
 POOLED="host=127.0.0.1 port=$PGBPORT dbname=$MDB user=$APP password=$APPPW sslmode=disable"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }

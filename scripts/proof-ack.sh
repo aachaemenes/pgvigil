@@ -59,6 +59,7 @@
 #     every row with ui_user the proof user and client 127.0.0.1, or the demo seed's (demo, client 'demo seed'); every acks
 #     row has created_by the proof user or demo.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 BIN=$(realpath "${PGVIGIL_BIN:-bin/pgvigil}")
@@ -88,7 +89,7 @@ freeport() {   # free on 127.0.0.1 and [::1] both
 }
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$WORK/none.yaml"
 "$BIN" migrate -config "$WORK/none.yaml" >/dev/null 2>&1 || fail "migrate"

@@ -58,6 +58,7 @@
 #      retention_days >= 1, latest_restorable_time within a day) and at least one automated snapshot row; not run
 #      without LAB=1 (the lab's session is its owner's `aws login`).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 TMP=$(mktemp -d)
@@ -77,7 +78,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO_DB" >/dev/null
 CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 echo "--- A. the archiver on a throwaway cluster (port $PORT)"

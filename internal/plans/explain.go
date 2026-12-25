@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
 
@@ -31,9 +32,9 @@ func Connect(ctx context.Context, dsn string, sec *secrets.Ref, datname, app str
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("no login for this instance on this server: its dsn is empty")
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the dsn")
 	if err != nil {
-		return nil, errors.New("the dsn does not parse")
+		return nil, err
 	}
 	if err := secrets.FillPG(ctx, cfg, dsn, sec); err != nil {
 		return nil, err
@@ -50,7 +51,7 @@ func Connect(ctx context.Context, dsn string, sec *secrets.Ref, datname, app str
 	rp["lock_timeout"] = "1000"
 	rp["default_transaction_read_only"] = "on"
 	rp["idle_in_transaction_session_timeout"] = strconv.FormatInt(timeout.Milliseconds()+5000, 10)
-	return pgx.ConnectConfig(ctx, cfg)
+	return pgdsn.Connect(ctx, cfg)
 }
 
 // RepoSecretsCols are three columns on the SESSION user for a run in a database that is a pgvigil repository (one
@@ -82,6 +83,9 @@ const SuperMemberCol = `EXISTS (SELECT 1 FROM pg_roles s WHERE s.rolsuper AND s.
 // check, when set, is asked inside the read-only transaction before anything is planned (serve passes its pgRefusal:
 // a login whose session user reaches past a read - a superuser, the server-file roles, pgvigil_auth, pgvigil_collector,
 // CREATE on a pgvigil schema - is refused; the planner folds STABLE functions, so a planned statement can call them).
+// The check is pgvigil's own read: it runs under pgdsn.InstancePath for the transaction alone (PinLocal), so no name in
+// it resolves to an object another role made in a schema on the database's or the login's path; the statement is then
+// prepared and planned under the login's own path again (LoginPathLocal), as the application resolves it.
 func Explain(ctx context.Context, dsn string, sec *secrets.Ref, datname, query string, check func(context.Context, pgx.Tx) (string, error)) (Row, error) {
 	query = strings.TrimSpace(query)
 	query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
@@ -104,6 +108,10 @@ func Explain(ctx context.Context, dsn string, sec *secrets.Ref, datname, query s
 		return Row{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	login, err := pgdsn.PinLocal(ctx, tx)
+	if err != nil {
+		return Row{}, err
+	}
 	if check != nil {
 		why, err := check(ctx, tx)
 		if err != nil {
@@ -112,6 +120,9 @@ func Explain(ctx context.Context, dsn string, sec *secrets.Ref, datname, query s
 		if why != "" {
 			return Row{}, errors.New(why)
 		}
+	}
+	if err := pgdsn.LoginPathLocal(ctx, tx, login); err != nil {
+		return Row{}, err
 	}
 
 	var plan string

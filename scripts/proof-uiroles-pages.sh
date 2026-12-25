@@ -42,6 +42,7 @@
 #     fleet-wide or open-ended mute needs the admin role: ..."}; its end ... 168.0167 h ...' lines; with the dialogs'
 #     7 days 10 minutes short: two 'ok   week: ... 200 {..."outcome":"done"...}; its end ... 167.85 h ...' lines.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 BIN=$(realpath "${PGVIGIL_BIN:-bin/pgvigil}")
@@ -71,7 +72,7 @@ freeport() {
 }
 echo "== the machine's load at the start: $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo unknown)"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || die "create database $DB"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 CFG=$WORK/none.yaml
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" > "$WORK/migrate.log" 2>&1 || die "migrate: $(tail -3 "$WORK/migrate.log")"

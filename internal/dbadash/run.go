@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // Store writes reads into the pgvigil repository through 0052's import functions (the collector's door).
@@ -23,19 +24,15 @@ func OpenStore(ctx context.Context, repoDSN string) (*Store, error) {
 	if strings.TrimSpace(repoDSN) == "" {
 		return nil, fmt.Errorf("repository dsn is empty")
 	}
-	cfg, err := pgxpool.ParseConfig(repoDSN)
+	cfg, err := pgdsn.ParsePool(repoDSN, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
 	cfg.MaxConns = 2
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-dbadash"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	return &Store{pool: pool}, nil
 }

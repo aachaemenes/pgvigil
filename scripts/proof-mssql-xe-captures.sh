@@ -130,6 +130,7 @@
 #     reason (off > 0, offBad 0, no live Save), signed in live Save buttons; xc_lost's Deadlocks and Blocked reports
 #     tabs show the 'events lost' line.
 set -u
+. "$(dirname "$0")/dsn.sh"
 PARTS=${PGVIGIL_PARTS:-MABCDEFGS}
 has() { case "$PARTS" in *"$1"*) return 0 ;; esac; return 1; }
 SUF=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -186,7 +187,7 @@ echo "server: $(sq "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(40)
 printf "CREATE LOGIN xc_mon WITH PASSWORD = '%s', CHECK_POLICY = OFF; GRANT VIEW SERVER STATE TO xc_mon; GRANT VIEW ANY DEFINITION TO xc_mon;
 CREATE LOGIN trend_a WITH PASSWORD = '%s', CHECK_POLICY = OFF; CREATE LOGIN trend_b WITH PASSWORD = '%s', CHECK_POLICY = OFF;" "$LPW" "$LPW" "$LPW" | sqs >/dev/null || die "the logins"
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" || die "the repository database"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 export XC_DSN="sqlserver://xc_mon:$LPW@127.0.0.1:$PORT?database=master&encrypt=true&TrustServerCertificate=true"
 CFG=$TMPD/pgvigil.yaml
 # xc_lost is never collected: part S gives it state rows of its own (the loss line)

@@ -28,6 +28,7 @@
 # The partition guards are in 0300's purge() and 0139's job_stats_hourly_purge() (0300's purge() calls it);
 # a tree from before 0300 has purge()'s unguarded (0190's purge()).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 DB=pgvigil_proof_purge_$RANDOM
@@ -36,7 +37,7 @@ cleanup() { rm -f "$CFG"; psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "dr
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 m0=$(q "select to_char(now() at time zone 'utc', 'YYYYMM')")

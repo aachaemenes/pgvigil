@@ -32,6 +32,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // DemoDoor opens the demo's write door (Options.DemoDoor): the demo's own repository login, the instances this
@@ -365,9 +367,9 @@ func newDemoDoor(ctx context.Context, s *Server, o *DemoDoor) (*demoDoor, error)
 	if strings.TrimSpace(o.Prefix) == "" {
 		return nil, errors.New("demo door: the demo's name prefix is empty")
 	}
-	pc, err := pgxpool.ParseConfig(o.DSN)
+	pc, err := pgdsn.ParsePool(o.DSN, "the demo door's dsn")
 	if err != nil {
-		return nil, fmt.Errorf("demo door dsn: %w", err)
+		return nil, fmt.Errorf("demo door: %w", err)
 	}
 	pc.ConnConfig.ConnectTimeout = 10 * time.Second
 	rp := pc.ConnConfig.RuntimeParams
@@ -375,14 +377,10 @@ func newDemoDoor(ctx context.Context, s *Server, o *DemoDoor) (*demoDoor, error)
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "2000"
 	pc.MaxConns = 2
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	// pgdsn.NewPool tries the pool at once, so a login that cannot connect (a role at its connection limit, a server
+	// gone) fails the open - never a demo that starts with its buttons on and every click answering 500
+	pool, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
-		return nil, fmt.Errorf("demo door: %w", err)
-	}
-	// the pool is made without a connect: it is tried now, so a login that cannot connect (a role at its connection
-	// limit, a server gone) fails the open - never a demo that starts with its buttons on and every click answering 500
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, fmt.Errorf("demo door: its login cannot connect: %w", err)
 	}
 	d := &demoDoor{pool: pool, ids: map[int]bool{}, prefix: o.Prefix, look: pgDoorLookup{s.pool}}

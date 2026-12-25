@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	mssqldb "github.com/microsoft/go-mssqldb"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // community_exec.go: one community tool run, shared by serve's direct path and the request queue (task CQ, 486).
@@ -37,9 +39,9 @@ func communityExec(ctx context.Context, t *communityTool, in *communityBody, nam
 			run.finish(t0, nil, no.Why, nil)
 			break
 		}
-		cfg, err := pgx.ParseConfig(dsn)
+		cfg, err := pgdsn.Parse(dsn, "the monitoring dsn")
 		if err != nil {
-			run.finish(t0, nil, "", errors.New("the monitoring dsn does not parse"))
+			run.finish(t0, nil, "", err)
 			break
 		}
 		// a database other than the login's own: the same login on that database

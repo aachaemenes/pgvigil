@@ -135,22 +135,9 @@ SET LOCK_TIMEOUT 2000;
 SET DEADLOCK_PRIORITY LOW;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;`
 
-// withAppName names the session "pgvigil" on the SQL Server side unless the dsn names one.
+// withAppName names the session "pgvigil" on the SQL Server side unless the dsn names one, as the driver reads its keys.
 func withAppName(dsn string) string {
-	l := strings.ToLower(dsn)
-	if strings.Contains(l, "app name") || strings.Contains(l, "app+name") || strings.Contains(l, "app%20name") || strings.Contains(l, "application name") {
-		return dsn
-	}
-	if strings.HasPrefix(l, "sqlserver://") {
-		if strings.Contains(dsn, "?") {
-			return dsn + "&app+name=pgvigil"
-		}
-		return dsn + "?app+name=pgvigil"
-	}
-	if strings.HasPrefix(l, "odbc:") {
-		return dsn
-	}
-	return strings.TrimRight(dsn, "; ") + ";app name=pgvigil"
+	return mssqlopen.WithAppName(dsn, "pgvigil")
 }
 
 // deadlineDialer is the SQL Server connector's dialer (task 201 DONE-2 N10 and N8). While the connect is
@@ -170,6 +157,7 @@ type deadlineDialer struct {
 	mu        sync.Mutex
 	until     time.Time
 	keepAlive time.Duration
+	dsn       string // the instance's string: withNetwork's words are the opener's for it (mssqlopen.NetErrorFor)
 	conns     []*watchedConn
 	lastAddr  string // the address of the TCP connection it opened last, whatever its deadline (B24h-1's probe target)
 	netErr    error
@@ -336,29 +324,55 @@ func connectTook(elapsed, held time.Duration) time.Duration {
 
 // withNetwork joins the network error a connection recorded during the connect to the driver's error when the driver
 // dropped it - an error with no SQL Server error number that NoAnswer does not read as unanswered (the Browser's "no
-// instance matching ...", a TLS handshake's '%v'). Never on a cancel.
+// instance matching ...", a TLS handshake's '%v'). Never on a cancel. The network error is joined in the opener's own
+// words for the string (mssqlopen.NetErrorFor): its own text names the address and the port the connect went to, and
+// the host the words name is the string's only where it cannot be a password's text - in the key=value and ODBC forms
+// a password written with a ';' as it is can end in server= or failover partner= and its own text.
 func (d *deadlineDialer) withNetwork(ctx context.Context, err error) error {
 	var num interface{ SQLErrorNumber() int32 }
 	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.As(err, &num) || collect.NoAnswer(err) {
 		return err
 	}
 	d.mu.Lock()
-	ne := d.netErr
+	ne, dsn := d.netErr, d.dsn
 	d.mu.Unlock()
 	if ne == nil {
 		return err
 	}
-	return fmt.Errorf("%w (the network: %w)", err, ne)
+	return fmt.Errorf("%w (the network: %w)", err, mssqlopen.NetErrorFor(dsn, ne))
 }
 
 // recordTarget records an instance's dial target on the beat (collect.InstanceTarget; a test replaces it).
 var recordTarget = collect.InstanceTarget
 
+// recordProbe records whether the address an instance's connection opens to may be filed for the probe
+// (collect.InstanceProbe; a test replaces it).
+var recordProbe = collect.InstanceProbe
+
 // msTarget is a SQL Server DSN's dial target (task 201 DONE-2 N8): 'mssql:<host>[\<instance>]:<port>', lower-cased -
 // the port the driver dials: a port given (the instance name is then moot), else 1433 with no instance name, else 0
-// with the instance name (the SQL Server Browser resolves it). One server, one target.
-func msTarget(p msdsn.Config) string {
-	t := "mssql:" + strings.ToLower(p.Host)
+// with the instance name (the SQL Server Browser resolves it). One server, one target. The target is stored for every
+// reader of the store, so a port a password's text can have given - a port key after the password key in dsn, the
+// string as written (mssqlopen.PortShown) - is written as 0: 'mssql:<host>[\<instance>]:0', the shape every reader
+// of a target cuts its host from (probe.go targetHost, collector_target_host), and two servers on one host whose ports
+// stand only after their passwords share that one target. A host a password's text can have given (mssqlopen.HostShown
+// gives none: a server key after the password key, a URL cut early by an '@' past its authority) is not written at
+// all: the target is the name-form, the engine and the instance's own name (collect.NameTarget), and
+// two instances on one host whose servers stand only after their passwords do not share a target. The same holds for an
+// instance name that holds '=', ';', a quote or a space (config.HostHoldsKeyText): the driver cuts the server value at
+// its '\', so with the ';' left out before the password the password's pair is read as the instance name.
+func msTarget(p msdsn.Config, dsn, instance string) string {
+	host := mssqlopen.HostShown(dsn, p.Host)
+	if host == "" || config.HostHoldsKeyText(p.Instance) {
+		return collect.NameTarget("mssql", instance)
+	}
+	t := "mssql:" + strings.ToLower(host)
+	if p.Port != 0 && !mssqlopen.PortShown(dsn) {
+		if p.Instance != "" {
+			return t + "\\" + strings.ToLower(p.Instance) + ":0"
+		}
+		return t + ":0"
+	}
 	switch {
 	case p.Port != 0:
 		return t + ":" + fmt.Sprint(p.Port)
@@ -380,7 +394,8 @@ func Connect(ctx context.Context, in config.Instance) (*sql.DB, *sql.Conn, error
 	dl := &deadlineDialer{keepAlive: 30 * time.Second}
 	var target string
 	if p, perr := msdsn.Parse(withAppName(dsn)); perr == nil {
-		target = msTarget(p)
+		target = msTarget(p, dsn, in.Name)
+		dl.dsn = dsn
 		if p.KeepAlive != 0 {
 			dl.keepAlive = p.KeepAlive
 		}
@@ -402,7 +417,10 @@ func Connect(ctx context.Context, in config.Instance) (*sql.DB, *sql.Conn, error
 		// recorded, so the attempt it counts never stands for its server in collector_server_down_at
 		return nil, nil, collect.InstanceConnect(in.Name, fmt.Errorf("connect %s: dsn: %w", in.Name, err))
 	}
-	recordTarget(in.Name, target) // task 201 DONE-2 N8: the dial target on the beat, once the string opens
+	recordTarget(in.Name, target) // the dial target on the beat, once the string opens
+	// the probe files the address the connection opens to only where neither its port nor a failover partner can be a
+	// password's text
+	recordProbe(in.Name, mssqlopen.PortShown(dsn) && mssqlopen.PartnerShown(dsn))
 	db.SetMaxOpenConns(1)
 	t0 := time.Now()
 	conn, err := db.Conn(ctx)

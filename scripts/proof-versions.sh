@@ -49,12 +49,13 @@
 #   with 'true'. B's seed lands after the first collect's real read, so the import rightly records it as a downgrade
 #   (<server_version> -> 18.2, applied at the seeded start) before the patch row; B expects both rows]
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_verproof_$SUF; T1=pgvigil_ver1_$SUF; T2=pgvigil_ver2_$SUF; MON=pgvigil_vermon_$SUF; MONPW=p$RANDOM$RANDOM
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp); CHK=scripts/tmp-proof-versions-$SUF
 cleanup() {
   rm -f "$CFG"; rm -rf "$CHK"
@@ -66,7 +67,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for d in "$REPO_DB" "$T1"; do psql "$ADMIN_DSN" -XAtq -c "create database $d" >/dev/null; done
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 

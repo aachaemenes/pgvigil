@@ -36,6 +36,7 @@
 #  database at fleet scope -> 400 'one instance'; R5 a minute bucket across instances -> 400.
 #  Red before the compiler: POST /api/compose/run answers 405 (no route).
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 SUF=$RANDOM; REPO=pgvigil_compose_$SUF; UU=cu$SUF; UPW=c$RANDOM$RANDOM$RANDOM
@@ -58,7 +59,7 @@ fi
 BIN=$WORK/pgvigil
 go build -o "$BIN" ./cmd/pgvigil || fail "go build"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || fail "create database"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$WORK/cfg.yaml"; CFG=$WORK/cfg.yaml
 "$BIN" migrate -config "$CFG" > "$WORK/migrate.out" 2>&1 || { tail -5 "$WORK/migrate.out" >&2; fail "migrate"; }
