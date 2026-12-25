@@ -262,6 +262,8 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 		_ = r.LogCollection(ctx, instanceID, name, start, time.Since(start), "skipped", why)
 		return Result{Duration: time.Since(start), Note: " (skipped: " + why + ")"}
 	}
+	// the reads that fall back from a failed password mask count their rows here; the collection's note names them
+	ctx, notRead := withNotRead(ctx)
 	// a collection imported in parts (the schema collection: one call per database, under jsonb's 256 MB limit)
 	if br, ok := c.(BatchRunner); ok {
 		return runBatched(ctx, log, r, in, name, br, conn, info, instanceID, start)
@@ -346,6 +348,7 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 			break
 		}
 	}
+	status, note = notRead.mark(status, note)
 	_ = r.LogCollection(ctx, instanceID, name, start, d, status, note)
 	log.Debug("collected", "instance", in.Name, "collection", name, "rows", len(rows), "ms", d.Milliseconds())
 	return Result{Rows: len(rows), Duration: d, Outcome: partialOutcome(status), Import: imp.Import, Imported: imp.Imported}

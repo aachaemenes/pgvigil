@@ -246,20 +246,23 @@ SELECT (SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oi
        (SELECT count(*) FROM pg_event_trigger e
          WHERE e.evtname IN ('pgvigil_ddl_end', 'pgvigil_ddl_drop') AND e.evtenabled <> 'D')::int AS triggers`
 
-// schemaDDLReadSQL reads one page of the log: the first page from the cursor less one hour (a transaction that
+// schemaDDLReadSQLFor reads one page of the log: the first page from the cursor less one hour (a transaction that
 // commits late keeps its earlier clock_timestamp; the import keeps a row once), or the last day on the first read;
 // each next page after the last row read ($2, $3: logged_at, log_id). %s is the table as regclass prints it (quoted by
-// the server), %d the page size.
-const schemaDDLReadSQL = `
+// the server), %d the page size. The statement column is made by textCol: the password mask (maskSQL), as every statement
+// text the collector reads, or notReadSQL for its fallback (maskfallback.go).
+func schemaDDLReadSQLFor(textCol func(string) string) string {
+	return `
 SELECT 'ddl' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = current_database()) AS dbid,
        current_database()::text AS datname, log_id::bigint AS log_id, logged_at, event::text AS event,
        command_tag::text AS command_tag, object_type::text AS object_type, schema_name::text AS schema_name,
-       object_identity::text AS object_identity, role_name::text AS role_name, statement::text AS statement
+       object_identity::text AS object_identity, role_name::text AS role_name, ` + textCol("statement::text") + ` AS statement
   FROM %s
  WHERE ($2::timestamptz IS NULL AND logged_at > coalesce($1::timestamptz - interval '1 hour', now() - interval '1 day'))
     OR ($2::timestamptz IS NOT NULL AND (logged_at, log_id) > ($2::timestamptz, $3::bigint))
  ORDER BY logged_at, log_id
  LIMIT %d`
+}
 
 // SchemaDDLLogSQL is the opt-in event trigger, printed by 'pgvigil roles' for the server's DBA (commented out). It is
 // installed per database, as a superuser (only a superuser creates an event trigger), in one transaction: the guard at
@@ -408,6 +411,7 @@ func runBatched(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.I
 		return res
 	}
 	d := time.Since(start)
+	status, note = notReadFrom(ctx).mark(status, note) // the DDL log's fallback rows (maskfallback.go)
 	_ = r.LogCollectionStage(ctx, instanceID, name, start, d, status, LeadNote(importErr, note), stage)
 	log.Debug("collected", "instance", in.Name, "collection", name, "rows", n, "imports", parts, "ms", d.Milliseconds())
 	return Result{Rows: n, Duration: d, Outcome: partialOutcome(status), Import: imp.Import, Imported: imp.Imported}
@@ -666,15 +670,12 @@ func schemaDDL(ctx context.Context, conn *pgx.Conn, since *time.Time) (rows []Ro
 	}
 	maxRows := schemaEnvInt("PGVIGIL_SCHEMA_DDL_MAX", schemaDDLMax)
 	pageRows := min(schemaDDLPage, maxRows)
-	q := fmt.Sprintf(schemaDDLReadSQL, *tbl, pageRows)
+	q := fmt.Sprintf(schemaDDLReadSQLFor(maskSQL), *tbl, pageRows)
+	qNotRead := fmt.Sprintf(schemaDDLReadSQLFor(notReadSQL), *tbl, pageRows) // the fallback (maskfallback.go)
 	var afterAt *time.Time
 	var afterID *int64
 	for {
-		r, err := conn.Query(ctx, q, since, afterAt, afterID)
-		if err != nil {
-			return rows, status, *tbl, "read " + *tbl + ": " + err.Error()
-		}
-		page, err := rowsToMaps(r)
+		page, err := readMasked(ctx, conn, "the DDL log", q, qNotRead, since, afterAt, afterID)
 		if err != nil {
 			return rows, status, *tbl, "read " + *tbl + ": " + err.Error()
 		}
@@ -733,11 +734,9 @@ func schemaFinish(objs []Row) { schemaFinishMode(objs, "none") }
 // payload cap falls back to (schemaHashesOnly); it never reaches the import (schemaDropHashed).
 const schemaHashedKey = "hashed_definition"
 
-// maskBody masks what may be a password in a function's body: maskText's two rules, without the statements cap.
-func maskBody(s string) string {
-	s = maskPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
-	return maskConnRE.ReplaceAllString(s, "${1}=<masked>")
-}
+// maskBody masks what may be a password or a key in a function's body, each value to its own end, so the code around it
+// stays (maskPlanText: no rule of it cuts a text). A body that names a password is withheld whole before it.
+func maskBody(s string) string { return maskPlanText(s) }
 
 // schemaFinishMode turns each object row into its stored shape (task A26): the hashed form is the
 // definition with its body's hash at the end ('body sha256:<16 hex>'), and the hash of kind, hashed form, owner and

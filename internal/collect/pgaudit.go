@@ -568,7 +568,7 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 		a.counts[k]++
 		return
 	}
-	key := e.Key
+	key := maskPasswordsWhole(e.Key) // no stored key is a digest of a password
 	if a.plainKey {
 		// no hash of the entry's text: its session, time and place in the session name it
 		key = fmt.Sprintf("%d|%d|%d|%d|%s|%s", e.At.UnixMicro(), e.PID, e.StatementID, e.SubstatementID, class, e.Command)
@@ -585,10 +585,10 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 		row["row_count"] = e.Rows
 	}
 	if a.keepText {
-		row["statement"] = nilIfEmpty(maskText(e.Statement))
+		row["statement"] = nilIfEmpty(capStatement(maskLogText(e.Statement)))
 	}
 	if a.keepParams {
-		row["parameters"] = nilIfEmpty(maskText(e.Parameters))
+		row["parameters"] = nilIfEmpty(capStatement(maskLogText(e.Parameters)))
 	}
 	a.events = append(a.events, row)
 }

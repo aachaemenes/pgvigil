@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -268,10 +269,10 @@ func (ds *doorSet) queryText(name string) string {
 	return ds.DefaultQT
 }
 
-// storePlan writes a plan row through the door's repository login, after the instance's query-text policy, and
-// returns its plan_id (0 when the policy keeps no plan).
+// storePlan writes a plan row through the door's repository login, after the stored plans' masks (collect.PlanToStore:
+// the instance's query-text policy, the credential mask), and returns its plan_id (0 when the policy keeps no plan).
 func (a *Actions) storePlan(ctx context.Context, ds *doorSet, instanceID int, name string, row plans.Row) (int64, string, error) {
-	if !collect.MaskPlan(&row, ds.queryText(name)) {
+	if !collect.PlanToStore(&row, ds.queryText(name)) {
 		return 0, "the instance's query_text policy is none: the plan was not stored", nil
 	}
 	payload, err := json.Marshal([]plans.Row{row})
@@ -284,6 +285,24 @@ func (a *Actions) storePlan(ctx context.Context, ds *doorSet, instanceID int, na
 	var id int64
 	err = a.s.pool.QueryRow(ctx, `SELECT plan_id FROM pgvigil.plans WHERE instance_id = $1 AND plan_key = $2`, instanceID, row.PlanKey).Scan(&id)
 	return id, "", err
+}
+
+// logExplain is serve's log line of an on-demand EXPLAIN: its error as collect.AuditDetail keeps it beside the statement
+// the operator typed, nil when the plan was made. The reply still carries the message as the server gave it.
+func logExplain(log *slog.Logger, name, datname, user, statement string, err error) {
+	var words any
+	if err != nil {
+		words = collect.AuditDetail(statement, err.Error())
+	}
+	log.Info("plans: explain", "instance", name, "datname", datname, "user", user, "err", words)
+}
+
+// explainAudited is an EXPLAIN ANALYZE attempt's audit row and the detail serve's log lines print: the statement and
+// the outcome's words under the stored texts' masks (collect.AuditStatement, collect.AuditDetail).
+func explainAudited(at time.Time, req actions.ExplainRequest, res actions.Result, mode string) (actions.ExplainLogRow, string) {
+	res.Detail = collect.AuditDetail(req.Statement, res.Detail)
+	req.Statement = collect.AuditStatement(req.Statement, mode)
+	return actions.ExplainRow(at, req, res), res.Detail
 }
 
 // Explain is POST /api/plans/explain: the plan without execution, through the monitoring login.
@@ -300,7 +319,7 @@ func (a *Actions) Explain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), plans.ExplainTimeout+20*time.Second)
 	defer cancel()
 	row, err := plans.Explain(ctx, ds.PG[name].Monitor, ds.PG[name].Secret, in.Datname, in.Statement, pgRefusal)
-	a.s.log.Info("plans: explain", "instance", name, "datname", in.Datname, "user", user, "err", err)
+	logExplain(a.s.log, name, in.Datname, user, in.Statement, err)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -341,18 +360,17 @@ func (a *Actions) ExplainAnalyze(w http.ResponseWriter, r *http.Request) {
 		res, row = actions.ExplainAnalyze(ctx, ds.PG[name], ds.Gates[name], req)
 	}
 	at := time.Now()
-	audited := req
-	audited.Statement = collect.PolicyText(req.Statement, ds.queryText(name)) // the audit follows the query-text policy
-	payload, err := json.Marshal([]actions.ExplainLogRow{actions.ExplainRow(at, audited, res)})
+	audited, logged := explainAudited(at, req, res, ds.queryText(name))
+	payload, err := json.Marshal([]actions.ExplainLogRow{audited})
 	if err == nil {
 		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload))
 	}
 	if err != nil {
-		a.s.log.Error("plans: the EXPLAIN ANALYZE audit row was not written", "instance", name, "user", user, "outcome", res.Outcome, "detail", res.Detail, "err", err)
+		a.s.log.Error("plans: the EXPLAIN ANALYZE audit row was not written", "instance", name, "user", user, "outcome", res.Outcome, "detail", logged, "err", err)
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v", res.Outcome, res.Detail, err))
 		return
 	}
-	a.s.log.Info("plans: explain analyze", "instance", name, "datname", in.Datname, "user", user, "outcome", res.Outcome, "detail", res.Detail)
+	a.s.log.Info("plans: explain analyze", "instance", name, "datname", in.Datname, "user", user, "outcome", res.Outcome, "detail", logged)
 	out := map[string]any{"outcome": string(res.Outcome), "detail": res.Detail}
 	code := http.StatusOK
 	switch res.Outcome {

@@ -36,17 +36,23 @@ var credentialKeys = []string{"query", "statement", "detail", "shape", "message"
 //     text the server or a text cap cut before it;
 //   - every string literal of a call of a function that takes a key, a passphrase or a password: pgcrypto's pgp_sym_*,
 //     pgp_pub_decrypt*, encrypt*, decrypt*, hmac and crypt; SQL Server's ENCRYPTBYPASSPHRASE, DECRYPTBYPASSPHRASE,
-//     DECRYPTBYCERT, DECRYPTBYASYMKEY, DECRYPTBYKEYAUTOCERT, DECRYPTBYKEYAUTOASYMKEY, SIGNBYCERT, SIGNBYASYMKEY;
-//     and every literal of a positional EXEC of sp_addlogin, sp_password, sp_addlinkedsrvlogin, sp_addapprole,
-//     sp_approlepassword, sp_setapprole up to the statement's end (a call by name is the keyword rule's);
+//     DECRYPTBYCERT, DECRYPTBYASYMKEY, DECRYPTBYKEYAUTOCERT, DECRYPTBYKEYAUTOASYMKEY, SIGNBYCERT, SIGNBYASYMKEY,
+//     CERTPRIVATEKEY, PWDCOMPARE, PWDENCRYPT;
+//     and every literal, in single or in double quotes, of a positional EXEC of sp_addlogin, sp_password,
+//     sp_addlinkedsrvlogin, sp_addapprole, sp_approlepassword, sp_setapprole up to the statement's end, and from the
+//     password's own argument on of sp_change_users_login, sp_control_dbmasterkey_password and
+//     sp_xp_cmdshell_proxy_account (a call by name is the keyword rule's; sp_password's @old and @new are masked here);
+//   - the password of OPENROWSET('provider', 'datasource'; 'user'; 'password', ...);
 //   - the value after PASSWORD =, SECRET =, KEY_SOURCE =, IDENTITY_VALUE =, IDENTIFIED BY, a password-named T-SQL
 //     parameter (@rmtpassword = N'...') and PostgreSQL's PASSWORD '...' after ROLE / USER / GROUP / WITH /
-//     ENCRYPTED / UNENCRYPTED, when it is a literal or a 0x value;
+//     ENCRYPTED / UNENCRYPTED, when it is a literal or a 0x value (a comment, or ODBC's { encrypt, may stand before it);
 //   - key = value, key: value or key => value where the key holds password, passwd, pwd, secret, passfile or sslkey
 //     (a connection string, libpq's keywords, SQLCMDPASSWORD with or without spaces, a named argument p_password =>);
+//     in a string of name=value pairs parted by ';' the value runs to the next ';', blanks included, and into the
+//     literals joined to it by +, || or CONCAT (semicolonValue, joinedPieces);
 //   - the password of a URI's user:password@;
-//   - a command line's -P inside a sqlcmd, bcp, osql or isql command (the value bare, quoted or in T-SQL's doubled
-//     quotes), -Password, -pw and -pwd; ConvertTo-SecureString's string; net use's password; dtexec's /DE and /Decrypt.
+//   - a command line's -P inside a sqlcmd, bcp, osql or isql command, /P inside a sqlcmd, osql or isql one (the value
+//     bare, quoted or in T-SQL's doubled quotes), -Password, -pw and -pwd; ConvertTo-SecureString's string; net use's password; dtexec's /DE and /Decrypt.
 //
 // An XML document (a SQL Server showplan, an Extended Events deadlock graph or blocked process report) is masked by
 // MaskXML, value by value, so it stays XML; it also masks a plan's compiled and runtime value of a password-named @
@@ -59,15 +65,14 @@ var credentialKeys = []string{"query", "statement", "detail", "shape", "message"
 // full and is gone under normalized and none. Idempotent: a second pass changes nothing.
 var (
 	maskKeyBlockRE = regexp.MustCompile(`(?s)-----BEGIN (?:PGP PRIVATE KEY BLOCK|[A-Z0-9 ]*PRIVATE KEY)-----.*?(?:-----END (?:PGP PRIVATE KEY BLOCK|[A-Z0-9 ]*PRIVATE KEY)-----|\z)`)
-	maskFuncRE     = regexp.MustCompile(`(?i)\b(?:pgp_sym_encrypt(?:_bytea)?|pgp_sym_decrypt(?:_bytea)?|pgp_pub_decrypt(?:_bytea)?|encrypt(?:_iv)?|decrypt(?:_iv)?|hmac|crypt|encryptbypassphrase|decryptbypassphrase|decryptbycert|decryptbyasymkey|decryptbykeyautocert|decryptbykeyautoasymkey|signbycert|signbyasymkey)\s*\(`)
-	maskNamedArgRE = regexp.MustCompile(`@\w+\s*=`)
-	maskProcRE     = regexp.MustCompile(`(?i)\b(?:sp_addlogin|sp_password|sp_addlinkedsrvlogin|sp_addapprole|sp_approlepassword|sp_setapprole)\b`)
+	maskFuncRE     = regexp.MustCompile(`(?i)\b(?:pgp_sym_encrypt(?:_bytea)?|pgp_sym_decrypt(?:_bytea)?|pgp_pub_decrypt(?:_bytea)?|encrypt(?:_iv)?|decrypt(?:_iv)?|hmac|crypt|encryptbypassphrase|decryptbypassphrase|decryptbycert|decryptbyasymkey|decryptbykeyautocert|decryptbykeyautoasymkey|signbycert|signbyasymkey|certprivatekey|pwdcompare|pwdencrypt)\s*\(`)
 	maskKeywordRE  = regexp.MustCompile(`(?i)(?:\bPASSWORD\b\s*(=\s*)?|\bSECRET\s*=\s*|\bKEY_SOURCE\s*=\s*|\bIDENTITY_VALUE\s*=\s*|\bIDENTIFIED\s+BY\s+|@\w*(?:password|passwd|pwd|secret)\w*\s*=\s*)`)
 	maskRoleCtxRE  = regexp.MustCompile(`(?i)\b(?:ROLE|USER|GROUP|WITH|ENCRYPTED|UNENCRYPTED)\s+(?:(?:"[^"]*"|[^\s'"]+)\s+)?$`)
 	maskPairRE     = regexp.MustCompile(`(?i)\b\w*(?:password|passwd|pwd|secret|passfile|sslkey)\w*\s*(=>|=|:)\s*`)
 	maskURIRE2     = regexp.MustCompile(`(://[^:/@\s'"]+:)([^@\s/'"]+)(@)`)
-	maskArgRE2     = regexp.MustCompile(`(?:^|[\s'"])((?i:-Password|-pwd|-pw)\b|-P)\s*`)
+	maskArgRE2     = regexp.MustCompile(`(?:^|[\s'"])((?i:-Password|-pwd|-pw)\b|[-/]P)\s*`)
 	maskCmdRE      = regexp.MustCompile(`(?i)\b(?:sqlcmd|bcp|osql|isql)\b`)
+	maskCmdSlashRE = regexp.MustCompile(`(?i)\b(?:sqlcmd|osql|isql)\b`)
 	maskSecureRE2  = regexp.MustCompile(`(?i)(ConvertTo-SecureString\s+(?:-String\s+)?)("[^"]*"|'[^']*'|\S+)`)
 	maskNetUseRE2  = regexp.MustCompile(`(?i)(\bnet\s+use\s+\S+\s+)([^/\s]\S*)`)
 	maskDtsRE2     = regexp.MustCompile(`(?i)(/(?:DE|Decrypt)\s+)("[^"]*"|\S+)`)
@@ -521,6 +526,9 @@ func innerValue(s string, p, stop int) (end int, doubled bool, ok bool) {
 	if p >= stop {
 		return p, false, false
 	}
+	if s[p]|0x20 == 'n' && strings.HasPrefix(s[p+1:stop], "''") {
+		return innerValue(s, p+1, stop) // N''...'': the prefix goes with the value
+	}
 	if strings.HasPrefix(s[p:stop], "''") {
 		for i := p + 2; i < stop; {
 			if strings.HasPrefix(s[i:stop], "''''") {
@@ -551,16 +559,29 @@ func innerValue(s string, p, stop int) (end int, doubled bool, ok bool) {
 		return stop, false, true
 	}
 	if s[p] == '"' { // a value in double quotes (an OLE DB connection string's Pwd="..."): to its closing quote, quotes included
-		if k := strings.IndexByte(s[p+1:stop], '"'); k >= 0 {
-			return p + 1 + k + 1, false, true
-		}
-		return stop, false, true
+		return dquoteEnd(s, p, stop), false, true
 	}
 	j := p
 	for j < stop && !strings.ContainsRune(valueStops, rune(s[j])) {
 		j++
 	}
 	return j, false, j > p
+}
+
+// dquoteEnd is the offset after the value in double quotes that opens at s[p] (a quote inside it doubled), or stop when
+// it never closes before it.
+func dquoteEnd(s string, p, stop int) int {
+	for i := p + 1; i < stop; i++ {
+		if s[i] != '"' {
+			continue
+		}
+		if i+1 < stop && s[i+1] == '"' {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return stop
 }
 
 // valueStops ends a bare value inside a literal (innerValue): a space, ; , ) " or a quote.
@@ -624,12 +645,11 @@ func maskLiteralsIn(s string, spans []litSpan, from, to int, eds []edit) []edit 
 	return eds
 }
 
-// maskCalls masks the literals of a key-taking function call (to its closing parenthesis, or the end) and of an EXEC
-// of a password-taking procedure (to the statement's end: a ; or a line break outside a literal, or the end).
+// maskCalls masks the literals of a key-taking function call (to its closing parenthesis, or the end), then SQL
+// Server's calls that take a password by position (textpolicy_tsql.go).
 func maskCalls(s string) string {
 	fl := maskFuncRE.FindAllStringIndex(s, -1)
-	pl := maskProcRE.FindAllStringIndex(s, -1)
-	if fl == nil && pl == nil {
+	if fl == nil && !maskProcRE.MatchString(s) && !maskRowsetRE.MatchString(s) {
 		return s
 	}
 	spans := literalSpans(s)
@@ -661,28 +681,8 @@ func maskCalls(s string) string {
 		}
 		eds = maskLiteralsIn(s, spans, open, j, eds)
 	}
-	for _, loc := range pl {
-		stop := len(s)
-		if l, in := enclosing(spans, loc[0]); in {
-			stop = closeAt(s, l)
-		}
-		end := loc[1]
-		for end < stop {
-			if e, ok := literalAtB(s, end); ok && !isInside(spans, loc[0]) {
-				end = e
-				continue
-			}
-			if s[end] == ';' || s[end] == '\n' {
-				break
-			}
-			end++
-		}
-		// a call by name (@loginame = ..., @passwd = ...) is the keyword rule's: only a positional call's literals are all masked
-		if maskNamedArgRE.MatchString(s[loc[1]:end]) {
-			continue
-		}
-		eds = maskLiteralsIn(s, spans, loc[1], end, eds)
-	}
+	eds = maskProcs(s, spans, eds)
+	eds = maskRowsets(s, spans, eds)
 	return apply(s, eds)
 }
 
@@ -705,9 +705,17 @@ func maskKeywordValues(s string) string {
 		byForm := strings.HasPrefix(word, "IDENTIFI")
 		if l, in := enclosing(spans, kw); in {
 			stop := closeAt(s, l)
-			end, doubled, ok := innerValue(s, at, stop)
+			if !bare {
+				at = skipToValue(s, at, stop)
+			}
+			end, doubled, ok := pairValue(s, at, stop)
 			if !ok || ((bare || byForm) && !doubled) {
 				continue
+			}
+			if !doubled && s[at] != '[' && s[at] != '"' {
+				if _, semi := semicolonValue(s, true, l.start, kw, at, stop); semi {
+					continue // the pair rule's: it reads the value to the next ';'
+				}
 			}
 			if bare && !maskRoleCtxRE.MatchString(s[l.start:kw]) {
 				continue
@@ -721,6 +729,9 @@ func maskKeywordValues(s string) string {
 		}
 		if bare && !maskRoleCtxRE.MatchString(s[max(0, kw-200):kw]) {
 			continue
+		}
+		if !bare {
+			at = skipToValue(s, at, len(s))
 		}
 		if e, ok := literalAtB(s, at); ok {
 			eds = append(eds, edit{at, e, "'" + masked + "'"})
@@ -756,22 +767,30 @@ func maskPairs(s string) string {
 		}
 		var end int
 		var with string
+		equals := s[loc[2]:loc[3]] == "="
 		if l, in := enclosing(spans, loc[0]); in {
-			e, doubled, ok := innerValue(s, at, closeAt(s, l))
-			if !ok {
-				continue
-			}
+			stop := closeAt(s, l)
+			at = skipToValue(s, at, stop)
+			e, doubled, ok := pairValue(s, at, stop)
 			end, with = e, masked
 			if doubled {
 				with = "''" + masked + "''"
+			} else if equals && (at >= stop || s[at] != '"') {
+				if v, semi := semicolonValue(s, true, l.start, loc[0], at, stop); semi && v > end {
+					end, ok = v, true
+				}
+			}
+			if equals && !doubled && l.end > stop && strings.TrimSpace(s[end:stop]) == "" {
+				eds = joinedPieces(s, l, !ok, eds)
+			}
+			if !ok {
+				continue
 			}
 		} else {
+			at = skipToValue(s, at, len(s))
 			switch {
 			case at < len(s) && s[at] == '"':
-				end = len(s)
-				if k := strings.IndexByte(s[at+1:], '"'); k >= 0 {
-					end = at + 1 + k + 1
-				}
+				end = dquoteEnd(s, at, len(s))
 				with = masked
 			default:
 				if e, ok := literalAtB(s, at); ok {
@@ -781,11 +800,16 @@ func maskPairs(s string) string {
 					for end < len(s) && !strings.ContainsRune(" \t\r\n;,()'\"", rune(s[end])) {
 						end++
 					}
+					if equals {
+						if v, semi := semicolonValue(s, false, 0, loc[0], at, len(s)); semi && v > end {
+							end = v
+						}
+					}
 					with = masked
 				}
 			}
 		}
-		if end <= at || strings.Contains(s[at:end], masked) || maskNoValueRE.MatchString(s[at:end]) {
+		if end <= at || maskedWhole(s[at:end]) || maskNoValueRE.MatchString(s[at:end]) {
 			continue
 		}
 		eds = append(eds, edit{at, end, with})
@@ -793,8 +817,13 @@ func maskPairs(s string) string {
 	return apply(s, eds)
 }
 
+// maskedWhole: v is a mark and nothing more but the quotes or brackets around it. A mark with text after it is a value
+// an earlier mask read to its first blank.
+func maskedWhole(v string) bool { return strings.Trim(v, `'"[]nNeE`) == masked }
+
 // maskArgs masks a command line's password switch: -P inside a sqlcmd / bcp / osql / isql command (the command word
-// before it in the same literal, or in the text when outside one), -Password, -pw and -pwd anywhere.
+// before it in the same literal, or in the text when outside one), /P the same way but for bcp, which takes no '/', and
+// not where a switch that takes a file stands before it (-i /Prod/a.sql); -Password, -pw and -pwd anywhere.
 func maskArgs(s string) string {
 	locs := maskArgRE2.FindAllStringSubmatchIndex(s, -1)
 	if locs == nil {
@@ -806,12 +835,18 @@ func maskArgs(s string) string {
 		sw := s[loc[2]:loc[3]]
 		at := loc[1]
 		l, in := enclosing(spans, loc[2])
-		if sw == "-P" {
-			ctx := s[:loc[2]]
+		if sw == "-P" || sw == "/P" {
+			ctx, cmd := s[:loc[2]], maskCmdRE
 			if in {
 				ctx = s[l.start:loc[2]]
 			}
-			if !maskCmdRE.MatchString(ctx) {
+			if sw == "/P" {
+				cmd = maskCmdSlashRE
+				if maskFileSwRE.MatchString(ctx) {
+					continue
+				}
+			}
+			if !cmd.MatchString(ctx) {
 				continue
 			}
 		}
@@ -826,10 +861,7 @@ func maskArgs(s string) string {
 		} else {
 			switch {
 			case at < len(s) && s[at] == '"':
-				end = len(s)
-				if k := strings.IndexByte(s[at+1:], '"'); k >= 0 {
-					end = at + 1 + k + 1
-				}
+				end = dquoteEnd(s, at, len(s))
 			case at < len(s) && s[at] == '\'':
 				end = skipQuotedB(s, at, false)
 			default:
@@ -991,6 +1023,14 @@ func applyTextPolicyFor(rows []Row, mode, engine string) {
 		case "none":
 		default:
 			maskLogEvent(r)
+			// a statement no server mask read before (Performance Insights' texts); one it did read stays as it is
+			if engine == config.EnginePostgres {
+				for _, k := range []string{"query", "statement"} {
+					if s, ok := r[k].(string); ok && !looksXML(s) {
+						r[k] = maskPasswordsWhole(s)
+					}
+				}
+			}
 		}
 		if s, ok := r["detail"].(string); ok && kind == string(logparse.Deadlock) {
 			r["detail"] = nilIfEmpty(DeadlockDetail(s, mode))
