@@ -41,6 +41,7 @@
 #     instance's; {"fail_24h_warn":"abc"} and 0 and 2000000 are refused (outcome refused, no cast error); a script of
 #     another format with the same definition is rewritten in place (no new version).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_ADMIN_DSN:?a superuser keyword DSN of the PostgreSQL, no password, no dbname}"
 for t in docker psql curl python3 go; do command -v $t >/dev/null || { echo "FAIL: $t missing" >&2; exit 1; }; done
@@ -75,7 +76,7 @@ else
 fi
 adm() { psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB" -c "create database $AGENT_DB"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB" PG_AGENT_DSN="$PGVIGIL_ADMIN_DSN dbname=$AGENT_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")" PG_AGENT_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$AGENT_DB")"
 export MSSQL_DSN="sqlserver://sa:$MSSQL_SA_PASSWORD@127.0.0.1:$PORT?database=master&encrypt=true&TrustServerCertificate=true"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 NS=jobddl-ms-$SUF; NP=jobddl-pga-$SUF

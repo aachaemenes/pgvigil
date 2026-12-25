@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // Cluster is a throwaway PostgreSQL run from a portable binary folder (the EDB zip's pgsql\bin on
@@ -166,7 +166,12 @@ func StartCluster(ctx context.Context, log *slog.Logger, binDir, data string) (*
 		return nil, err
 	}
 	admin := fmt.Sprintf("host=127.0.0.1 port=%d user=postgres password=%s dbname=postgres sslmode=disable", c.Port, strings.TrimSpace(string(pw)))
-	conn, err := pgx.Connect(ctx, admin)
+	cfg, err := pgdsn.Parse(admin, "the demo cluster's dsn")
+	if err != nil {
+		c.Stop()
+		return nil, err
+	}
+	conn, err := pgdsn.Connect(ctx, cfg)
 	if err != nil {
 		c.Stop()
 		return nil, fmt.Errorf("connect to the demo cluster: %w", err)

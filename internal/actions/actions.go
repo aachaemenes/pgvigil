@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 	"github.com/jackc/pgx/v5"
 )
@@ -146,7 +147,7 @@ func refused(format string, a ...any) Result {
 // connect opens a short-lived connection that cannot hang on a busy server; sec is the login's password_secret (B24e;
 // nil = none), filled on the parsed config.
 func connect(ctx context.Context, dsn string, sec *secrets.Ref, app string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "its dsn")
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +162,8 @@ func connect(ctx context.Context, dsn string, sec *secrets.Ref, app string) (*pg
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "1000"
 	rp["default_transaction_read_only"] = "on" // pg_cancel_backend / pg_terminate_backend run in a read-only transaction
-	return pgx.ConnectConfig(ctx, cfg)
+	// its search_path is pgdsn.InstancePath: the signal functions it calls are pg_catalog's
+	return pgdsn.ConnectInstance(ctx, cfg)
 }
 
 // Execute runs the checks and, when they pass, sends the signal. It never returns an error: every

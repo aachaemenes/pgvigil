@@ -54,13 +54,14 @@
 #     shared_preload_libraries|setting|auto_explain,pg_hint_plan|pg_hint_plan
 #  D. ext_version_lt: 1.9 < 1.10, 1.4 < 1.4.1, not 1.10 < 1.9, NULL on 'unpackaged'.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_extproof_$SUF; T1=pgvigil_ext1_$SUF; T2=pgvigil_ext2_$SUF; MON=pgvigil_extmon_$SUF; MONPW=p$RANDOM$RANDOM
 APP=pgvigil_extapp_$SUF
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp)
 cleanup() {
   rm -f "$CFG"
@@ -73,7 +74,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for d in "$REPO_DB" "$T1" "$T2"; do psql "$ADMIN_DSN" -XAtq -c "create database $d" >/dev/null; done
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 t2() { psql "$(dsn_for "$T2")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }

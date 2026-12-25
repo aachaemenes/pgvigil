@@ -68,6 +68,7 @@
 #  endpoint is not started' on a real partner (proven over stub rows, proof-mssql-hadr.sh part T).
 #  Runs from M1 on: a pair found otherwise at M1 is never written to; a login or helper left by a killed run fails M1.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?a superuser keyword DSN of the PostgreSQL sandbox}" "${PGVIGIL_MIRROR_HOST:?the lab host}" "${PGVIGIL_MIRROR_SA_FILE:?the lab sa password file}"
 IMAGE=${PGVIGIL_MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04}
 IFS=, read -r PPORT MPORT WPORT <<<"${PGVIGIL_MIRROR_PORTS:-14331,14332,14333}"
@@ -153,7 +154,7 @@ for x in p m w; do
   export "MSSQL_MIR_${x^^}_DSN=sqlserver://$LM:$PM@$H:${PORT[$x]}?database=master&encrypt=true&TrustServerCertificate=true"
 done
 psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 declare -A N=([p]=mirproof-principal [m]=mirproof-mirror [w]=mirproof-witness) I
 config() {   # config <the principal's mssql_thresholds block>

@@ -161,6 +161,7 @@
 #        STATE; ev_direct's holds both.
 #     Red before the change: the gate refuses the action (400 'action must be one of kill, job_start, job_stop').
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 export PATH="$HOME/go/bin:/usr/local/go/bin:$PATH"
 ADMIN_DSN=${ADMIN_DSN:-host=127.0.0.1 port=5432 user=postgres dbname=postgres}
@@ -667,7 +668,7 @@ echo "ok   C8: rpon's policy full -> none: its next read dropped every kept plan
 # global schedules: mssql_running_plans: 0 stops a ticked one; a file instance keeps its own schedules:
 COL=pgv_qcol_$SUF; COL_PW=$(pw)
 printf "CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE pgvigil_collector;\n" "$COL" "$COL_PW" | psql "$ADMIN_DSN" -Xq -v ON_ERROR_STOP=1 >/dev/null
-export PGV_Q_COL="$ADMIN_DSN user=$COL password=$COL_PW dbname=$PGDB"
+export PGV_Q_COL="$(dsn_set "$ADMIN_DSN" "user=$COL" "password=$COL_PW" "dbname=$PGDB")"
 sed "s|dsn: \"$PGDSN\"|dsn: env:PGV_Q_COL|" "$TMPD/m.yaml" | python3 -c 'import sys
 out, skip = [], False
 for l in sys.stdin.read().split("\n"):

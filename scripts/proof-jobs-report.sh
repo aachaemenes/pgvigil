@@ -70,6 +70,7 @@ CASES='* * * * *        | 2026-11-09T14:59:59Z | 2026-11-09T15:00:00Z
 #     schedule to carry next_run and prior_due; without it the step says "skipped" with the reason.
 #  E. a second import at now + 1 min whose fails-3 run at M10 succeeded -> fail_streak 0, the failing check gone.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${PGVIGIL_ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -94,7 +95,7 @@ rm -f "$CFG.a"
 echo "--- B. a fresh repository"
 if [[ -z "$BIN" ]]; then go build -o bin/pgvigil ./cmd/pgvigil; BIN=bin/pgvigil; fi
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null

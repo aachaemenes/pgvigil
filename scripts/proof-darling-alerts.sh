@@ -67,6 +67,7 @@
 #  G. a serve on that repository: GET /api/alerts?k=<the dead-tuple alert> holds its firing, fired and cleared; its page
 #     draws 'Evidence: Vacuum' with a chart and 'Sessions at the first send'.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_d30_$RANDOM"; SRV=""; CHR=""
@@ -89,14 +90,14 @@ psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/n
 # the demo seeds its alert history from pgvigil.alert_findings before it serves (demo.go: Migrate, Seed, SeedAlerts):
 # its database is migrated and given the findings arm of 0118's view first (a proof-only splice, as the release's join
 # writes it), so the seeded history holds the darling alerts; the demo's own Migrate then finds nothing to apply
-export D30_DEMO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export D30_DEMO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 printf 'repository:\n  dsn: env:D30_DEMO_DSN\n' > "$WORK/demo-cfg.yaml"
 "$WORK/pgvigil" migrate -config "$WORK/demo-cfg.yaml" > "$WORK/demo-migrate.log" 2>&1 || { tail -5 "$WORK/demo-migrate.log"; fail "the demo database's migrate"; }
 if [[ $(psql "$D30_DEMO_DSN" -XAt -c "select pg_get_viewdef('pgvigil.findings'::regclass) like '%darling_alert_findings%'") == f ]]; then
   psql "$D30_DEMO_DSN" -XAtq -v ON_ERROR_STOP=1 -f scripts/proof-darling-alerts-findings.sql >/dev/null || fail "the findings arm (scripts/proof-darling-alerts-findings.sql) on the demo"
   echo "SPLICED (demo): darling arm absent from the applied migrations (0190's line)"
 fi
-"$WORK/pgvigil" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
+"$WORK/pgvigil" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-240}"); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { tail -5 "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done
 grep -q 'pgvigil demo serving' "$WORK/demo.log" || fail "the demo did not come up"
@@ -342,7 +343,7 @@ cleanup2() {
 }
 trap cleanup2 EXIT
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO2" -c "create database $TGT" >/dev/null
-export D30_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO2" D30_TGT_DSN="$PGVIGIL_ADMIN_DSN dbname=$TGT"
+export D30_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO2")" D30_TGT_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT")"
 # d30down reaches the same server through a loopback forwarder this script starts and stops (the 'server' going away)
 FWD=$(freeport); FWDPID=""
 FWD_HOST=$(sed -nE 's/.*host=([^ ]+).*/\1/p' <<<"$PGVIGIL_ADMIN_DSN"); FWD_PORT=$(sed -nE 's/.*port=([0-9]+).*/\1/p' <<<"$PGVIGIL_ADMIN_DSN")
@@ -398,7 +399,7 @@ if [[ $JOINED == f ]]; then
 fi
 [[ $(rq "select pg_get_viewdef('pgvigil.findings'::regclass) like '%darling_alert_findings%'") == t ]] || fail "F: pgvigil.findings does not read darling_alert_findings after the splice"
 psql "$D30_REPO_DSN" -XAtq -c "create role $ALR login password '$PW' in role pgvigil_alerter" >/dev/null
-export D30_ALERTS_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO2 user=$ALR password=$PW"
+export D30_ALERTS_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO2" "user=$ALR" "password=$PW")"
 ok "F: 0118 applied, beside $(rq "select string_agg(version, ', ' order by version) from pgvigil.schema_version where version > '0113' and version <> '0118_darling_alerts.sql'") (no view of pgvigil.findings in its text); $([[ $JOINED == f ]] && echo "the migrations' pgvigil.findings has no darling arm, the proof-only splice gives it the release migration's line" || echo "the migrations' pgvigil.findings already holds the darling_alert_findings arm")"
 collect() { "$WORK/pgvigil" collect -config "$WORK/cfg.yaml" -once "$1" > "$WORK/collect.$1.log" 2>&1 || { tail -5 "$WORK/collect.$1.log"; fail "F: collect -once $1"; }; }
 pass() { "$WORK/pgvigil" alerts -config "$WORK/cfg.yaml" > "$WORK/pass.$1.out" 2> "$WORK/pass.$1.err" || true; }

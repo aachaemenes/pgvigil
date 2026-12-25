@@ -112,6 +112,7 @@
 #     dc, gc and tplmail say nothing of it. W7 an Opsgenie channel whose listener answers 401 with the key in its body:
 #     exit 1, its log row 'failed' with 401 and '<api key>' and never the key, the key in no output of the command.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -133,7 +134,7 @@ ok() { echo "ok: $*"; }
 freeport() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
 
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" -c "create database $MDB" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 mkdir -p "$WORK/smtp" "$WORK/http" "$WORK/drop" "$WORK/drop2" "$WORK/grace" "$WORK/night" "$WORK/drop3"
 
@@ -212,7 +213,7 @@ export PGV_PROOF_HOOK="http://127.0.0.1:$HTTP_PORT/hook/secret-token"
 export PGV_PROOF_REDIR="http://127.0.0.1:$HTTP_PORT/redirect/secret-token"
 export PGV_PROOF_BULK="http://127.0.0.1:$HTTP_PORT/bulk/secret-token"
 export PGV_PROOF_DEAD="http://127.0.0.1:$DEAD_PORT/hook/secret-token"
-export PGV_PROOF_ALERTS_DSN="$ADMIN_DSN dbname=$REPO_DB user=$ALR password=$PW"
+export PGV_PROOF_ALERTS_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB" "user=$ALR" "password=$PW")"
 smtp_count() { find "$WORK/smtp" -name '*.eml' | wc -l; }
 http_count() { find "$WORK/http" -maxdepth 1 -name '*.json' | wc -l; }
 mark() { q "select clock_timestamp()"; }                                  # a run's start, for its log rows
@@ -284,7 +285,7 @@ as() { psql "$ADMIN_DSN dbname=$REPO_DB user=$1 password=$PW" -XAt -v ON_ERROR_S
 ok "R: collector refused, reader cannot write, alerter reads"
 
 # ---- A: no channel ---------------------------------------------------------------------------------------------------
-export PGV_PROOF_COL_DSN="$ADMIN_DSN dbname=$REPO_DB user=$COL password=$PW"
+export PGV_PROOF_COL_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB" "user=$COL" "password=$PW")"
 printf 'repository:\n  dsn: env:PGV_PROOF_COL_DSN\n' > "$WORK/collector.yaml"
 set +e; out=$("$BIN" alerts -config "$WORK/collector.yaml" 2>"$WORK/a0.err"); rc=$?; set -e
 (( rc == 0 )) && [[ $out == *"no channel configured: nothing sent"* ]] || fail "A: as the collector, exit $rc: $out $(cat "$WORK/a0.err")"
@@ -500,7 +501,7 @@ repository:
 alerts_dsn: env:PGV_PROOF_ALERTS_DSN
 instances:
   - name: proof-alerts-$SUF
-    dsn: "$ADMIN_DSN dbname=$MDB"
+    dsn: "$(dsn_set "$ADMIN_DSN" "dbname=$MDB")"
 alerts:
   - {name: drop3, kind: file, min_severity: info, instances: [proof-alerts-$SUF], file: {dir: $WORK/drop3}}
   - {name: dead, kind: webhook, min_severity: critical, webhook: {url: env:PGV_PROOF_DEAD, format: teams}}

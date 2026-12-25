@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -33,7 +34,13 @@ import (
 	mssql "github.com/microsoft/go-mssqldb"
 	_ "github.com/microsoft/go-mssqldb/integratedauth/krb5" // registers authenticator=krb5
 	"github.com/microsoft/go-mssqldb/msdsn"
+
+	"github.com/aachaemenes/pgvigil/internal/config"
 )
+
+// stringWhich names the string in the words of a refusal (config.MSSQLDSNParseWords): the driver's own message names
+// a character of the string and its place, or a key's value, which can be the password's.
+const stringWhich = "the connection string"
 
 // The two fedauth values pgvigil opens (each with its synonym in go-mssqldb).
 const (
@@ -41,16 +48,23 @@ const (
 	ManagedIdentity  = "ActiveDirectoryManagedIdentity"  // auth entra-identity: the host's own Azure identity, no secret
 )
 
-// Open returns a *sql.DB for a go-mssqldb connection string (URL or key=value form).
+// Open returns a *sql.DB for a go-mssqldb connection string (URL or key=value form), its connects through the one
+// connector wrapper (guarded), each bounded by its own context's deadline (connectDialer). The connector is the one
+// connector chooses, else the driver's own for the string, as sql.Open("sqlserver", dsn) made it (withDialer).
 func Open(dsn string) (*sql.DB, error) {
-	c, err := connector(dsn, nil)
+	c, cfg, err := connector(dsn, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c == nil {
-		return sql.Open("sqlserver", dsn)
+	ka := cfg.KeepAlive
+	if ka == 0 {
+		ka = 30 * time.Second
 	}
-	return sql.OpenDB(c), nil
+	mc, err := withDialer(c, dsn, connectDialer{keepAlive: ka})
+	if err != nil {
+		return nil, err
+	}
+	return openGuarded(mc, cfg, dsn), nil
 }
 
 // OpenDialer is Open with the connector's network dialer set (the collector's connect, task 201 DONE-2: a deadline
@@ -59,7 +73,7 @@ func Open(dsn string) (*sql.DB, error) {
 // dialer never changes how an instance signs in.
 func OpenDialer(dsn string, d mssql.Dialer) (*sql.DB, error) {
 	h, _ := d.(Holder)
-	c, err := connector(dsn, h)
+	c, cfg, err := connector(dsn, h)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +81,7 @@ func OpenDialer(dsn string, d mssql.Dialer) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sql.OpenDB(mc), nil
+	return openGuarded(mc, cfg, dsn), nil
 }
 
 // OpenDialerCredentials is OpenDialer for a string whose login and password come from elsewhere (task B24e: AWS
@@ -75,7 +89,7 @@ func OpenDialer(dsn string, d mssql.Dialer) (*sql.DB, error) {
 // same sign-in decisions made on it; the secret never enters a string. A string with fedauth= is refused (an Entra
 // sign-in takes no SQL password).
 func OpenDialerCredentials(dsn, user, password string, d mssql.Dialer) (*sql.DB, error) {
-	cfg, err := msdsn.Parse(dsn)
+	cfg, err := parse(dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +109,17 @@ func OpenDialerCredentials(dsn, user, password string, d mssql.Dialer) (*sql.DB,
 	if !ok {
 		return nil, fmt.Errorf("mssqlopen: a %T takes no dialer", c)
 	}
+	if d == nil {
+		// no dialer of the caller's (an Admin Test, an action's check): Open's own, so the connect is bounded by its
+		// context's deadline as Open's is - the driver's own dialer reads none past its dial
+		ka := cfg.KeepAlive
+		if ka == 0 {
+			ka = 30 * time.Second
+		}
+		d = connectDialer{keepAlive: ka}
+	}
 	mc.Dialer = d
-	return sql.OpenDB(mc), nil
+	return openGuarded(mc, cfg, dsn), nil
 }
 
 // Holder is a dialer whose connect deadline can be paused: the token provider holds it while it fetches an Entra token
@@ -109,7 +132,7 @@ func withDialer(c driver.Connector, dsn string, d mssql.Dialer) (*mssql.Connecto
 	if c == nil {
 		mc, err := mssql.NewConnector(dsn)
 		if err != nil {
-			return nil, err
+			return nil, config.MSSQLDSNParseError(stringWhich)
 		}
 		mc.Dialer = d
 		return mc, nil
@@ -172,13 +195,15 @@ func gmsaRefusal(cfg msdsn.Config, goos string) string {
 
 // connector is the federated-authentication connector a string with fedauth needs, the Kerberos one an old auth
 // windows string needs off Windows, nil for any other string; an error for a Windows sign-in gmsa: refuses. A
-// federated connector's token provider holds h (when not nil) while it fetches the token.
-func connector(dsn string, h Holder) (driver.Connector, error) {
-	cfg, err := msdsn.Parse(dsn)
+// federated connector's token provider holds h (when not nil) while it fetches the token. cfg is the parsed string
+// (parse: a key given twice refused).
+func connector(dsn string, h Holder) (driver.Connector, msdsn.Config, error) {
+	cfg, err := parse(dsn)
 	if err != nil {
-		return nil, err
+		return nil, msdsn.Config{}, err
 	}
-	return connectorConfig(cfg, h, false)
+	c, err := connectorConfig(cfg, h, false)
+	return c, cfg, err
 }
 
 // connectorConfig is connector's decisions on a parsed string; own = the config was changed after the parse (a
@@ -280,14 +305,21 @@ func tokenProvider(cfg msdsn.Config, fedauth string, h Holder) (byte, func(ctx c
 		secret = cfg.Password
 		workflow = mssql.FedAuthADALWorkflowPassword
 	default:
-		return 0, nil, fmt.Errorf("fedauth %s is not one pgvigil opens: %s (auth entra) or %s (auth entra-identity)", fedauth, ServicePrincipal, ManagedIdentity)
+		// a value the driver knows is named in its own spelling (config.MSSQLFedauth); any other is not printed: in the
+		// key=value and ODBC forms a password written with a ';' as it is can end in fedauth= and its own text
+		named := "a fedauth value the driver does not know (it is not shown, since it can be a part of the password)"
+		if f := config.MSSQLFedauth(fedauth); f != "" {
+			named = "fedauth " + f
+		}
+		return 0, nil, fmt.Errorf("%s is not one pgvigil opens: %s (auth entra) or %s (auth entra-identity)", named, ServicePrincipal, ManagedIdentity)
 	}
 	provide := func(ctx context.Context, serverSPN, stsURL string) (string, error) {
 		if h != nil {
 			defer h.Hold()()
 		}
 		if !sqlAudience(serverSPN) {
-			return "", fmt.Errorf("the server asked for a token for %q, which is not an Azure SQL resource (%s): refused", serverSPN, strings.Join(tokenAudiences, ", "))
+			// pgvigil's own sentence, the resource the server named (no text of the string's): judge passes it on
+			return "", &ownWords{msg: fmt.Sprintf("the server asked for a token for %q, which is not an Azure SQL resource (%s): refused", serverSPN, strings.Join(tokenAudiences, ", "))}
 		}
 		key := id
 		if key.flow == ServicePrincipal && key.tenant == "" {
@@ -298,7 +330,7 @@ func tokenProvider(cfg msdsn.Config, fedauth string, h Holder) (byte, func(ctx c
 		}
 		cred, err := credentialFor(key, secret)
 		if err != nil {
-			return "", err
+			return "", &tokenFailed{err: err}
 		}
 		scope := serverSPN
 		if !strings.HasSuffix(scope, "/.default") {
@@ -307,7 +339,7 @@ func tokenProvider(cfg msdsn.Config, fedauth string, h Holder) (byte, func(ctx c
 		tok, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
 		if err != nil {
 			forget(key) // a tenant the server named that the identity is not in: not kept (the map stays bounded)
-			return "", err
+			return "", &tokenFailed{err: err}
 		}
 		return tok.Token, nil
 	}

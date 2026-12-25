@@ -51,6 +51,7 @@
 #  list reads of one of its servers and a page assign: every read ends (or 40P01, which the collector retries), the page
 #  answers in words (409 past its 2 s lock_timeout, or 200), never 500 or a SQLSTATE; the apply ends done 20000
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
@@ -69,7 +70,7 @@ cleanup() {
 }
 trap cleanup EXIT
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || { echo "FAIL setup: create database"; exit 1; }
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q()  { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" > "$WORK/migrate.out" 2>&1 || { echo "FAIL setup: migrate"; tail -5 "$WORK/migrate.out"; exit 1; }
@@ -172,8 +173,8 @@ PGVIGIL_PASSWORD="$UPW" "$BIN" user add -config "$WORK/owner.yaml" "$USR" > "$WO
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $UIL login in role pgvigil_reader, pgvigil_auth" \
   -c "create role $COLF login in role pgvigil_collector" > "$WORK/logins.out" 2>&1 || bad "F setup: the serve's logins ($(tail -1 "$WORK/logins.out"))"
 EXTRA_ROLES="$UIL $COLF"
-printf 'repository:\n  dsn: "%s"\ninstances: []\n' "$PGVIGIL_ADMIN_DSN dbname=$DB user=$COLF" > "$WORK/serve.yaml"
-export PGVIGIL_UI_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=$UIL"
+printf 'repository:\n  dsn: "%s"\ninstances: []\n' "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$COLF")" > "$WORK/serve.yaml"
+export PGVIGIL_UI_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$UIL")"
 freeport() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 SPIDS=(); trap 'for x in "${SPIDS[@]}"; do kill "$x" 2>/dev/null; done; cleanup' EXIT
 PORT=$(freeport); U="http://127.0.0.1:$PORT"

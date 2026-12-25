@@ -147,6 +147,7 @@
 #     runs the reads one by one; the write, import_ack, is the collector's, proof-ack.sh's part R). B's acks are ended
 #     after it. Part Z runs before S, A and B (file order), so nothing they leave reaches it.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 : "${PGVIGIL_ADMIN_DSN:?}"
@@ -182,10 +183,10 @@ freeport() {
   fail "no free port"
 }
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-dsn() { echo "$PGVIGIL_ADMIN_DSN dbname=$REPO user=$1 password=$PW"; }
+dsn() { echo "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO" "user=$1" "password=$PW")"; }
 newrepo() {
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null
-  export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+  export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
   "$BIN" migrate -config "$CFG" >"$WORK/m.log" 2>&1 || fail "migrate: $(tail -3 "$WORK/m.log")"
   q "create role $ALR login password '$PW' in role pgvigil_alerter" >/dev/null
   q "create role $RDR login password '$PW' in role pgvigil_reader" >/dev/null

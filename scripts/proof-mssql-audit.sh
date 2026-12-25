@@ -111,6 +111,7 @@
 #  over 4,000 characters, a read made while the audit is writing (every read here follows a pause), the page's
 #  accessibility (proof-a11y).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 for t in psql pg_dump curl jq ss; do command -v $t >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
 if [ -z "${PGVIGIL_NO_MSSQL:-}" ] || [ "${PGVIGIL_SKIP_PG13:-}" != 1 ]; then
@@ -218,7 +219,7 @@ if [ "$MAJOR" -ge 16 ]; then WANT_RIGHT="VIEW SERVER SECURITY AUDIT"; else WANT_
 
 adm() { psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 mklogin() { printf "CREATE LOGIN [%s] WITH PASSWORD = '%s', CHECK_POLICY = OFF;\n" "$1" "$2" | sqs >/dev/null; MADE_L+=("$1"); }

@@ -21,6 +21,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/engines"
 	"github.com/aachaemenes/pgvigil/internal/mssql"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/reportmail"
 	"github.com/aachaemenes/pgvigil/internal/web"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -162,14 +163,14 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 		// the Collector page says 'Starting' until the goroutine below has reached both logins (task 201 DONE-2)
 		collect.SetWatchdogStarting()
 		go func() {
-			apool, perr := pgxpool.New(ctx, adsn)
+			var apool *pgxpool.Pool
+			pc, perr := pgdsn.ParsePool(adsn, "the alerts dsn")
 			if perr == nil {
+				// pgdsn.NewPool pings: the watchdog is on only once the alerts login answered (pgxpool keeps no cancel
+				// of the context it is made with)
 				pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
-				perr = apool.Ping(pctx) // a pool connects when first used: the watchdog is on only once the alerts login answered
+				apool, perr = pgdsn.NewPool(pctx, pc)
 				pcancel()
-				if perr != nil {
-					apool.Close()
-				}
 			}
 			if perr != nil {
 				collect.SetWatchdogOff("the alerts login: " + perr.Error())

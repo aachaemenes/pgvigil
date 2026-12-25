@@ -40,6 +40,7 @@
 #     host_sample cpu_pct and mem_free not NULL within three collects 30 s apart (a paused Serverless instance publishes
 #     after it resumes); no rds:storage row on Aurora.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -55,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 export SANDBOX_DSN="$ADMIN_DSN"
 

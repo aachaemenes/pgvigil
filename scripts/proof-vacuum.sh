@@ -44,12 +44,13 @@
 #       (hourly) -> hours_over 7.0, the check stays
 #  D. log_events takes kind 'autovacuum' (seeded as the owner) and vacuum_history returns it with source 'log'
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
 SUF=$RANDOM
 REPO_DB=pgvigil_vacproof_$SUF; T1=pgvigil_vac1_$SUF; MON=pgvigil_vacmon_$SUF; MONPW=p$RANDOM$RANDOM
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp); HOLD_PID=; VAC_PID=
 cleanup() {
   [[ -n "$HOLD_PID" ]] && kill "$HOLD_PID" 2>/dev/null || true
@@ -65,7 +66,7 @@ for d in "$REPO_DB" "$T1"; do psql "$ADMIN_DSN" -XAtq -c "create database $d" >/
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
 TGT_ADMIN=$(dsn_for "$T1")
-export MON_DSN; MON_DSN="$ADMIN_DSN dbname=$T1 user=$MON password=$MONPW"
+export MON_DSN; MON_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$T1" "user=$MON" "password=$MONPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$TGT_ADMIN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 

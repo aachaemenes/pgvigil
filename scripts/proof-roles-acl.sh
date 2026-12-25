@@ -72,6 +72,7 @@
 #  F. scale: 200 seeded instances x 1000 roles x up to 1400 distinct memberships x 12 hba rules (a scratch repository); role_findings
 #     for one instance under 2 s, the whole fleet's role_findings under 30 s, the fleet summary query under 30 s
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -80,7 +81,7 @@ REPO_DB=pgvigil_rolproof_$SUF; T1=pgvigil_rol1_$SUF; T2=pgvigil_rol2_$SUF
 MON=pgvigil_rolmon_$SUF; MONPW=p$RANDOM$RANDOM
 OWN=pgvigil_rown_$SUF; GRP=pgvigil_rgrp_$SUF; RW=pgvigil_rrw_$SUF; SU=pgvigil_rsu_$SUF; CR=pgvigil_rcr_$SUF; BR=pgvigil_rbr_$SUF; NW=pgvigil_rnw_$SUF
 SCH=s_$SUF
-dsn_for() { echo "$ADMIN_DSN dbname=$1"; }   # a later keyword wins, in libpq and in pgx
+dsn_for() { echo "$(dsn_set "$ADMIN_DSN" "dbname=$1")"; }
 CFG=$(mktemp)
 cleanup() {
   rm -f "$CFG"
@@ -94,7 +95,7 @@ for d in "$REPO_DB" "$T1" "$T2"; do adm "create database $d" >/dev/null; done
 adm "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 ADM=$(adm "select current_user"); BOOT=$(adm "select rolname from pg_roles where oid = 10")
 export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN=$(dsn_for "$REPO_DB")
-export TGT_DSN; TGT_DSN="$(dsn_for "$T1") user=$MON password=$MONPW"
+export TGT_DSN; TGT_DSN="$(dsn_set "$(dsn_for "$T1")" "user=$MON" "password=$MONPW")"
 export SU_DSN; SU_DSN="$(dsn_for "$T1")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 t1() { psql "$(dsn_for "$T1")" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }

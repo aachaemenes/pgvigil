@@ -32,8 +32,19 @@ import (
 	"golang.org/x/term"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
+
+// connectString is pgdsn.Parse then pgdsn.Connect: a string that cannot be used is refused in pgdsn's words, which
+// name it as which and hold no byte of it.
+func connectString(ctx context.Context, dsn, which string) (*pgx.Conn, error) {
+	cfg, err := pgdsn.Parse(dsn, which)
+	if err != nil {
+		return nil, err
+	}
+	return pgdsn.Connect(ctx, cfg)
+}
 
 // pgvigil install puts the collector in place as a service and pgvigil uninstall takes the service
 // away again; both are thin and re-runnable (a second install is an upgrade: the binary and the unit
@@ -220,7 +231,7 @@ func collectorRetire(o installOptions) func(log *slog.Logger) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		conn, cerr := pgx.Connect(ctx, dsn)
+		conn, cerr := connectString(ctx, dsn, "the repository dsn")
 		if cerr != nil {
 			log.Warn(byHand, "err", cerr)
 			return
@@ -769,7 +780,7 @@ func ownerDSN(o installOptions) (string, error) {
 
 // ownerFacts connects as the owner: the database, the server's major version, the size, and that this login may migrate.
 func ownerFacts(ctx context.Context, p *upgradePlan) error {
-	c, err := pgx.Connect(ctx, p.ownerDSN)
+	c, err := connectString(ctx, p.ownerDSN, "the owner's connection string")
 	if err != nil {
 		return fmt.Errorf("connecting with the owner's connection string: %w", err)
 	}
@@ -1588,7 +1599,7 @@ func printUninstallPlan(o installOptions, inst installOptions, uh *uninstallHook
 			line("absent", "this host's configuration naming a repository: a repository an earlier plain -all kept is dropped by hand (docs/uninstall.md)")
 		} else {
 			db := "named in " + inst.Config
-			if c, err := pgx.ParseConfig(dsn); dsn != "" && err == nil {
+			if c, err := pgdsn.Parse(dsn, "the repository dsn"); dsn != "" && err == nil {
 				db = fmt.Sprintf("%s on %s:%d", c.Database, c.Host, c.Port)
 			}
 			line("kept", "the repository database ("+db+") and the pgvigil roles: -drop-repository in this same run drops them; after a plain -all, by hand (docs/uninstall.md)")
@@ -1662,12 +1673,12 @@ func dropPreflight(ctx context.Context, h *upgradeHooks, uh *uninstallHooks, o i
 	if d.conn, d.password, err = splitPassword(dsn); err != nil {
 		return nil, err
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the owner's connection string")
 	if err != nil {
-		return nil, fmt.Errorf("the owner's connection string: %w", err)
+		return nil, err
 	}
 	d.database = cfg.Database
-	if c, err := pgx.ConnectConfig(ctx, cfg); err == nil {
+	if c, err := pgdsn.Connect(ctx, cfg); err == nil {
 		p.present = true
 		var num int
 		var hasSchema, mayDrop bool
@@ -1767,9 +1778,9 @@ func sameRepository(ctx context.Context, hostDSN string, p *dropPlan) error {
 	if hostDSN == "" {
 		return nil
 	}
-	hc, err := pgx.ParseConfig(hostDSN)
+	hc, err := pgdsn.Parse(hostDSN, "this host's repository connection string")
 	if err != nil {
-		return fmt.Errorf("this host's repository connection string: %w", err)
+		return err
 	}
 	p.hostLogin = hc.User
 	if hc.Database != p.dump.database {
@@ -1779,7 +1790,7 @@ func sameRepository(ctx context.Context, hostDSN string, p *dropPlan) error {
 		return nil
 	}
 	ident := func(cfg *pgx.ConnConfig) (string, error) {
-		c, err := pgx.ConnectConfig(ctx, cfg)
+		c, err := pgdsn.Connect(ctx, cfg)
 		if err != nil {
 			return "", err
 		}
@@ -1788,7 +1799,7 @@ func sameRepository(ctx context.Context, hostDSN string, p *dropPlan) error {
 		err = c.QueryRow(ctx, `SELECT (SELECT oid FROM pg_database WHERE datname = current_database())::text || '@' || pg_postmaster_start_time()::text`).Scan(&id)
 		return id, err
 	}
-	oc, err := pgx.ParseConfig(p.dump.ownerDSN)
+	oc, err := pgdsn.Parse(p.dump.ownerDSN, "the owner's connection string")
 	if err != nil {
 		return err
 	}
@@ -1811,9 +1822,9 @@ func sameRepository(ctx context.Context, hostDSN string, p *dropPlan) error {
 func connectMaint(ctx context.Context, cfg *pgx.ConnConfig, p *dropPlan) (*pgx.Conn, error) {
 	var last error
 	for _, db := range []string{"postgres", "template1"} {
-		mc := cfg.Copy()
+		mc := pgdsn.Copy(cfg)
 		mc.Database = db
-		c, err := pgx.ConnectConfig(ctx, mc)
+		c, err := pgdsn.Connect(ctx, mc)
 		if err == nil {
 			p.maint = db
 			return c, nil
@@ -1907,7 +1918,7 @@ func planRoles(ctx context.Context, c *pgx.Conn, p *dropPlan) ([]roleStep, error
 // repositoryInUse refuses the drop while another collector writes into the repository or another session is on it:
 // collection_dates' newest snapshot read now (the local service is stopped) and again otherCollectorWait later.
 func repositoryInUse(ctx context.Context, p *dropPlan) error {
-	c, err := pgx.Connect(ctx, p.dump.ownerDSN)
+	c, err := connectString(ctx, p.dump.ownerDSN, "the owner's connection string")
 	if err != nil {
 		return fmt.Errorf("connecting with the owner's connection string: %w", err)
 	}
@@ -1957,12 +1968,12 @@ var errDropNotDone = errors.New("the database was not dropped")
 
 // dropRepository drops the database from the maintenance database, then the roles one statement each.
 func dropRepository(ctx context.Context, p *dropPlan) error {
-	cfg, err := pgx.ParseConfig(p.dump.ownerDSN)
+	cfg, err := pgdsn.Parse(p.dump.ownerDSN, "the owner's connection string")
 	if err != nil {
 		return err
 	}
 	cfg.Database = p.maint
-	c, err := pgx.ConnectConfig(ctx, cfg)
+	c, err := pgdsn.Connect(ctx, cfg)
 	if err != nil {
 		if p.present {
 			return fmt.Errorf("%w: connecting to %s: %v", errDropNotDone, p.maint, err)

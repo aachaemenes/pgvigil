@@ -169,6 +169,7 @@
 #  server, a database skipped on a real server (a schema change held across the read), a columnstore rowset with
 #  lock waits, the pages' accessibility (proof-a11y) and, without PGVIGIL_SHOTS, the pages in a browser.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 for t in psql curl jq ss; do command -v $t >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
 # docker only where a container (the proof's own SQL Server, PostgreSQL 13) or the sandbox container is used
@@ -261,7 +262,7 @@ fi
 
 adm() { psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 # the three logins, the proof database with its tables and its first procedure

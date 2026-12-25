@@ -117,6 +117,7 @@
 #  'not known' here, 'probably the job ...' in the store test only); the monitor's alert job disabled; a monitor on a
 #  third server.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 IMAGE=${PGVIGIL_MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04}
 : "${PGVIGIL_REPO_DSN:?a superuser keyword DSN of the PostgreSQL sandbox}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -195,7 +196,7 @@ done
 export MSSQL_PRI_DSN="sqlserver://$LM:$PM@127.0.0.1:$PPORT?database=master&encrypt=true&TrustServerCertificate=true"
 export MSSQL_SEC_DSN="sqlserver://$LM:$PM@127.0.0.1:$SPORT?database=master&encrypt=true&TrustServerCertificate=true"
 psql "$ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 NP=proof-ls-pri-${TAG#pgvls}; NS=proof-ls-sec-${TAG#pgvls}
 config() {   # config <the secondary's mssql_thresholds block>

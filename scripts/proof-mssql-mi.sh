@@ -41,6 +41,7 @@
 #     azuresqlmi, status ok. No VM: 'M6 NOT RUN' and why.
 # Exit 0 only for PASS: 'PASS (M6 NOT RUN)' exits 1, as proof-mssql-pool.sh's does (every row above it may be ok).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 STATE=${PGVIGIL_LAB_STATE:-.lab/azure-mi.env}
@@ -70,7 +71,7 @@ VERDICT=PASS
 echo "== M0, M1: the collector as $MON_USER (store $STORE)"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $STORE" >/dev/null
 go build -o "$WORK/pgvigil" ./cmd/pgvigil
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$STORE"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$STORE")"
 export MI_MON_DSN="sqlserver://$MON_USER:$MON_PW@$MI_PUBLIC:$MI_PORT?database=master&encrypt=true"
 cat > "$WORK/cfg.yaml" <<'EOF'
 repository:

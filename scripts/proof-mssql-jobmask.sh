@@ -66,6 +66,7 @@
 #  none of them), cn1, va1, va2 (the older build masked every -P) and every older U row: 'PROOF FAILED: 10'; the
 #  step's cost a NOTE. After the fix: every row ok.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_ADMIN_DSN:?a superuser keyword DSN of the PostgreSQL, no password, no dbname}"
 for t in docker psql pg_dump python3 go; do command -v $t >/dev/null || { echo "FAIL: $t missing" >&2; exit 1; }; done
@@ -93,7 +94,7 @@ sq "SELECT 1" >/dev/null || fail "SQL Server did not come up"
 for _ in $(seq 1 60); do [ "$(sq "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE program_name LIKE 'SQLAgent%'")" -gt 0 ] 2>/dev/null && break; sleep 2; done
 go build -o "$BIN" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 export MSSQL_DSN="sqlserver://sa:$MSSQL_SA_PASSWORD@127.0.0.1:$PORT?database=master&encrypt=true&TrustServerCertificate=true"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1" </dev/null; }   # never the loop's stdin
 NS=jobmask-$SUF
@@ -254,7 +255,7 @@ if [ -z "${PGVIGIL_OLD_SRC:-}" ]; then
 else
   OLDBIN=$WORK/pgvigil-old; ( cd "$PGVIGIL_OLD_SRC" && go build -o "$OLDBIN" ./cmd/pgvigil ) || fail "the older build"
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database ${REPO_DB}_u"
-  export PGVIGIL_REPO_DSN_U="$PGVIGIL_ADMIN_DSN dbname=${REPO_DB}_u"
+  export PGVIGIL_REPO_DSN_U="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=${REPO_DB}_u")"
   sed 's/env:PGVIGIL_REPO_DSN$/env:PGVIGIL_REPO_DSN_U/' "$CFG" > "$WORK/pgvigil-u.yaml"
   grep -q 'env:PGVIGIL_REPO_DSN_U' "$WORK/pgvigil-u.yaml" || fail "the U configuration"
   qu() { psql "$PGVIGIL_REPO_DSN_U" -XAt -v ON_ERROR_STOP=1 -c "$1" </dev/null; }

@@ -41,6 +41,7 @@
 #  - database, per database (the 150-name LATERAL, no datname index): past 15 s already at 7 days.
 
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 
@@ -100,7 +101,7 @@ BIN=$WORK/pgvigil
 go build -o "$BIN" ./cmd/pgvigil || fail "go build"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || fail "create database $REPO"
 CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$WORK/cfg.yaml"
 "$BIN" migrate -config "$WORK/cfg.yaml" > "$WORK/migrate.out" 2>&1 || { tail -5 "$WORK/migrate.out" >&2; fail "migrate"; }
 

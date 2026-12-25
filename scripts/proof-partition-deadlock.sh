@@ -49,6 +49,7 @@
 # On a tree without the fix (no import_partition_make), R1, R2, R3, R4, R7 and R8's partition clause are expected to
 # FAIL and R5, R6, R10b, R11, R12 and R14 FAIL as 'not on this tree': that is the red run.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
@@ -67,7 +68,7 @@ cleanup() {
 }
 trap cleanup EXIT
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || { echo "FAIL setup: create database"; exit 1; }
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q()  { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 qq() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 now_s() { date +%s.%N; }
@@ -362,7 +363,7 @@ else bad "R10b not on this tree"; bad "R11 not on this tree"; fi
 echo "== R12 the door as the collector login"
 if [[ $HAVEFIX == t ]]; then
   qq "create role $COL login password '$PW' in role pgvigil_collector"
-  CDSN="$PGVIGIL_REPO_DSN user=$COL password=$PW"
+  CDSN="$(dsn_set "$PGVIGIL_REPO_DSN" "user=$COL" "password=$PW")"
   cq() { psql "$CDSN" -XAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$1" 2>&1; }
   r12=""
   refuse() {   # $1 the SQLSTATE the refusal must carry, $2 what, $3 the call

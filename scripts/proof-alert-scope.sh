@@ -114,6 +114,7 @@
 #       for 'drop' (the held-sends log per kind).
 #  A pass's summary line must not say 'findings history not written' or 'digests not read'.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 : "${PGVIGIL_ADMIN_DSN:?}"
@@ -186,7 +187,7 @@ if [[ -z $JOINED ]]; then (cd "$TREE0" && go build -o "$BIN0" ./cmd/pgvigil) || 
 
 # ---- M: migration order ------------------------------------------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" -c "create database $REPO2" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO" PGVIGIL_REPO2_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO2"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")" PGVIGIL_REPO2_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO2")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 q2() { psql "$PGVIGIL_REPO2_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 mkdir -p "$WORK/drop" "$WORK/dig" "$WORK/dig2"
@@ -235,7 +236,7 @@ else
 fi
 
 # ---- R: the role contract ----------------------------------------------------------------------------------------------
-dsn() { echo "$PGVIGIL_ADMIN_DSN dbname=$REPO user=$1 password=$PW"; }
+dsn() { echo "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO" "user=$1" "password=$PW")"; }
 q "create role $COL login password '$PW' in role pgvigil_collector" >/dev/null
 q "create role $ALR login password '$PW' in role pgvigil_alerter" >/dev/null
 q "create role $RDR login password '$PW' in role pgvigil_reader" >/dev/null

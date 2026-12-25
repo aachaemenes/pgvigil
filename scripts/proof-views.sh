@@ -45,6 +45,7 @@
 #     POST /api/views -> 403 with it, nothing written.
 #  Red before the store: S 'no table pgvigil.ui_views'; A, N the route answers 404 'no such endpoint'.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 PARTS=${PGVIGIL_PARTS:-S A U N}
@@ -82,7 +83,7 @@ BIN=$WORK/pgvigil
 go build -o "$BIN" ./cmd/pgvigil || fail "go build"
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || fail "create database"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 { printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n'
   # u2, a viewer, is named in the key that decided before the roles: S2 proves it no longer decides;

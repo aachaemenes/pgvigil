@@ -23,9 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aachaemenes/pgvigil/internal/mssql"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // verifyLockClass is the advisory lock's first key (the second is the instance_id): one verify per instance.
@@ -127,7 +126,7 @@ func (s *Server) SweepVerifies(ctx context.Context) error {
 	if err := rows.Err(); err != nil || len(ids) == 0 {
 		return err
 	}
-	c, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	c, err := pgdsn.Connect(ctx, pgdsn.PoolConfig(s.pool).ConnConfig)
 	if err != nil {
 		return err
 	}
@@ -296,7 +295,7 @@ func (s *Server) MSSQLVerifyRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// one verify per instance: a session-level advisory lock, held for the run on a repository connection of its own
 	// (outside the UI pool, which a verify of hours would starve)
-	lockConn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	lockConn, err := pgdsn.Connect(ctx, pgdsn.PoolConfig(s.pool).ConnConfig)
 	if err != nil {
 		refuse(http.StatusServiceUnavailable, mssql.VerifyResult{Outcome: mssql.OutcomeRefused, Set: in.Shown,
 			Detail: "the repository could not open the verify's lock connection: nothing was sent"})

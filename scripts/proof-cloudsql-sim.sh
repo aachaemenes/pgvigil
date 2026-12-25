@@ -15,6 +15,7 @@
 # dbname in PGVIGIL_ADMIN_DSN (default host=127.0.0.1 port=5432 user=postgres). The store is a database this run
 # makes and drops.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 export PATH="$HOME/go/bin:/usr/local/go/bin:$PATH"
 ADMIN_DSN=${PGVIGIL_ADMIN_DSN:-host=127.0.0.1 port=5432 user=postgres}
@@ -61,7 +62,7 @@ echo "   the role as each login sees it: with VIEW ANY DEFINITION $S1, without i
 psql "$ADMIN_DSN dbname=postgres" -XAtqc "CREATE DATABASE $REPO_DB" >/dev/null; MADE_DB=1
 go build -o "$TMPD/pgvigil" ./cmd/pgvigil
 enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 export GCS_L1="sqlserver://$L1:$(enc "$P1")@127.0.0.1:$PORT?database=master&encrypt=true&TrustServerCertificate=true"
 export GCS_L0="sqlserver://$L0:$(enc "$P0")@127.0.0.1:$PORT?database=master&encrypt=true&TrustServerCertificate=true"
 cat > "$TMPD/cfg.yaml" <<EOF

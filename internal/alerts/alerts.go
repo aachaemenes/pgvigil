@@ -81,6 +81,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/textnow"
 )
 
@@ -1784,21 +1785,18 @@ func Run(ctx context.Context, log *slog.Logger, dsn string, chs []Channel) error
 }
 
 func pxpool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	// the sender's own login: alerts_dsn in the alerts: file, else the repository's (serve's watchdog names it so too)
+	cfg, err := pgdsn.ParsePool(dsn, "the alerts dsn")
 	if err != nil {
-		return nil, fmt.Errorf("alerts: repository dsn: %w", err)
+		return nil, fmt.Errorf("alerts: %w", err)
 	}
 	cfg.MaxConns = 2
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil alerts"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
-		return nil, err
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, err
 	}
 	return pool, nil

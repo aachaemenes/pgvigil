@@ -215,6 +215,7 @@
 #  Agent's own error log (rds_read_error_log @type = 2), RDS's other procedures (rds_* in msdb) beyond what the
 #  collections read, Windows authentication (AWS Managed Microsoft AD), RDS Custom.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection to a PostgreSQL in keyword form, no dbname}"
 STATE=${PGVIGIL_LAB_STATE:-.lab/aws-rds-mssql.env}
@@ -302,7 +303,7 @@ echo "  $MON_USER: $R"
   || bad "R: the collector's login holds '$R' (want ALTER TRACE,CONNECT SQL,VIEW ANY DEFINITION,VIEW SERVER STATE|0||sysjobactivity,sysjobhistory,sysjobs)"
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create database $REPO_DB"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
@@ -146,29 +147,35 @@ SET statement_timeout = '30s';
 SET lock_timeout = '2s';
 SET application_name = 'pgvigil';`
 
-// Connect opens one connection to an instance with the safety settings applied.
+// Connect opens one connection to an instance with the safety settings applied: its search_path is
+// pgdsn.InstancePath (pg_catalog, then the session's temporary schema), whatever the database, the login or the
+// string name, so the collections' SQL reaches no object another role made in a schema on the path.
 func Connect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
 	dsn := in.DSN()
 	if dsn == "" {
 		return nil, InstanceConnect(in.Name, fmt.Errorf("connect %s: dsn %q resolved to an empty string (unset variable or unreadable file)", in.Name, in.DSNRaw))
 	}
-	// task 201 DONE-2 (N10): pgx.Connect's own two steps, with DefaultConnectTimeout where the DSN sets no
-	// connect_timeout; a DSN that does not parse is a failed connect, as before
-	cfg, err := pgx.ParseConfig(dsn)
+	// pgdsn's parse and connect, with DefaultConnectTimeout where the DSN sets no connect_timeout; a DSN that does not
+	// parse is a failed connect, as before, its error pgdsn's words
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn")
 	var conn *pgx.Conn
 	var took time.Duration
 	if err == nil {
 		withConnectTimeout(cfg)
 		t0 := time.Now()
+		var t1 time.Time
 		// the password from AWS Secrets Manager first (B24e): the target is recorded right before the dial, and a
 		// secret that cannot be read is not the server's failure, so it is not reported as a connect
-		conn, err = dialWithSecret(ctx, in, cfg, func() { InstanceTarget(in.Name, PgTarget(cfg)); t0 = time.Now() }, // task 201 DONE-2 N8
-			func(c *pgx.ConnConfig) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, c) })
+		conn, err = dialWithSecret(ctx, in, cfg, func() { pgTargetNoted(in.Name, cfg, dsn); t0 = time.Now() },
+			func(c *pgx.ConnConfig) (*pgx.Conn, error) {
+				return pgdsn.ConnectInstance(ctx, c, func() { t1 = time.Now() })
+			})
 		var se *secrets.ReadError
 		if errors.As(err, &se) {
 			return nil, fmt.Errorf("connect %s: %w", in.Name, err)
 		}
-		took = connTook(t0) // the slow-connect tier: the connect itself, the session setup after it not counted
+		// the slow-connect tier: the login alone - the path's read-back and the session setup after it not counted
+		took = loginTook(t0, t1)
 	}
 	err = InstanceConnectTimed(in.Name, err, took)
 	if err != nil {

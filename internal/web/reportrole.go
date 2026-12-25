@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // ReportsConfig is the config's reports_dsn: Raw as the file writes it ("" = not in the file), DSN resolved.
@@ -199,11 +201,11 @@ func (d *reportsDoor) state(ctx context.Context) string {
 // check connects as the reports login and asks refusal, as a run does (a failed connection is a reason too); keep is
 // false for a cancelled check (its words say nothing of the login).
 func (d *reportsDoor) check(ctx context.Context) (why string, keep bool) {
-	cfg := d.cfg.Copy()
+	cfg := pgdsn.Copy(d.cfg)
 	cfg.ConnectTimeout = 10 * time.Second
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, err := pgx.ConnectConfig(cctx, cfg)
+	conn, err := pgdsn.Connect(cctx, cfg)
 	if err != nil {
 		return "reports_dsn does not connect: " + connWords(err) + "; " + storeRule, !errors.Is(err, context.Canceled)
 	}

@@ -88,6 +88,7 @@
 #  sandbox); a real mirrored database, log shipping pair or distributor; the sign of backupset.time_zone on a server
 #  whose clock is not UTC on REAL rows (the containers run in UTC; the expression is proven over literal rows); SQL Server 2016-2019, RDS, Managed Instance.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 #
 # PART S - the availability group gaps (task 382 and the tools audit's B1; migration 0143): `scripts/proof-mssql-hadr.sh
 # gaps` runs it ALONE, on a lab of its own (scripts/dag/trial.sh, KEEP=1: ag1 on d1a + d1b, ag2 on d2a + d2b, both
@@ -674,7 +675,7 @@ cleanup() {
 trap cleanup EXIT
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 # ---- the binary: the given one where the tree is wired, else a scratch build with the wiring's lines

@@ -50,6 +50,7 @@
 #  D. track_utility back on and pg_stat_statements dropped from the monitored database, collect: state 'not available',
 #     the reason 'pg_stat_statements is not installed in the connected database'; sessionsets_findings: 0 rows.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -69,9 +70,9 @@ psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" -c "create database $MDB" 
   -c "create role $MON login password '$MONPW' in role pg_monitor" -c "create role $APP login password '$APPPW'" >/dev/null
 psql "$ADMIN_DSN dbname=$MDB" -XAtq -c "create extension pg_stat_statements" >/dev/null
 [[ $(psql "$ADMIN_DSN dbname=$MDB" -XAt -c "show pg_stat_statements.track_utility") == on ]] || fail "track_utility is not on in the sandbox"
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export SBX_DSN="$ADMIN_DSN dbname=$MDB user=$MON password=$MONPW"
-APP_DSN="$ADMIN_DSN dbname=$MDB user=$APP password=$APPPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$MON" "password=$MONPW")"
+APP_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$APP" "password=$APPPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

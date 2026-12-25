@@ -26,6 +26,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/actions"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mssql"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // doorSet is one generation's doors.
@@ -321,10 +322,11 @@ func pageDSNRefusal(name, engine, dsn string) string {
 	if engine == config.EngineSQLServer {
 		return ""
 	}
-	pc, err := pgconn.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "instance "+name+"'s credential")
 	if err != nil {
 		return "instance " + name + ": its credential does not read as a PostgreSQL connection string"
 	}
+	pc := &cfg.Config
 	if pc.TLSConfig != nil && len(pc.TLSConfig.Certificates) > 0 || pc.KerberosSrvName != "" || pc.KerberosSpn != "" {
 		return "instance " + name + " signs in with this server's own identity (this server's environment: PGSSLCERT or PGSSLKEY): Community tools and custom reports run on it only from pgvigil.yaml"
 	}

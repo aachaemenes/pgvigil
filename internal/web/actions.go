@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/actions"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -63,10 +64,11 @@ func (s *Server) NewActions(ctx context.Context, c *ActionsConfig) (*Actions, er
 		return a, nil
 	}
 	a.doors = c.Doors
-	pc, err := pgxpool.ParseConfig(c.LogDSN)
+	pc, err := pgdsn.ParsePool(c.LogDSN, "the repository dsn (the actions audit login)")
 	if err != nil {
-		a.off = "the audit login's dsn does not parse"
-		return a, fmt.Errorf("actions audit dsn: %w", err)
+		// the helper's words: why the string was refused and its cure, no byte of the string
+		a.off = err.Error()
+		return a, err
 	}
 	pc.ConnConfig.ConnectTimeout = 10 * time.Second
 	rp := pc.ConnConfig.RuntimeParams
@@ -74,7 +76,7 @@ func (s *Server) NewActions(ctx context.Context, c *ActionsConfig) (*Actions, er
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "2000"
 	pc.MaxConns = 2
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	pool, err := pgdsn.NewPool(ctx, pc)
 	if err != nil {
 		a.off = "the audit login could not connect"
 		return a, fmt.Errorf("actions audit: %w", err)
@@ -272,9 +274,9 @@ func (a *Actions) superusers(ctx context.Context, instance, dsn string, sec *sec
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the monitoring dsn")
 	if err != nil {
-		return nil, errors.New("the monitoring dsn does not parse")
+		return nil, err
 	}
 	if err := secrets.FillPG(ctx, cfg, dsn, sec); err != nil {
 		return nil, err
@@ -282,7 +284,7 @@ func (a *Actions) superusers(ctx context.Context, instance, dsn string, sec *sec
 	cfg.ConnectTimeout = 10 * time.Second
 	cfg.RuntimeParams["application_name"] = "pgvigil-actions-check"
 	cfg.RuntimeParams["statement_timeout"] = "5000"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg) // pg_roles is pg_catalog's, whatever the database's path
 	if err != nil {
 		return nil, err
 	}

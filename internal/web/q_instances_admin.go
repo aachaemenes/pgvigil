@@ -47,6 +47,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/engines"
 	"github.com/aachaemenes/pgvigil/internal/mssql"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
@@ -236,7 +237,11 @@ func (s *Server) InstancesAdminView(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"file": file, "secret_dir": a.secretDir(), "dbadash": keys(a.DBADash), "writable": s.instancesOff() == "", "why_not": s.instancesOff(),
 		"can": s.roleCan(r)} // can: the session's role (B24f): every write of this page needs admin
 	parts := []struct{ k, q string }{
-		{"page", `SELECT a.name, a.engine, a.platform, a.auth, a.host, a.port, a.dbname, a.login, a.options, array_to_string(a.tags, ' ') AS tags,
+		// a stored host holding a byte the host rule refuses (config's hostRefusal: a space, '@', '/', '?', '#', a quote,
+		// ';', '=') is not shown: a login and its password, or a keyword string, saved into the field by an older build
+		{"page", `SELECT a.name, a.engine, a.platform, a.auth,
+		        CASE WHEN a.host ~ '[ @/?#;=''"]' THEN 'not shown: it holds a byte the host field refuses (it can hold a password); edit the instance to correct it' ELSE a.host END AS host,
+		        a.port, a.dbname, a.login, a.options, array_to_string(a.tags, ' ') AS tags,
 		        a.disabled, a.running_plans, a.source, a.dsn_ref IS NOT NULL AS has_credential, a.created_at, a.created_by, a.updated_at, a.updated_by,
 		        a.tested_at, a.tested_ok, a.tested_detail, i.instance_id, i.last_seen,
 		        (SELECT max(c.snapshot_at) FROM pgvigil.collection_dates c WHERE c.instance_id = i.instance_id AND c.status = 'ok') AS last_collected,
@@ -896,7 +901,12 @@ func testConnectionList(ctx context.Context, engine, dsn string, sec *secrets.Re
 			if errors.As(err, &se) {
 				return testResult{detail: err.Error()}
 			}
-			return testResult{detail: "the connection string: " + err.Error()}
+			// the opener's refusals of the string's own form name it already ('the connection string is refused: ...')
+			d := err.Error()
+			if !strings.HasPrefix(d, "the connection string") {
+				d = "the connection string: " + d
+			}
+			return testResult{detail: d}
 		}
 		defer func() { _ = db.Close() }()
 		db.SetMaxOpenConns(1)
@@ -919,14 +929,15 @@ func testConnectionList(ctx context.Context, engine, dsn string, sec *secrets.Re
 		t.notRun, t.collections = engines.NotRunning(cfg, in, nil, &info)
 		return t
 	case config.EnginePostgres:
-		pcfg, err := pgx.ParseConfig(dsn)
+		pcfg, err := pgdsn.Parse(dsn, "the instance's dsn")
 		if err != nil {
 			return testResult{detail: err.Error()}
 		}
 		if err := secrets.FillPG(cctx, pcfg, dsn, sec); err != nil {
 			return testResult{detail: err.Error()}
 		}
-		conn, err := pgx.ConnectConfig(cctx, pcfg)
+		// as the collector connects: search_path pgdsn.InstancePath, read back, so the test meets what the collector will
+		conn, err := pgdsn.ConnectInstance(cctx, pcfg)
 		if err != nil {
 			return testResult{detail: err.Error()}
 		}

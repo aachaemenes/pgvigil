@@ -17,6 +17,7 @@
 # fx-offline 'pgvigil has not read fx-offline for N minutes', N 35-60. 'verdict cards: ...; 0 FAIL'. Before the demo:
 # 'verdict unit: 0 FAIL' (a late collection named in the sentence whatever the band holds, the other states).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_verdict_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""
@@ -42,7 +43,7 @@ grep -q 'verdict-card' internal/web/dist/app.js || fail "the web bundle is older
 echo "== build and seed the demo into $DB, serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$WORK/pgvigil" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-240}"); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { cat "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done

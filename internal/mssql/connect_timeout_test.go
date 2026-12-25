@@ -368,7 +368,7 @@ func TestMsTarget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.dsn, err)
 		}
-		if got := msTarget(p); got != c.want {
+		if got := msTarget(p, c.dsn, "ms1"); got != c.want {
 			t.Errorf("%s: msTarget = %q (want %q)", c.dsn, got, c.want)
 		}
 	}

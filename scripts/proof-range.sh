@@ -61,6 +61,7 @@
 # stood in the run's notes), these lines came the day after and were reworded when the rows changed; R12's line was
 # written before its first run.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_range_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""
@@ -82,7 +83,7 @@ for p in $PORT $CDP; do ss -ltnH "( sport = :$p )" | grep -q . && fail "port $p 
 echo "== build and seed the demo (20 days) into $DB, serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-"$WORK/pgvigil" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB" -serve -listen "127.0.0.1:$PORT" -days 20 > "$WORK/demo.log" 2>&1 &
+"$WORK/pgvigil" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" -serve -listen "127.0.0.1:$PORT" -days 20 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-900}"); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { cat "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done
 grep -q 'pgvigil demo serving' "$WORK/demo.log" || { tail -5 "$WORK/demo.log"; fail "the demo did not come up"; }
@@ -130,7 +131,7 @@ c8=$(hdr "api/tables/top?instance=$ERP&from=$d60&to=$now")
 echo "== RB: what the repository keeps after 'pgvigil purge -days 8', then 'pgvigil purge -days 10'"; b0=$bad
 CFG="$WORK/repo.yaml"; printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 for d in 8 10; do
-  PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB" "$WORK/pgvigil" purge -config "$CFG" -days $d > "$WORK/purge.out" 2>&1 || { cat "$WORK/purge.out"; fail "RB: the purge -days $d failed"; }
+  PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" "$WORK/pgvigil" purge -config "$CFG" -days $d > "$WORK/purge.out" 2>&1 || { cat "$WORK/purge.out"; fail "RB: the purge -days $d failed"; }
 done
 hand=$(Q "select days, to_char(finished_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), (select to_char(max(started_at - make_interval(days => days)) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') from pgvigil.purge_runs) from pgvigil.purge_runs order by run_id desc limit 1")
 hm=$(Q "select coalesce(to_char(min(to_date(right(k.relname, 6) || '01', 'YYYYMMDD')), 'YYYY-MM-DD'), '') from pg_inherits i join pg_class k on k.oid = i.inhrelid join pg_class t on t.oid = i.inhparent join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'pgvigil' and k.relname ~ '_[0-9]{6}\$'")

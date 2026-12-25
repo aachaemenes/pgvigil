@@ -75,6 +75,7 @@
 # the accessibility rules (scripts/proof-a11y.sh walks every tab once wired); the fleet read's cost
 # at hundreds of instances; a screen reader's reading of the chain tree.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_runfleet_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""; MADE_DB=""
@@ -93,7 +94,7 @@ for t in chromium node psql python3 go curl; do command -v $t >/dev/null || fail
 echo "== build, seed the demo into $DB (one day), serve on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null; MADE_DB=1
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$WORK/pgvigil" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 1 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 240); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { cat "$WORK/demo.log"; fail "the demo serve died"; }; sleep 1; done

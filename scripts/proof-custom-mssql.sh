@@ -81,6 +81,7 @@
 #     docs/custom.md, not stopped), the check left in another principal's context (unreachable: the fence refuses
 #     every IMPERSONATE), the Custom tab drawn in a browser (the walks on the demo).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection to a PostgreSQL, keyword form, no dbname}"
 SUF=$RANDOM
@@ -200,7 +201,7 @@ for k in $LOGINS; do export "MS_$(tr '[:lower:]' '[:upper:]' <<<"$k")=$(dsn "$k"
 
 echo "--- the repository"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO_DB" >/dev/null; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 LONG=$(head -c 2000 /dev/zero | tr '\0' 'x')
 COLS51=$(for i in $(seq 1 51); do printf '%s%s AS c%s' "$([ "$i" -gt 1 ] && echo ', ')" "$i" "$i"; done)

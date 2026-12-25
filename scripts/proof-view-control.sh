@@ -58,6 +58,7 @@
 #  Red on the base before the view control (75c72186 + the two server halves): T top=1000 -> 400 'top must be 1..500'; W1-W8 FAIL 'no
 #  View control' (no button[data-view-control] on the page).
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 SUF=$RANDOM; REPO=pgvigil_vb_$SUF
@@ -102,7 +103,7 @@ BIN=$WORK/pgvigil
 (cd "$SRC" && CGO_ENABLED=0 go build -o "$BIN" ./cmd/pgvigil) || fail "go build"
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || fail "create database"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 "$BIN" demo -dsn "$PGVIGIL_REPO_DSN" -days 7 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log" >&2; fail "the demo seed"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\nviews:\n  shared_editors: [%s]\n' "$U2" > "$WORK/cfg.yaml"   # u2 named: the key no longer decides (W3)

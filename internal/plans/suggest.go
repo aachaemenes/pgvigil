@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
 
@@ -401,7 +402,10 @@ var ddlRE = regexp.MustCompile(`^CREATE INDEX CONCURRENTLY ON ((?:[a-z_][a-z0-9_
 // Hypo checks one suggested index with the planner through hypopg on the monitored server: the statement's plan cost
 // before and with the hypothetical index, and whether the plan uses it. The statement is planned, never run (its
 // generic plan when it has $n parameters). check, when set, is asked inside the read-only transaction before anything
-// is planned, as Explain asks it (serve passes its pgRefusal: a stored statement may predate the check).
+// is planned, as Explain asks it (serve passes its pgRefusal: a stored statement may predate the check). The check and
+// the read of hypopg's schema are pgvigil's own reads, under pgdsn.InstancePath for the transaction alone (PinLocal);
+// the statement, the hypothetical index's text and the plans are then taken under the login's own path again
+// (LoginPathLocal), and hypopg's functions are called by the schema that pinned read returned.
 func Hypo(ctx context.Context, dsn string, sec *secrets.Ref, datname, query, ddl string, check func(context.Context, pgx.Tx) (string, error)) (HypoResult, error) {
 	m := ddlRE.FindStringSubmatch(ddl)
 	if m == nil {
@@ -427,6 +431,10 @@ func Hypo(ctx context.Context, dsn string, sec *secrets.Ref, datname, query, ddl
 		return HypoResult{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	login, err := pgdsn.PinLocal(ctx, tx)
+	if err != nil {
+		return HypoResult{}, err
+	}
 	if check != nil {
 		why, err := check(ctx, tx)
 		if err != nil {
@@ -438,13 +446,36 @@ func Hypo(ctx context.Context, dsn string, sec *secrets.Ref, datname, query, ddl
 	}
 	mode := pgx.QueryExecModeExec
 	var res HypoResult
-	var hsch string
-	err = tx.QueryRow(ctx, `SELECT e.extversion, n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'hypopg'`, mode).Scan(&res.Hypopg, &hsch)
+	var hsch, other string
+	// hypopg's schema, and every function named as one of the two pgvigil calls that stands there and is not hypopg's
+	// own (no pg_depend row of kind 'e' on hypopg's extension): a role that may CREATE in that schema can stand an
+	// overload whose extra parameter has a default, and a call by name then fails as ambiguous ('is not unique') -
+	// so none is made, and the answer says why in words, naming each such function a DBA has to drop
+	err = tx.QueryRow(ctx, `SELECT e.extversion, n.nspname,
+       coalesce((SELECT pg_catalog.string_agg(DISTINCT p.proname::text COLLATE "C", ', ' ORDER BY p.proname::text COLLATE "C")
+                  FROM pg_catalog.pg_proc p
+                  WHERE p.pronamespace = n.oid AND p.proname IN ('hypopg_create_index', 'hypopg_reset')
+                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                                     WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid
+                                       AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                                       AND d.refobjid = e.oid AND d.deptype = 'e')), '')
+  FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'hypopg'`, mode).Scan(&res.Hypopg, &hsch, &other)
 	if errors.Is(err, pgx.ErrNoRows) {
 		res.Note = fmt.Sprintf("%s: hypopg is not installed in %s", NotChecked, orDefault(datname))
 		return res, nil
 	}
 	if err != nil {
+		return HypoResult{}, err
+	}
+	if other != "" {
+		if strings.Contains(other, ", ") {
+			res.Note = fmt.Sprintf("%s: functions %s that are not hypopg's stand in its schema %s; pgvigil calls none of them", NotChecked, other, hsch)
+		} else {
+			res.Note = fmt.Sprintf("%s: a function %s that is not hypopg's stands in its schema %s; pgvigil calls none of them", NotChecked, other, hsch)
+		}
+		return res, nil
+	}
+	if err := pgdsn.LoginPathLocal(ctx, tx, login); err != nil {
 		return HypoResult{}, err
 	}
 	if sc.MaxParam > 0 {
@@ -480,8 +511,9 @@ func Hypo(ctx context.Context, dsn string, sec *secrets.Ref, datname, query, ddl
 	}
 	// hypopg takes the statement without CONCURRENTLY
 	hypoDDL := strings.Replace(ddl, "CREATE INDEX CONCURRENTLY ON ", "CREATE INDEX ON ", 1)
-	// the extension's own schema: it need not be on the login's search_path
-	if err := tx.QueryRow(ctx, `SELECT indexname FROM `+quoteIdent(hsch)+`.hypopg_create_index($1)`, mode, hypoDDL).Scan(&res.IndexName); err != nil {
+	// the extension's own schema: it need not be on the login's search_path. The value's type is named with its schema
+	// too: this runs under the login's own path, where a 'text' written alone may be a type another role made
+	if err := tx.QueryRow(ctx, `SELECT indexname FROM `+quoteIdent(hsch)+`.hypopg_create_index($1::pg_catalog.text)`, mode, hypoDDL).Scan(&res.IndexName); err != nil {
 		return HypoResult{}, fmt.Errorf("hypopg_create_index: %w", err)
 	}
 	var after string

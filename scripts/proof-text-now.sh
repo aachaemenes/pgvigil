@@ -67,6 +67,7 @@
 # reached (said in TEXT-NOW's DONE): POST routes, the MCP door (proof-mcp), the alert sends under normalized / mixed,
 # the report-mail render (it reads the pages' API), a quote under 24 characters or with no space.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_textnow_$RANDOM"; SRV=""
@@ -95,7 +96,7 @@ fi
 echo "== build pgvigil and seed the demo into $DB"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 T0=$SECONDS
 timeout "${PGVIGIL_DEMO_WAIT_S:-600}" "$WORK/pgvigil" demo -dsn "$DSN" -days 1 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log"; fail "the seed"; }
 echo "seeded in $((SECONDS - T0)) s"

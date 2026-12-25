@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/secrets"
 )
 
@@ -98,6 +99,7 @@ type Heartbeat struct {
 	hourNew  time.Time                // the newest hour counted
 	seen     map[string]time.Time     // instance name: when this run last named it in the repository (seenDue)
 	targets  map[string]string        // instance name: its dial target (InstanceTarget: N8)
+	probeOff map[string]bool          // instance name: the address its connection opens to is not filed (InstanceProbe)
 	probe    *prober                  // the reachability probe (B24h-1b); nil when 'off'
 	// noProbeImport: the repository has no import_collector_probe (0254): not asked again this run
 	noProbeImport bool
@@ -159,6 +161,8 @@ func (h *Heartbeat) countConnectTimed(instance string, err error, took time.Dura
 		}
 	} else if AuthFailure(err) {
 		l.auth++
+	} else if _, opened := pgdsn.Refused(err); opened {
+		l.opened++ // the connection opened, and pgvigil closed it on its own refusal (its time is not counted)
 	}
 	if NoAnswer(err) {
 		l.noanswer++
@@ -205,16 +209,85 @@ func InstanceTarget(instance, target string) {
 	}
 }
 
+// InstanceProbe says whether the address an instance's connection opens to may be filed under its target's host (the
+// probe's target: collector_probe_host.address and collector_probe.address): false where the string's port or failover
+// partner can be a password's text (config.PGPortShown; mssqlopen.PortShown and PartnerShown). The target then hides
+// the port (':0') or names the server alone, but the address the driver dialled names that text; ':0' itself is no such
+// sign, since a named SQL Server instance's target is ':0' too. Nothing when no heartbeat runs.
+func InstanceProbe(instance string, shown bool) {
+	if h := current.Load(); h != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.probeOff == nil {
+			h.probeOff = map[string]bool{}
+		}
+		h.probeOff[instance] = !shown
+	}
+}
+
+// pgTargetNoted records a PostgreSQL instance's dial target and whether the probe may file the address its connection
+// opens to (InstanceProbe: not where the port stands after the password, config.PGPortShown), right before the dial.
+func pgTargetNoted(instance string, cfg *pgx.ConnConfig, dsn string) {
+	InstanceTarget(instance, PgTarget(cfg, dsn, instance))
+	InstanceProbe(instance, config.PGPortShown(dsn))
+}
+
+// hostNotShown opens the host part of a name-form target (NameTarget).
+const hostNotShown = "(host not shown - "
+
+// NameTarget is the dial target of an instance whose string gives its host only where a password's text can have
+// given it: the engine and the instance's own name, '<engine>:(host not shown - <name>)'. No host is
+// written, and the instance joins no other instance's target. Every reader that cuts a host from a target cuts this
+// one whole, '(host not shown - <name>)' (probe.go targetHost, 0254's collector_target_host), so a reader that groups
+// by that host groups the instance alone; the probe files nothing under it (hostHidden). The name's '%', ',', ':' and
+// '\' are percent-encoded, so no cut at one of them makes two names one.
+func NameTarget(engine, instance string) string {
+	r := strings.NewReplacer("%", "%25", ",", "%2C", ":", "%3A", `\`, "%5C")
+	return engine + ":" + hostNotShown + r.Replace(instance) + ")"
+}
+
+// hostHidden says whether a host cut from a target is a name-form target's (NameTarget).
+func hostHidden(host string) bool { return strings.HasPrefix(host, hostNotShown) }
+
 // PgTarget is a PostgreSQL config's dial target: 'postgres:<host>:<port>', its fallback hosts after it in order, each
-// once (pgx lists a host twice under sslmode=prefer: a try with TLS and one without).
-func PgTarget(cfg *pgx.ConnConfig) string {
+// once (pgx lists a host twice under sslmode=prefer: a try with TLS and one without). The target is stored for every
+// reader of the store, so where dsn - the string as written - gives the port as a pair after its password
+// (config.PGPortShown) every host's port is written as 0: 'postgres:<host>:0[,<host>:0...]', the shape every reader of
+// a target cuts its host from (probe.go targetHost, collector_target_host), and two servers on one host whose ports
+// stand only after their passwords share that one target. A host given as a pair after the password
+// (config.PGHostShown false) is not written at all: the target is the name-form (NameTarget). Nor is a TCP host, the
+// first or a fallback, that holds '=', ';', a quote or a space (config.HostHoldsKeyText): an empty 'host=' value or a
+// no-break space before the password makes pgx read the password's pair as the host. A socket folder is a path, where
+// those bytes are a path's own, and is named as it stands.
+func PgTarget(cfg *pgx.ConnConfig, dsn, instance string) string {
 	if cfg == nil {
 		return ""
 	}
-	first := strings.ToLower(cfg.Host) + ":" + strconv.Itoa(int(cfg.Port))
+	if !config.PGHostShown(dsn) {
+		return NameTarget("postgres", instance)
+	}
+	keyText := func(host string, port uint16) bool {
+		network, _ := pgconn.NetworkAddress(host, port)
+		return network != "unix" && config.HostHoldsKeyText(host)
+	}
+	if keyText(cfg.Host, cfg.Port) {
+		return NameTarget("postgres", instance)
+	}
+	for _, f := range cfg.Fallbacks {
+		if keyText(f.Host, f.Port) {
+			return NameTarget("postgres", instance)
+		}
+	}
+	at := func(host string, port uint16) string {
+		return strings.ToLower(host) + ":" + strconv.Itoa(int(port))
+	}
+	if !config.PGPortShown(dsn) {
+		at = func(host string, _ uint16) string { return strings.ToLower(host) + ":0" }
+	}
+	first := at(cfg.Host, cfg.Port)
 	t, seen := "postgres:"+first, map[string]bool{first: true}
 	for _, f := range cfg.Fallbacks {
-		if hp := strings.ToLower(f.Host) + ":" + strconv.Itoa(int(f.Port)); !seen[hp] {
+		if hp := at(f.Host, f.Port); !seen[hp] {
 			seen[hp] = true
 			t += "," + hp
 		}
@@ -235,8 +308,11 @@ const connectStreak = "(connect)"
 
 // InstanceConnect counts an instance's own connect (a collection's first: collect.Connect, the SQL Server connector)
 // as CountConnect does and keeps the instance's connect streak: a failure that is not a refused login adds one, an
-// opened or refused connect ends it (the server answered), a stop's cancel touches nothing. It returns err marked as
-// the instance's connect failure (its text unchanged; errors.Is / errors.As see through the mark).
+// opened or refused connect ends it (the server answered) - pgvigil's own refusal (pgdsn.Refused: a search_path read
+// back as another, a pooler's refusal of a startup parameter the connect sent) as well; any other SQLSTATE 08P01 at
+// the connect is a failed connect - and a stop's cancel touches nothing. It returns err marked as
+// the instance's connect failure (its text unchanged; errors.Is / errors.As see through the mark), but for pgvigil's
+// own refusal, which is returned unmarked so each run carries it to its collection's streak.
 func InstanceConnect(instance string, err error) error { return InstanceConnectTimed(instance, err, 0) }
 
 // InstanceConnectTimed is InstanceConnect with the connect's own time (CountConnectTimed's rule; took 0: not timed).
@@ -248,6 +324,9 @@ func InstanceConnectTimed(instance string, err error, took time.Duration) error 
 	}
 	if err == nil {
 		return nil
+	}
+	if refused, _ := pgdsn.Refused(err); refused {
+		return err
 	}
 	return &connectError{err}
 }
@@ -316,7 +395,9 @@ func (h *Heartbeat) instanceConnectTimed(instance string, err error, now time.Ti
 		h.streaks[sk] = s
 	}
 	was := s.fails
-	failed := err != nil && !AuthFailure(err)
+	// a refused login and pgvigil's own refusal are each the server's answer: they end the streak
+	refused, _ := pgdsn.Refused(err)
+	failed := err != nil && !AuthFailure(err) && !refused
 	if failed {
 		if s.fails == 0 {
 			s.since = now
@@ -331,6 +412,9 @@ func (h *Heartbeat) instanceConnectTimed(instance string, err error, now time.Ti
 	s.fresh = false
 	if err == nil {
 		return nil
+	}
+	if refused {
+		return err // pgvigil's own refusal: each run carries it to its collection's streak ('collection failing')
 	}
 	return &connectError{err}
 }
@@ -349,19 +433,34 @@ func withConnectTimeout(cfg *pgx.ConnConfig) {
 	}
 }
 
-// connectCounted is pgx.ConnectConfig counted for the instance's load, under DefaultConnectTimeout where the DSN set
-// no connect_timeout.
+// connectCounted is pgdsn.ConnectInstance counted for the instance's load, under DefaultConnectTimeout where the DSN
+// set no connect_timeout.
 func connectCounted(ctx context.Context, in config.Instance, cfg *pgx.ConnConfig) (*pgx.Conn, error) {
 	withConnectTimeout(cfg)
 	t0 := time.Now()
-	conn, err := dialWithSecret(ctx, in, cfg, func() { InstanceTarget(in.Name, PgTarget(cfg)); t0 = time.Now() },
-		func(c *pgx.ConnConfig) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, c) })
+	var t1 time.Time
+	// pgvigil's own reads on a monitored server: the session's search_path pgdsn.InstancePath, sent at its start and
+	// read back (pgdsn.ConnectInstance); the timer stops at the login, before the read-back
+	conn, err := dialWithSecret(ctx, in, cfg, func() { pgTargetNoted(in.Name, cfg, in.DSN()); t0 = time.Now() },
+		func(c *pgx.ConnConfig) (*pgx.Conn, error) {
+			return pgdsn.ConnectInstance(ctx, c, func() { t1 = time.Now() })
+		})
 	var se *secrets.ReadError
 	if errors.As(err, &se) {
 		return nil, err // the secret, not the server: not counted as a connect (B24e)
 	}
-	CountConnectTimed(in.Name, err, connTook(t0)) // the slow-connect tier times the per-database connects too (#6)
+	CountConnectTimed(in.Name, err, loginTook(t0, t1)) // the slow-connect tier times the per-database connects too (#6)
 	return conn, err
+}
+
+// loginTook is a PostgreSQL connect's time as the slow-connect tier keeps it: from t0 to t1, the moment the login
+// answered (ConnectInstance's loggedIn), so the path's read-back after it is not counted. With no login (t1 zero: the
+// connect failed) it is connTook(t0); a failed connect is counted, never timed, so that value is not kept.
+func loginTook(t0, t1 time.Time) time.Duration {
+	if t1.IsZero() {
+		return connTook(t0)
+	}
+	return max(t1.Sub(t0), time.Nanosecond)
 }
 
 // connTook: a PostgreSQL connect's time from t0, never under a nanosecond - a clock that moves in ticks (Windows'
@@ -625,14 +724,14 @@ func repoNotices(log *slog.Logger) func(*pgconn.PgConn, *pgconn.Notice) {
 // returned wait blocks until that is done (at most 15 s: the final beat 8 s, the stop mark 5 s, the pool's close): the
 // caller defers it, or the process ends first.
 func StartHeartbeat(ctx context.Context, log *slog.Logger, dsn string, info HeartbeatInfo) (wait func(), err error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
 		return nil, fmt.Errorf("heartbeat: %w", err)
 	}
 	cfg.MaxConns = 2
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-heartbeat"
 	cfg.ConnConfig.OnNotice = repoNotices(log)
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("heartbeat: %w", err)
 	}
@@ -869,7 +968,7 @@ func WatchdogStatus() string {
 // (the alert pass's advisory lock keeps one sender, alert_state keeps one alert). dsn: any repository login that may
 // read (the reader's).
 func Watchdog(ctx context.Context, log *slog.Logger, dsn string, pass func(context.Context) error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
 		SetWatchdogOff("the repository DSN: " + err.Error())
 		log.Warn("collector watchdog off", "err", err)
@@ -877,21 +976,17 @@ func Watchdog(ctx context.Context, log *slog.Logger, dsn string, pass func(conte
 	}
 	cfg.MaxConns = 1
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-watchdog"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		SetWatchdogOff("the repository: " + err.Error())
-		log.Warn("collector watchdog off", "err", err)
-		return
-	}
-	defer pool.Close()
+	// pgdsn.NewPool pings: a pool connects when first used, so the page says on only once the repository answered
+	// (pgxpool keeps no cancel of the context it is made with)
 	pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
-	err = pool.Ping(pctx)
+	pool, err := pgdsn.NewPool(pctx, cfg)
 	pcancel()
-	if err != nil { // a pool connects when first used: the page says on only once the repository answered
+	if err != nil {
 		SetWatchdogOff("the repository did not answer: " + err.Error())
 		log.Warn("collector watchdog off", "err", err)
 		return
 	}
+	defer pool.Close()
 	watchdog.Store("on")
 	log.Info("collector watchdog on: serve runs the alert pass while a collector is not seen for 5 minutes")
 	t := time.NewTicker(time.Minute)

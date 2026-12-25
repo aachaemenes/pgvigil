@@ -57,6 +57,7 @@
 # Not proven here: a real pg_cron or pgAgent (neither installed on this sandbox); a SQL Server job with an operator
 # notification (no operator is made); the pages in a browser (the shots are the slice's report).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 : "${PGVIGIL_ADMIN_DSN:?a superuser keyword DSN of the PostgreSQL sandbox}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox}"
 CT=${PGVIGIL_MSSQL_CONTAINER:-mssql-sandbox}; ADDR=${PGVIGIL_MSSQL_ADDR:-localhost:1433}
@@ -113,8 +114,8 @@ echo "binary: $WIRED"
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
 adm -c "create database $AGENT_DB"; MADE_AGENT=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export PG_AGENT_DSN="$ADMIN_DSN dbname=$AGENT_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export PG_AGENT_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$AGENT_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 # ---- the SQL Server side: a monitoring login and the job

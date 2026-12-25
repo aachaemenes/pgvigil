@@ -41,6 +41,7 @@
 #   KW-D (a RUN) the newest kits: exit 0 or 1; three kits with URL, sha256 and version; 14 tool lines, the collector
 #        line, every port line; deny 0.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 MODE=check
@@ -183,7 +184,7 @@ ks_sales
 
 # ---- the repository and serve ------------------------------------------------------------------------------------------
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || envfail "the repository database could not be made"
-export KW_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export KW_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 export KW_MS_R="sqlserver://pgvigil_read:$RPW@$ADDR?database=master&encrypt=true&TrustServerCertificate=true"
 printf 'repository:\n  dsn: env:KW_REPO_DSN\ninstances:\n  - name: testsql01\n    engine: sqlserver\n    dsn: env:KW_MS_R\n' > "$WORK/cfg.yaml"
 CFG=$WORK/cfg.yaml

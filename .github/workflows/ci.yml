@@ -37,6 +37,8 @@ jobs:
       - name: go test, with the repository-backed tests (fixture imports on this PostgreSQL)
         env:
           PGVIGIL_REPO_DSN: postgres://postgres:pgvigil@localhost:5432/pgvigil?sslmode=disable
+          PGVIGIL_DSNWORDS_SERVER_DSN: "host=localhost port=5432 user=postgres password=pgvigil dbname=postgres sslmode=disable"
+          PGVIGIL_DSNWORDS_REQUIRED: "1"   # the connection-string rows fail here where they would skip
         run: go test ./...
       - run: go build -o bin/pgvigil ./cmd/pgvigil
       - name: integration (migrate, collect as pg_monitor, settings history)

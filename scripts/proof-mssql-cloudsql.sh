@@ -28,6 +28,7 @@
 #     the slow capture's file under /var/opt/mssql/xevents/ (a running session's filename there); mssql_xe as
 #     pgv_monitor ends ok with the four sessions' states stored running (mssql_xe_state); then dropped.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection in keyword form, no dbname}"
 STATE=${PGVIGIL_LAB_STATE:-.lab/gcp-cloudsql.env}
@@ -80,7 +81,7 @@ printf '%s\n' "${L_OK[@]}" | grep -qx 'CREATE LOGIN' || fail "L: the monitor log
 echo "== A, D, J: the collector as $MON_USER (store $STORE)"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $STORE" >/dev/null
 go build -o "$WORK/pgvigil" ./cmd/pgvigil
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$STORE"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$STORE")"
 export GCS_MON_DSN="sqlserver://$MON_USER:$MON_PW@$GCS_IP:$GCS_PORT?database=master&encrypt=true&TrustServerCertificate=true"
 cat > "$WORK/cfg.yaml" <<'EOF'
 repository:

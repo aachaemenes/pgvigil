@@ -203,7 +203,24 @@ cause.
 
 A refused login, or a server that does not answer at the instance's own connect, is that instance's one finding
 (*authentication failing* or *server unreachable*): the collections that could not connect do not each raise
-*collection failing*. An empty or unreadable DSN shows as *server unreachable* too, its error in the detail. For an
+*collection failing*. An empty or unreadable DSN shows as *server unreachable* too, its error in the detail. A
+connect that pgvigil itself refuses after the server answered - the session's search_path read back as another path, or
+a pooler's refusal of a startup parameter the connect sent (SQLSTATE 08P01 with PgBouncer's words *unsupported startup
+parameter*, read before pgvigil clears the server's words) - ends the instance's run of failed connects, and each
+collection's run carries pgvigil's words to its own *collection failing*. The pooler answered, so it says nothing of
+whether the server behind it is up. Every other SQLSTATE 08P01 at the connect - PgBouncer's answers while the server
+behind it cannot be reached (*server login has been failing*, *client_login_timeout*), a full pool, PostgreSQL's own
+protocol faults - is a failed connect like any other, and its words give the code alone: the pooler's or the server's
+log holds its message. A pooler other than PgBouncer that refuses a startup parameter in other words reads as a failed
+connect, and a connect string of several hosts is pgvigil's refusal only when every host refused so. A host is read
+whole: under `sslmode` prefer (the default when the string sets none) or allow, a host gets a TLS attempt and a plain
+one, and it refused when one of them carries the refusal and the other ended at the TLS step - the TLS request
+answered with anything but yes (PgBouncer's default, its client TLS off) or the plain attempt answered *SSL required*
+(a PgBouncer that requires TLS). A host whose attempts all ended at the TLS step, or one that did not answer or
+answered otherwise, makes the connect a failed one. The refusal is
+shown live through PgBouncer 1.26.1 with `statement_timeout`; a refusal of `search_path` is not proven live:
+PgBouncer 1.26.1 tracks `search_path` by default (its configuration page, `track_extra_parameters`) and passes it,
+and no pooler that refuses it was run. For an
 instance the collector service reads (`pgvigil run`, which beats), *server unreachable* is raised after 3 failed
 connects in a row over a minute or more, and a refused login is *authentication failing* alone: one failed connect is
 not yet a server down (a restart, a failover or a network blip ends inside a minute), and the Collection dates page
@@ -276,7 +293,27 @@ for them, **slow connects** (source `pgvigil repository`), and the members' own 
 it stands (a member over the alert's level is still sent):
 - a **server** (a dial target: a SQL Server, an Azure SQL logical server and its databases, a PostgreSQL host and
   port) with 3 or more judged instances is slow when 3 or more of them and more than half are over their own warning -
-  its gateway or its login, not the collector; the alert's value is the server;
+  its gateway or its login, not the collector; the alert's value is the server. A dial target names its port only
+  where no password's text can have given it: a port written after the password - a `port=` key or a server value's
+  `,port` after `password=` in a SQL Server string, a URL's query port after its query password, a `port` pair after
+  the password in a PostgreSQL one - is shown as 0, and a SQL Server URL whose path, query or fragment holds an `@`
+  shows no port; so two servers on one host whose ports are written only after their passwords count as one server
+  here. To keep them apart, write the port before the password: in the server value (`server=host,port`) written
+  before `password=`, in a URL's host part, or as a key or pair before the password. A dial target names its host
+  only where no password's text can have given it either: a SQL Server string whose server key (any spelling) stands
+  after its password key, a SQL Server URL whose path, query or fragment holds an `@` (a login's own `user id=a@corp`
+  in its query too), a PostgreSQL string whose `host`
+  pair stands after its password, and a host (on SQL Server an instance name too) that holds `=`, `;`, a quote or a
+  space - a separator left out before the password, so the driver reads the password's pair as the host - get, in
+  place of a host, the engine and the instance's own name (`mssql:(host not shown - <instance>)`, the name with its
+  `%`, `,`, `:` and `\` percent-encoded: `sql01\prod` shows as `sql01%5Cprod`); so two instances on one host whose
+  server is written only after the password are two servers here, each alone, the probe does not ping that host, and
+  a page that lists hosts shows `(host not shown - <instance>)`. To have it counted with its host, write the server
+  before the password; a SQL Server URL whose query holds a login's `@` already has its server first: write that `@`
+  as `%40` (`user+id=a%40corp`), or put the login in the user part (`sqlserver://a%40corp:<password>@sql1`). The
+  probe pings no address a connection opened to when the string's port, or on SQL Server a failover partner, is
+  written after the password: that address can be the password's text. A target
+  stored before this release keeps its old form until the trim removes it (8 days by default, up to 30);
 - a **collector** is slow when 3 or more of the servers it reads and more than half are slow (a server of 1 or 2
   instances counts as slow when all of them are) - the collector's own CPU, DNS or network, not the servers; its value
   is the collector's host, and the servers' own *slow connects* at or under its level are held under it (a server

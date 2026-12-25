@@ -109,6 +109,7 @@
 #     The zoom (w9fold): one drag and the chip's x; two drags, the chip's x and every chart's Reset zoom the range before
 #     the first; a custom range, a drag, a chart's Reset zoom pressed (a real press) back to it with no chip.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_click_$RANDOM"; PORT=""; CDP=""; SRV=""; CHR=""
@@ -128,7 +129,7 @@ for _ in $(seq 1 20); do p=$((21000 + RANDOM % 9000)); if ! ss -ltnH "( sport = 
 echo "== build, seed the demo into $DB and serve it on 127.0.0.1:$PORT"
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$WORK/pgvigil" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 2 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 T0=$SECONDS

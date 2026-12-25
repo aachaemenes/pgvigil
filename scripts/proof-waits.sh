@@ -51,6 +51,7 @@
 #     delta 10, total 10; the statement's statements_current row removed (as the purge does), a bucket of 7 calls ->
 #     delta 7 (deltas sum 17), statements_current 7, total 7.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -69,9 +70,9 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export SBX_DSN="$ADMIN_DSN user=$MON password=$MONPW"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
 CTR_UP=0
 
 if command -v docker >/dev/null 2>&1; then

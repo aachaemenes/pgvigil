@@ -70,6 +70,7 @@
 #     Managed Instance and RDS, a login holding only VIEW SERVER PERFORMANCE STATE (the 2022 path of perfState), a
 #     memory grant waiting on a real server, a ring buffer record id restarting after a real restart.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox pair}"
 read -r -a CTS <<<"${PGVIGIL_MSSQL_CONTAINERS:-mssql-sandbox mssql-sandbox2}"
@@ -106,7 +107,7 @@ cleanup() {
 trap cleanup EXIT
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 # the logins on both servers, the proof database on the first
@@ -363,7 +364,7 @@ echo "P: OK"
 echo "--- DEMO. a two-day demo"
 adm -c "create database $DEMO_DB"; MADE_DEMO=1
 DPORT=$(for p in $(seq 18231 18270); do ss -ltn | grep -qE "(127.0.0.1|\[::1\]):$p " || { echo $p; break; }; done)
-"$BIN" demo -dsn "$ADMIN_DSN dbname=$DEMO_DB" -days 2 -serve -listen 127.0.0.1:$DPORT > "$WORK/demo.log" 2>&1 & DEMO_PID=$!
+"$BIN" demo -dsn "$(dsn_set "$ADMIN_DSN" "dbname=$DEMO_DB")" -days 2 -serve -listen 127.0.0.1:$DPORT > "$WORK/demo.log" 2>&1 & DEMO_PID=$!
 for _ in $(seq 1 600); do grep -q "demo serving" "$WORK/demo.log" && break; kill -0 $DEMO_PID 2>/dev/null || break; sleep 1; done
 grep -q "demo serving" "$WORK/demo.log" || { tail -5 "$WORK/demo.log" >&2; fail "DEMO: the demo never served"; }
 D=http://127.0.0.1:$DPORT/api

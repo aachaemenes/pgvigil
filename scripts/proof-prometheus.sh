@@ -43,6 +43,7 @@
 # token always differs; the release's tarball checked against its own sha256sums.txt (a corrupted download caught,
 # a replaced release not: no checksum from another source is at hand), the box's architecture read.
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d /tmp/pgv-prom-XXXXXX)
@@ -81,13 +82,13 @@ PROM=$WORK/prometheus-$PROMV.linux-$PARCH
 
 echo "== seed the demo (1 day) into $DB"
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null || fail "create database"
-"$BIN" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB" -days 1 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log"; fail "the demo seed"; }
+"$BIN" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" -days 1 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log"; fail "the demo seed"; }
 Q() { psql "$PGVIGIL_ADMIN_DSN dbname=$DB" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 PW=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "drop role if exists pgv_prom_ui_$SFX" -c "create role pgv_prom_ui_$SFX login password '$PW' in role pgvigil_reader, pgvigil_auth" >/dev/null || fail "the serve login"
 HOSTPART=$(sed -nE 's/.*host=([^ ]+).*/\1/p' <<< "$PGVIGIL_ADMIN_DSN"); PORTPART=$(sed -nE 's/.*port=([0-9]+).*/\1/p' <<< "$PGVIGIL_ADMIN_DSN")
 export UI_DSN="host=${HOSTPART:-127.0.0.1} port=${PORTPART:-5432} user=pgv_prom_ui_$SFX password=$PW dbname=$DB sslmode=disable"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 TOK=$(head -c 30 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'); TOK=${TOK}abcdefghij0123456789; TOK=${TOK:0:40}
 printf '%s\n' "$TOK" > "$WORK/token"; chmod 600 "$WORK/token"
 printf '%s' "${TOK:0:10}" > "$WORK/short"
@@ -206,7 +207,7 @@ NOTPROD=$(Q "SELECT string_agg(c.key, ',' ORDER BY c.key) FROM pgvigil.metric_ca
 NK=$(Q "SELECT count(DISTINCT family || '.' || metric) FROM pgvigil.metrics_newest() WHERE metric <> 'cut'")
 sleep 6
 curl -s -H "$(h "$TOK")" -o "$WORK/m5.txt" "$B/metrics"
-python3 -I - "$WORK/m5.txt" "$PGVIGIL_ADMIN_DSN dbname=$DB" > "$WORK/p5conv.txt" <<'PY' || no "P5: the body against metrics_newest: $(cat "$WORK/p5conv.txt")"
+python3 -I - "$WORK/m5.txt" "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")" > "$WORK/p5conv.txt" <<'PY' || no "P5: the body against metrics_newest: $(cat "$WORK/p5conv.txt")"
 import subprocess, sys
 body = {}
 for ln in open(sys.argv[1]):
@@ -300,10 +301,10 @@ if [[ ${PROM_SCALE:-1000} -gt 0 && $P8GO == 0 ]]; then
 elif [[ ${PROM_SCALE:-1000} -gt 0 ]]; then
   echo "P8 starts at a 5-minute load of $(load5) (waited $(( $(date +%s) - w0 )) s)"
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB8" >/dev/null || fail "create $DB8"
-  t0=$(date +%s); "$BIN" demo -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB8" -days 1 -instances "${PROM_SCALE:-1000}" -workers 16 > "$WORK/demo8.log" 2>&1 || { tail -3 "$WORK/demo8.log"; fail "the scale seed"; }
+  t0=$(date +%s); "$BIN" demo -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB8")" -days 1 -instances "${PROM_SCALE:-1000}" -workers 16 > "$WORK/demo8.log" 2>&1 || { tail -3 "$WORK/demo8.log"; fail "the scale seed"; }
   echo "seeded ${PROM_SCALE:-1000} instances in $(( $(date +%s) - t0 )) s"
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "grant connect on database $DB8 to pgv_prom_ui_$SFX" >/dev/null 2>&1
-  export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB8"; export UI_DSN="${UI_DSN/dbname=$DB/dbname=$DB8}"
+  export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB8")"; export UI_DSN="${UI_DSN/dbname=$DB/dbname=$DB8}"
   printf '%s\n' "$TOK" > "$WORK/token"
   "$BIN" migrate -config "$WORK/on.yaml" >/dev/null 2>&1
   start "$WORK/s8.log" "http://127.0.0.1:$PORT" -config "$WORK/on.yaml" -dsn env:UI_DSN -listen "127.0.0.1:$PORT" || fail "the scale serve: $(tail -3 "$WORK/s8.log")"

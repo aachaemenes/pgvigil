@@ -40,6 +40,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mssqlopen"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
@@ -620,18 +621,14 @@ func openImportStore(ctx context.Context, repoDSN string, dry bool) (*pgxpool.Po
 	if strings.TrimSpace(repoDSN) == "" {
 		return nil, errors.New("the pgvigil repository's dsn is empty")
 	}
-	cfg, err := pgxpool.ParseConfig(repoDSN)
+	cfg, err := pgdsn.ParsePool(repoDSN, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
 	cfg.MaxConns = 2
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-dbadash-import"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg) // the pool and its first connect (the repository's first answer)
 	if err != nil {
-		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	if err := importRights(ctx, pool, dry); err != nil {

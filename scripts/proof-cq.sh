@@ -54,6 +54,7 @@
 #   P3  the collector's repository dsn through pgbouncer in transaction mode: 10 asks each done and claimed within 6 s
 #       (the 5 s poll), and a running cancel still ends 'cancelled'
 set -u
+. "$(dirname "$0")/dsn.sh"
 export LC_ALL=C
 : "${PGVIGIL_ADMIN_DSN:?names the monitored PostgreSQL target as a superuser, keyword form, no dbname}"
 WORK=$(mktemp -d); N=$(( $(od -An -N3 -tu4 /dev/urandom | tr -d ' ') % 900000 + 100000 )); NOTPROVEN=()
@@ -108,7 +109,7 @@ psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create da
 MADE_TGT=1
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $MON login password '$PW' in role pg_monitor" >/dev/null || fail "the PostgreSQL target login $MON"
 MADE_MON=1
-export TGT_MON="$PGVIGIL_ADMIN_DSN dbname=$TGT user=$MON password=$PW"
+export TGT_MON="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$TGT" "user=$MON" "password=$PW")"
 CDIR=${PGVIGIL_COMMUNITY_DIR:-}; MS=""
 if [[ -n "$CDIR" && -r "$CDIR/sp_WhoIsActive.sql" ]]; then
   MSSQL_SA_PASSWORD="Pg$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n')!a1"; export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"

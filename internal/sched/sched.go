@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/engines"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
@@ -194,13 +194,13 @@ func newPageLease(dsn string, log *slog.Logger) *pageLease {
 // DSN's pool_* keys never reach the server as startup parameters). Called with mu held.
 func (l *pageLease) callRepo(ctx context.Context, holder string) (int64, error) {
 	if l.conn == nil {
-		pc, err := pgxpool.ParseConfig(l.dsn)
+		pc, err := pgdsn.ParsePool(l.dsn, "the repository dsn")
 		if err != nil {
 			return 0, err
 		}
 		cc := pc.ConnConfig
 		cc.RuntimeParams["application_name"] = "pgvigil-page-lease"
-		c, err := pgx.ConnectConfig(ctx, cc)
+		c, err := pgdsn.Connect(ctx, cc)
 		if err != nil {
 			return 0, err
 		}

@@ -45,6 +45,7 @@
 #     /api/pooler: state ok, one pool with cl_waiting 2, findings 3; /api/pooler?part=state for the second instance: 0
 #     rows (the shell shows no Pooler tab).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_REPO_DSN:?}"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 PGB_IMAGE=${PGB_IMAGE:-edoburu/pgbouncer:v1.24.1-p1}
@@ -74,11 +75,11 @@ psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" -c "create database $MDB" 
 psql "$ADMIN_DSN dbname=$MDB" -XAtq -c "create extension pg_stat_statements" -c "create extension pg_buffercache" \
   -c "create table public.pgv_mem_hot as select g as id, repeat('x', 200) as pad from generate_series(1, 20000) g" \
   -c "grant select on public.pgv_mem_hot to $APP" -c "grant connect on database $MDB to $APP" >/dev/null
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export SBX_DSN="$ADMIN_DSN dbname=$MDB user=$MON password=$MONPW"
-export SBX2_DSN="$ADMIN_DSN dbname=$MDB2 user=$MON password=$MONPW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export SBX_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$MON" "password=$MONPW")"
+export SBX2_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB2" "user=$MON" "password=$MONPW")"
 export PGB_DSN="host=127.0.0.1 port=$PGBPORT dbname=pgbouncer user=$STATSU password=$STATSPW sslmode=disable"
-APP_DSN="$ADMIN_DSN dbname=$MDB user=$APP password=$APPPW"
+APP_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$MDB" "user=$APP" "password=$APPPW")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:

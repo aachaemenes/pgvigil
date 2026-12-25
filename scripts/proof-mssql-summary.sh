@@ -37,6 +37,7 @@
 #  than the collector's default; the PostgreSQL database-state part (pgdb); the FULL / DIFF / LOG split of backup
 #  findings and the five checks areas' texts (proof-clickmap T10 seeds them); DBA Dash's cell text (the page's).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 DB="pgvigil_mssqlsum_$RANDOM"; CFG=$(mktemp); WORK=$(mktemp -d); CREATED=""; SPID=""
@@ -50,7 +51,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB"; CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\n' > "$CFG"
 q() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 "$BIN" migrate -config "$CFG" >/dev/null 2>&1 || fail "migrate"

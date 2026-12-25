@@ -53,6 +53,7 @@
 #  NOT PROVEN HERE: Windows volumes (drive letters and mounted folders: no Windows SQL Server in this proof), SQL
 #     Server 2016-2019, Managed Instance and RDS, a server with thousands of databases, a FILESTREAM container.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox}"
 CT=${PGVIGIL_MSSQL_CONTAINER:-mssql-sandbox}; ADDR=${PGVIGIL_MSSQL_ADDR:-localhost:1433}
@@ -89,7 +90,7 @@ cleanup() {
 trap cleanup EXIT
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 [ "$(sq "SELECT ISNULL(DB_ID('$DB'), 0) + ISNULL(DB_ID('$DBC'), 0) + ISNULL(SUSER_ID('$L1'), 0) + ISNULL(SUSER_ID('$L2'), 0)")" = 0 ] || fail "setup: a name of this run exists already (suffix $SUF): run again"

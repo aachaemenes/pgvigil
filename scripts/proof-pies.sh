@@ -45,6 +45,7 @@
 #    wedge under a resting pointer, so one fresh box marking that wedge's row, that wedge alone popped, is right
 #    (a lab run); a label's whole number is the legend's shown share rounded (the legend's 3.5 % reads 4 %).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_pies_$(date +%s)_$$_$RANDOM"; MADE=""; PORT=""; SRV=""; CHR=""; CDP=""
@@ -83,7 +84,7 @@ BIN=${PGVIGIL_BIN:-}
 if [[ -z "$BIN" ]]; then CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil; BIN="$WORK/pgvigil"; fi
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
 MADE=1
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$BIN" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 8 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 for _ in $(seq 1 "${PGVIGIL_DEMO_WAIT_S:-300}"); do grep -q 'pgvigil demo serving' "$WORK/demo.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || { tail -5 "$WORK/demo.log"; die "the demo serve died"; }; sleep 1; done

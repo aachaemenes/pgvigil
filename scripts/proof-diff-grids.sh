@@ -132,6 +132,7 @@
 # or SQL Server (their collectors are proven by proof-jobs-history.sh and the SQL Server proofs: this proof seeds
 # their stored shapes); a fleet large enough to time table_size_fleet.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 export PATH=$HOME/.local/share/mise/shims:$PATH
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser keyword DSN of the PostgreSQL sandbox}"
@@ -209,8 +210,8 @@ BIN=$WORK/pgvigil
 echo "binary: $WIRED"
 
 for d in "$REPO_DB" "$D1" "$D2"; do adm -c "create database $d" || fail "create database $d"; MADE_DBS+=("$d"); done
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
-export DG_A_DSN="$ADMIN_DSN dbname=$D1" DG_B_DSN="$ADMIN_DSN dbname=$D2"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
+export DG_A_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$D1")" DG_B_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$D2")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 d1() { psql "$DG_A_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 d2() { psql "$DG_B_DSN" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }

@@ -150,6 +150,13 @@ func PageCloudRefusal(p PageInstance) string {
 	if why := PageCloudShape(p); why != "" {
 		return why
 	}
+	// the host rule first: the two messages below print the host, and a login and its password typed into the host
+	// field ('mon:pw@db1') would print with it
+	if h := strings.TrimSpace(p.Host); h != "" {
+		if err := hostRefusal(h); err != nil {
+			return err.Error()
+		}
+	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p.Host), "."))
 	if a := p.AWS; a != nil {
 		if a.Profile != "" && !slices.Contains(d.PageAWSProfiles, a.Profile) {

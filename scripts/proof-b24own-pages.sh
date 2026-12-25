@@ -46,6 +46,7 @@
 #  Red on the saved views' base (the server halves, no page wiring): O1, O2, O2b-O2d FAIL 'no own switch'; O3 FAIL (no own=1
 #  on its reads); O4 FAIL (the pick is 902 / 70002); O9 not reached (it runs inside O1, which stops at 'no own switch').
 set -uo pipefail
+. "$(dirname "$0")/dsn.sh"
 : "${PGVIGIL_ADMIN_DSN:?}"
 cd "$(dirname "$0")/.."
 SUF=$RANDOM; REPO=pgvigil_op_$SUF; U1=op$SUF; U1PW=a$RANDOM$RANDOM$RANDOM
@@ -82,7 +83,7 @@ BIN=$WORK/pgvigil
 (cd "$SRC" && CGO_ENABLED=0 go build -o "$BIN" ./cmd/pgvigil) || fail "go build"
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $REPO" >/dev/null || fail "create database"
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 "$BIN" demo -dsn "$PGVIGIL_REPO_DSN" -days 7 > "$WORK/demo.log" 2>&1 || { tail -5 "$WORK/demo.log" >&2; fail "the demo seed"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$WORK/cfg.yaml"; CFG=$WORK/cfg.yaml

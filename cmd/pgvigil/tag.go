@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -45,7 +46,11 @@ func runTag(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := pgx.Connect(ctx, cfg.Repository.DSN())
+	pc, err := pgdsn.Parse(cfg.Repository.DSN(), "the repository dsn")
+	if err != nil {
+		return err
+	}
+	conn, err := pgdsn.Connect(ctx, pc)
 	if err != nil {
 		return fmt.Errorf("repository: %w", err)
 	}

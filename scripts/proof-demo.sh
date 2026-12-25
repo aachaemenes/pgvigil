@@ -56,6 +56,7 @@
 #                within 150 s a live snapshot newer than
 #                the seed's anchor; SIGINT exits 0 and leaves no postmaster.pid
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 DB="pgvigil_it_demo_$RANDOM"; CFG=$(mktemp); WORK=$(mktemp -d); CREATED=""; SPID=""; GPID=""
@@ -76,7 +77,7 @@ late() { (( TICKS >= ${1:-12} )); }
 # notproven <check> [detail] [ticks]: ticks is the check's own bound (12 by default: the chains' pause)
 notproven() { echo "NOT PROVEN: seed took $TICKS ticks (>= ${3:-12}): $1, seed $SEEDNO${2:+ ($2)}"; NOTPROVEN+="${NOTPROVEN:+; }$1 (seed $SEEDNO, $TICKS ticks)"; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB"; CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\n' > "$CFG"
 P() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 "$BIN" migrate -config "$CFG" >/dev/null 2>&1 || fail "migrate"

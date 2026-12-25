@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -10,11 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mcp"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/web"
 )
 
@@ -46,10 +44,10 @@ func runMCP(ctx context.Context, log *slog.Logger, args []string) error {
 		return &configError{fmt.Errorf("-dsn %s resolves to nothing: set it to the reader login's connection string", *dsnFlag)}
 	}
 	var secret string
-	if pc, err := pgx.ParseConfig(dsn); err == nil {
+	if pc, err := pgdsn.Parse(dsn, "-dsn"); err == nil {
 		secret = pc.Password
 	} else {
-		return &configError{errors.New("-dsn does not parse as a PostgreSQL connection string")}
+		return &configError{err}
 	}
 	cfg := &config.Config{}
 	exp := expectedIntervals(cfg) // every collection's default interval
@@ -75,9 +73,9 @@ func runMCP(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 		defer door.Close()
-		selCfg, err := pgx.ParseConfig(dsn)
+		selCfg, err := pgdsn.Parse(dsn, "-dsn")
 		if err != nil {
-			return &configError{errors.New("-dsn does not parse as a PostgreSQL connection string")}
+			return &configError{err}
 		}
 		door.Wrap = web.WrapSelect
 		door.Select = func(ctx context.Context, sql string) ([]string, []string, [][]any, bool, string, error) {

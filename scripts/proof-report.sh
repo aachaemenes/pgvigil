@@ -69,6 +69,7 @@
 #   C2 degraded  the repository dropped under the running server: the About page still opens, says Version 'not read'
 #                and Monitored 'not read', and its mail link still goes to support@pgvigil.com with those words
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 for t in go psql unzip awk sha256sum; do command -v $t >/dev/null || { echo "FAIL: $t is not on this machine" >&2; exit 1; }; done
@@ -107,7 +108,7 @@ CGO_ENABLED=0 go build -ldflags "-X main.version=$VER" -o "$BIN" ./cmd/pgvigil
 VLINE=$("$BIN" version)
 case "$VLINE" in "pgvigil $VER ("*) ;; *) fail "the version line: $VLINE" ;; esac
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB password=$REPO_PW"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "password=$REPO_PW")"
 q() { psql "$PGVIGIL_ADMIN_DSN dbname=$DB" -XAtq -c "$1"; }
 cat > "$CFG" <<EOF
 # a commented-out line: postgres://owner:$REPO_PW@$HOST/x
@@ -239,12 +240,12 @@ ok "A10 -names: the two instance names kept, the secrets and the other names sti
 
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create role $COLL login in role pgvigil_collector" -c "create role $READER login in role pgvigil_reader" >/dev/null
 ZC=$WORK/coll.zip
-"$BIN" report -config "$CFG" -out "$ZC" -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB user=$COLL" >/dev/null || fail "A11: report as the collector login exited $?"
+"$BIN" report -config "$CFG" -out "$ZC" -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$COLL")" >/dev/null || fail "A11: report as the collector login exited $?"
 unz "$ZC" repository.txt | grep -qxF "migration level: $LEVEL" || fail "A11: the collector login did not read the migration level: $(unz "$ZC" repository.txt)"
 unz "$ZC" instances.txt | grep -qF "this login may not read it" || fail "A11: instances.txt as the collector: $(unz "$ZC" instances.txt)"
 [[ $(unz "$ZC" collection-errors.txt | grep -cF "this login may not read it") == 2 ]] || fail "A11: collection-errors.txt as the collector: $(unz "$ZC" collection-errors.txt)"
 ZR=$WORK/reader.zip
-"$BIN" report -config "$CFG" -out "$ZR" -dsn "$PGVIGIL_ADMIN_DSN dbname=$DB user=$READER" >/dev/null || fail "A11: report as the reader login exited $?"
+"$BIN" report -config "$CFG" -out "$ZR" -dsn "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$READER")" >/dev/null || fail "A11: report as the reader login exited $?"
 unz "$ZR" instances.txt | grep -qxF "2 instance(s)" || fail "A11: instances.txt as the reader: $(unz "$ZR" instances.txt)"
 [[ $(unz "$ZR" collection-errors.txt | grep -cxF "3 row(s)") == 2 ]] || fail "A11: collection-errors.txt as the reader: $(unz "$ZR" collection-errors.txt)"
 ok "A11 logins: the collector's reads the level and says what it may not read; the reader's reads all"

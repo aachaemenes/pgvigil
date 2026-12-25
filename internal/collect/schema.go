@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
@@ -575,11 +576,9 @@ func (c schemaCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info p
 // or a database over the cap fails the database, so its stored snapshot stays; read_at is that transaction's now(),
 // the moment its snapshot stands for), then the event trigger's state and rows. A failure of the trigger's read is
 // noted on the database's row and the objects still count; a failure of the objects read still returns the trigger's
-// rows, with the error.
+// rows, with the error. Its connection is opened by pgdsn.ConnectInstance (RunInstance's, or schemaReadOther's), so its
+// search_path is pgdsn.InstancePath.
 func schemaRead(ctx context.Context, conn *pgx.Conn, since *time.Time, mode string) ([]Row, error) {
-	if _, err := conn.Exec(ctx, `SET search_path = pg_catalog`); err != nil {
-		return nil, fmt.Errorf("search_path: %w", err)
-	}
 	var version int
 	var hasSQLBody bool
 	if err := conn.QueryRow(ctx, schemaBodyProbeSQL).Scan(&version, &hasSQLBody); err != nil {
@@ -842,9 +841,9 @@ func schemaReadOther(ctx context.Context, in config.Instance, db string, since *
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
 	conn, err := connectCounted(ctx, in, cfg)

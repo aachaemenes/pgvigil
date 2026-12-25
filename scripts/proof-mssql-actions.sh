@@ -63,6 +63,7 @@
 #  NOT PROVEN HERE: a Windows login as the actions login, Azure SQL Managed Instance and RDS (no SQL Server Agent
 #     rights of this shape were tried there), a session id reused inside the milliseconds between the check and KILL.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}" "${MSSQL_SA_PASSWORD:?the sa password of the SQL Server sandbox}"
 CT=${PGVIGIL_MSSQL_CONTAINER:-mssql-sandbox}; ADDR=${PGVIGIL_MSSQL_ADDR:-localhost:1433}
@@ -119,7 +120,7 @@ trap cleanup EXIT
 command -v jq >/dev/null || fail "setup: jq is needed"
 adm() { psql "$ADMIN_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 adm -c "create database $REPO_DB"; MADE_REPO=1
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 
 [ "$(sq "SELECT ISNULL(SUSER_ID('$MON'), 0) + ISNULL(SUSER_ID('$ACT'), 0) + ISNULL(SUSER_ID('$APP'), 0) + ISNULL(SUSER_ID('$APP2'), 0) + ISNULL(SUSER_ID('$NOR'), 0) + ISNULL(SUSER_ID('$SYS'), 0) + (SELECT COUNT(*) FROM msdb.dbo.sysjobs WHERE name = '$JOB')")" = 0 ] \

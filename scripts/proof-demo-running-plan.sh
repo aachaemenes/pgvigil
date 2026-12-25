@@ -26,6 +26,7 @@
 #  Red on the code before the fix: S1 no row; S2 interval_secs 0 or no row; S3 404; C no 'running' source (the sources
 #  answer 'pgvigil holds no plan of these hashes'), and the PostgreSQL words absent.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?}"
 WORK=$(mktemp -d); DB="pgvigil_drp_$RANDOM"; PORT=""; CDP=""; SRV=""; CHR=""
@@ -46,7 +47,7 @@ echo "== build the page and pgvigil, seed the demo into $DB and serve it on 127.
 (cd web && npm ci --no-audit --no-fund > "$WORK/npm.log" 2>&1 && npm run build >> "$WORK/npm.log" 2>&1) || { tail -20 "$WORK/npm.log"; fail "the page build"; }
 CGO_ENABLED=0 go build -o "$WORK/pgvigil" ./cmd/pgvigil
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 "$WORK/pgvigil" demo -dsn "$DSN" -serve -listen "127.0.0.1:$PORT" -days 1 > "$WORK/demo.log" 2>&1 &
 SRV=$!
 T0=$SECONDS

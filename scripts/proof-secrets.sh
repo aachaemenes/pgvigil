@@ -47,6 +47,7 @@
 #     the actions audit table, nor a report zip. NOT PROVEN here: the page's one-off connects (Cancel / Terminate,
 #     EXPLAIN, Hypo, the advisor, the Test) need serve with a signed-in user: Go cases (TestFillPG, TestMSLogin).
 set -Eeuo pipefail
+. "$(dirname "$0")/dsn.sh"
 trap 'echo "STOPPED: line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 cd "$(dirname "$0")/.."
 : "${PGVIGIL_ADMIN_DSN:?a superuser connection to a PostgreSQL in keyword form, no dbname, no password}"
@@ -106,7 +107,7 @@ aws secretsmanager create-secret --region "$REGION" --name "$SECRET" --secret-st
 rm -f "$WORK/s1.json"
 echo "LAB START: secret $SECRET in $REGION (tag pgvigil-proof=$SUF), about USD 0.001 for the hour"
 padmin "create database $REPO_DB"; MADE_DB=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$REPO_DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 PGHOSTPART=$(sed -E 's/(^| )user=[^ ]*//' <<<"$PGVIGIL_ADMIN_DSN")
 IFS=, read -r MSH MSP <<<"$PGVIGIL_PROOF_MS"
