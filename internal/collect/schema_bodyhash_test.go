@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 
 // TestSchemaReadAfterTheBodyMask (PGVIGIL_REPO_DSN): a function whose body sets a covered setting, stored by v0.3.0's
 // read (its body's hash prefix over the raw body), then migrate's rewrite, then the schema reads as v0.3.2's collector
-// makes them (schemaMaskSettings, schemaFinish) under mask_settings on, through the schema import:
+// makes them (schemaMaskTexts, schemaFinish) under mask_settings on, through the schema import:
 //   - the first read after the migrate writes 0 history rows, and a second read 0;
 //   - a real change to the body before the value still writes its one row (one after it is cut with the value);
 //   - the read sends the hash the row would have had over the unmasked body for that function alone - none for a
@@ -46,7 +47,7 @@ func TestSchemaReadAfterTheBodyMask(t *testing.T) {
 		t.Helper()
 		objs := []Row{fn("public.f()", b), fn("public.g()", "BEGIN PERFORM 1; END")}
 		if mask {
-			schemaMaskSettings(objs)
+			schemaMaskTexts(objs, true)
 		}
 		schemaFinish(objs)
 		rows := append([]Row{{"kind": "db", "dbid": int64(1), "datname": "app", "read_at": when, "objects": len(objs)}}, objs...)
@@ -70,8 +71,8 @@ func TestSchemaReadAfterTheBodyMask(t *testing.T) {
 		t.Fatal(err)
 	}
 	objs := read(at.Add(time.Hour), true, body(""))
-	sent, has := objs[0]["unmasked_hash"].(string)
-	if !has {
+	sent, has := objs[0]["unmasked_hash"].([]string)
+	if !has || len(sent) == 0 {
 		t.Errorf("BODYHASH: red - the function whose body the mask changed sends no hash over its unmasked body")
 	}
 	if _, other := objs[1]["unmasked_hash"]; other {
@@ -88,8 +89,11 @@ func TestSchemaReadAfterTheBodyMask(t *testing.T) {
 	if n := changes(); n != 1 {
 		t.Errorf("BODYHASH: red - a real change to the body wrote %d history rows, want ONE", n)
 	}
-	sentDef, _ := objs[0]["unmasked_def_hash"].(string)
-	for _, v := range []string{sent, sentDef} {
+	sentDef, _ := objs[0]["unmasked_def_hash"].([]string)
+	if len(sentDef) != len(sent) {
+		t.Errorf("BODYHASH: red - %d hashes and %d definition's own hashes sent", len(sent), len(sentDef))
+	}
+	for _, v := range slices.Concat(sent, sentDef) {
 		if v == "" {
 			t.Errorf("BODYHASH: red - the function whose body the mask changed sends an empty hash over its unmasked text")
 			continue

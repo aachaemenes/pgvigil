@@ -136,6 +136,16 @@ func upgradeSpellings(v string) []string {
 	}
 }
 
+// printedLiteral is text as the server prints a literal of it: its quotes doubled, and E” with its backslashes doubled where
+// it holds one.
+func printedLiteral(text string) string {
+	lit := "'" + strings.ReplaceAll(strings.ReplaceAll(text, `\`, `\\`), "'", "''") + "'"
+	if strings.Contains(text, `\`) {
+		return "E" + lit
+	}
+	return lit
+}
+
 // upgradePlant plants the instance's stored text as v0.3.1 stored it, every spelling in every place the password pass
 // reads: the statements' and the monitor's text, a vacuum's query, the schema read's definitions (a function's body)
 // and changes and DDL log, Performance Insights' text, pg_cron's jobs and runs (each run's message quoting the value
@@ -157,10 +167,14 @@ func upgradePlant(ctx context.Context, t *testing.T, conn *pgx.Conn, id int) int
 		v := fmt.Sprintf("%s%dz", upgradeHead, i)
 		text := upgradeSpellings(v)[i]
 		si := fmt.Sprint(i) // a key's part, sent as text
-		// a definition as the server prints one (pg_get_functiondef's $function$ tag, which a spelling's own $$ cannot
-		// close); a spelling a cut read alone makes - a URL that ends the text inside its password - never stands in a
-		// definition, which is never cut, so it is planted in every other place
-		def := "function public.f" + fmt.Sprint(i) + "() language sql as $function$ " + text + " $function$ body sha256:0123456789abcdef"
+		// a definition as the schema read of v0.3.0 and v0.3.1 stored a function's: its arguments with their defaults, its
+		// settings as proconfig prints them (no quotes) and its body as a hash alone; the spelling stands in a default, a
+		// literal the server prints. A spelling a cut read alone makes - a URL that ends the text inside its password -
+		// never stands in a definition, which is never cut, so it is planted in every other place
+		lit := printedLiteral(text)
+		def := "function (p text DEFAULT " + lit + "::text) returns void language sql volatile cost 100 set app.dsn=host=h " +
+			"pass" + "word=" + v + " dbname=d body sha256:0123456789abcdef"
+		idx := "CREATE INDEX i ON public.t USING btree (((note = " + lit + "::text)))"
 		cutOnly := strings.Contains(text, "://app:") && strings.HasSuffix(text, v)
 		plan := `{"Plan": {"Node Type": "Result", "Output": [` + jsonString(text) + `]}, "Query Text": ` + jsonString(text) + `}`
 		for _, q := range []struct {
@@ -177,6 +191,10 @@ func upgradePlant(ctx context.Context, t *testing.T, conn *pgx.Conn, id int) int
 			   VALUES ($1, 'up:' || $2::text, 'auto_explain', $3, $3, 'text', $4, $5, 'app', $6::jsonb)`, []any{id, si, at, "Result\n  Output: " + text, text, plan}},
 			{`INSERT INTO pgvigil.schema_objects (instance_id, dbid, kind, identity, hash, def_hash, first_seen, snapshot_at, definition)
 			   VALUES ($1, 1, 'function', 'public.f' || $2::text || '()', 'h' || $2::text, 'd' || $2::text, $3, $3, $4)`, []any{id, si, at, def}},
+			{`INSERT INTO pgvigil.index_inventory (instance_id, dbid, indexrelid, datname, columns, index_def, first_seen, snapshot_at)
+			   VALUES ($1, 1, $2, 'app', $3::text, $3::text, $4, $4)`, []any{id, i, idx, at}},
+			{`INSERT INTO pgvigil.index_state (instance_id, dbid, indexrelid, problem, datname, covered_by_def, index_def, undo_sql, first_seen, snapshot_at)
+			   VALUES ($1, 1, $2, 'redundant', 'app', $3::text, $3::text, $3::text || ';', $4, $4)`, []any{id, i, idx, at}},
 			{`INSERT INTO pgvigil.schema_changes (instance_id, snapshot_at, dbid, kind, identity, change, attribute, before, after)
 			   VALUES ($1, $2, 1, 'function', 'public.f' || $3::text || '()', 'changed', 'definition', $4, $4)`, []any{id, now, si, def}},
 			{`INSERT INTO pgvigil.schema_ddl_log (instance_id, snapshot_at, dbid, log_id, statement) VALUES ($1, $2, 1, $3, $4)`, []any{id, now, i, text}},
@@ -193,7 +211,7 @@ func upgradePlant(ctx context.Context, t *testing.T, conn *pgx.Conn, id int) int
 			{`INSERT INTO pgvigil.custom_results (instance_id, snapshot_at, check_name, status, row_count, columns, rows, rows_kept)
 			   VALUES ($1, $2, 'up' || $3::text, 'ok', 1, '["n", "text"]', jsonb_build_array(jsonb_build_array($4::int, $5::text)), true)`, []any{id, now, si, i, text}},
 		} {
-			if cutOnly && (strings.Contains(q.sql, "schema_objects") || strings.Contains(q.sql, "schema_changes")) {
+			if cutOnly && (strings.Contains(q.sql, "schema_objects") || strings.Contains(q.sql, "schema_changes") || strings.Contains(q.sql, "index_")) {
 				continue
 			}
 			if _, err := conn.Exec(ctx, q.sql, q.args...); err != nil {

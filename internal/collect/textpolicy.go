@@ -31,6 +31,7 @@ const (
 	partitionNotKept      = "a partition of a table (not kept under query_text none)"
 	settingsNotKept       = "(the values are not kept under query_text normalized)"
 	undoScriptNotKept     = "(not kept under query_text normalized: the script holds a value)"
+	undoScriptSecret      = "(not kept: the script holds a password or a key)"
 	definitionDefHashKey  = "def_hash"
 	definitionIndexDefKey = "index_def"
 )
@@ -82,6 +83,34 @@ func applyDefinitionPolicy(r Row, mode string) {
 	}
 }
 
+// maskIndexTexts masks a password or a key in an index row's definitions under full (a key-taking call in an expression,
+// a predicate's literal), as the schema read masks the same text (maskDefinitionPasswords); an undo script that holds one
+// is no script without it.
+func maskIndexTexts(r Row) {
+	if _, ok := r[definitionIndexDefKey]; !ok {
+		return
+	}
+	for _, k := range indexTextKeys {
+		s, isStr := r[k].(string)
+		if !isStr {
+			continue
+		}
+		if k == "undo_sql" {
+			r[k] = maskUndoScript(s)
+		} else {
+			r[k] = maskDefinitionPasswords(s)
+		}
+	}
+}
+
+// maskUndoScript is an index's undo script as it is stored: whole, or not at all where it holds a password or a key.
+func maskUndoScript(s string) string {
+	if maskDefinitionPasswords(s) != s {
+		return undoScriptSecret
+	}
+	return s
+}
+
 // definitionUnderPolicy is one schema object's stored definition under mode (none or normalized).
 func definitionUnderPolicy(def string, kind any, mode string) string {
 	if mode == "none" {
@@ -109,6 +138,9 @@ func applyTextPolicy(rows []Row, mode string) {
 		policyEventKey(r, mode) // a slow statement's log event key (logevents.go), its carriers dropped in every mode
 	}
 	if mode == "" || mode == "full" {
+		for _, r := range rows {
+			maskIndexTexts(r)
+		}
 		return
 	}
 	for _, r := range rows {

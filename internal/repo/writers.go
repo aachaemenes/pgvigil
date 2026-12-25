@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Writer is a session in the repository's database that carries a name every pgvigil release before v0.3.2 gives its
+// Writer is a session in the repository's database that carries a name every pgvigil release before this one gives its
 // connections to the repository: a collector's (run, collect) or a web process's (serve: its read pool and its action
 // door's audit pool).
 type Writer struct {
@@ -22,17 +22,18 @@ type Writer struct {
 	Start *time.Time // nil when the server does not show the session's details to this login
 }
 
-// The application names of the repository connections: oldNames are every release's before v0.3.2 (the repository
+// The application names of the repository connections: oldNames are every release's before this one (the repository
 // connection, serve's read pool, serve's audit pool), forced over the DSN by each; this release's own names differ, so
 // a session of an old name in the repository's database is an older release's.
 const (
-	ownRepoName = "pgvigil-repo 0062"
+	ownRepoName = "pgvigil-repo 0062t"
 	// ServeName is serve's read pool, ServeAuditName its action door's audit pool, which writes plans and the actions log
-	ServeName      = "pgvigil-serve 0062"
-	ServeAuditName = "pgvigil-serve-audit 0062"
+	ServeName      = "pgvigil-serve 0062t"
+	ServeAuditName = "pgvigil-serve-audit 0062t"
 )
 
-var oldNames = []string{"pgvigil-repo", "pgvigil-serve", "pgvigil-serve-audit"}
+var oldNames = []string{"pgvigil-repo", "pgvigil-serve", "pgvigil-serve-audit",
+	"pgvigil-repo 0062", "pgvigil-serve 0062", "pgvigil-serve-audit 0062"} // v0.3.2's
 
 // olderWriterWords are in every refusal of a writer older than the repository (0062: ensure_instance, import_plans,
 // import_actions_log).
@@ -47,7 +48,7 @@ func OlderWriterRefused(err error) bool {
 
 // what is the older process a session's name says it is.
 func (w Writer) what() string {
-	if w.App == "pgvigil-repo" {
+	if strings.HasPrefix(w.App, "pgvigil-repo") {
 		return "a collector"
 	}
 	return "a web process (serve)"
@@ -82,7 +83,7 @@ SELECT pid, application_name, usename::text, host(client_addr), backend_start
  ORDER BY pid`
 
 // OlderWriters is every session of an older release's connection to the repository in this database: a collector or
-// a web process (serve) of a release before v0.3.2, which writes in that release's form what migrate rewrites. It sees a
+// a web process (serve) of a release before this one, which writes in that release's form what migrate rewrites. It sees a
 // direct connection; behind a pooler it sees the pooler's own connections to the repository, and an older pgvigil that
 // holds none at that moment is not seen (its writes then meet the 0062 refusals once that file has committed).
 func (r *Repo) OlderWriters(ctx context.Context) ([]Writer, error) {

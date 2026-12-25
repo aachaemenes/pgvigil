@@ -176,16 +176,16 @@ func eachRange(ctx context.Context, db TxConn, pass, table string, st *RangeStat
 // rangeCond is a range's condition on its relation's rows: the instance ($1) and the range's tids ($2, $3).
 const rangeCond = `instance_id = $1 AND ctid >= $2::tid AND ctid < $3::tid`
 
-// pwDefinition is the password mask (maskPasswords, or maskPasswordsWhole where no server copy writes the place) on a
-// stored definition, its body's hash suffix kept (maskDefinition's rule).
-func pwDefinition(s string, mask func(string) string) string {
+// pwDefinition is the password mask on a stored definition: the one the schema read runs (maskDefinitionPasswords), its body's
+// hash suffix kept (maskDefinition's rule).
+func pwDefinition(s string) string {
 	suffix := bodySuffixRE.FindString(s)
-	return mask(strings.TrimSuffix(s, suffix)) + suffix
+	return maskDefinitionPasswords(strings.TrimSuffix(s, suffix)) + suffix
 }
 
 // pwTextRange masks the text columns cols of a place's rows (mask: maskPasswords on a statement place, whose stored
-// text must equal the server copy's; maskPasswordsWhole where no server copy writes it; a definition keeps its body's
-// hash suffix), each row through its own ctid inside the range's transaction.
+// text must equal the server copy's; maskPasswordsWhole where no server copy writes it; pwDefinition on a definition),
+// each row through its own ctid inside the range's transaction.
 func pwTextRange(id int, cols []string, where string, mask func(string) string) rangeFn {
 	return func(ctx context.Context, tx pgx.Tx, rel, lo, hi string) (int64, error) {
 		conds := make([]string, len(cols))
@@ -222,7 +222,7 @@ func pwTextRange(id int, cols []string, where string, mask func(string) string) 
 				if v == nil {
 					continue
 				}
-				if m := pwDefinition(*v, mask); m != *v {
+				if m := mask(*v); m != *v {
 					out[i], changed = m, true
 				}
 			}
@@ -512,7 +512,7 @@ func pwSchemaObjectsRange(id int) rangeFn {
 				rows.Close()
 				return 0, err
 			}
-			m := pwDefinition(def, maskPasswordsWhole)
+			m := pwDefinition(def)
 			if m == def {
 				continue
 			}
@@ -694,8 +694,52 @@ func PasswordPassColumns() []string {
 			out = append(out, p.table+"."+c)
 		}
 	}
+	for _, p := range indexTextPlaces {
+		for _, c := range p.cols {
+			out = append(out, p.table+"."+c)
+		}
+	}
 	return append(out, "actions_log.detail", "log_events.statement", "log_events.detail", "plans.query", "plans.plan_text", "plans.plan",
 		"schema_objects.definition", "query_text.query", "custom_results.rows")
+}
+
+// indexTextPlaces are the stored definitions of indexes, masked as the read masks them (maskIndexTexts).
+var indexTextPlaces = []struct {
+	table string
+	cols  []string
+	mask  func(string) string
+}{
+	{"index_inventory", []string{"index_def", "columns"}, maskDefinitionPasswords},
+	{"index_state", []string{"index_def", "covered_by_def"}, maskDefinitionPasswords},
+	{"index_state", []string{"undo_sql"}, maskUndoScript},
+}
+
+// DefinitionPass is the password pass over the stored definitions alone - the schema's objects and their changes, the
+// indexes - for a store whose password pass v0.3.2 ran: that release's schema read stored a definition's password again
+// after it. It needs none of the instance's settings, so migrate runs it for every instance, one no file names too.
+func DefinitionPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (int64, error) {
+	if stats == nil {
+		stats = &RangeStats{}
+	}
+	places := []struct {
+		table string
+		fn    rangeFn
+	}{{"schema_changes", pwTextRange(id, []string{"before", "after"}, "", pwDefinition)}, {"schema_objects", pwSchemaObjectsRange(id)}}
+	for _, p := range indexTextPlaces {
+		places = append(places, struct {
+			table string
+			fn    rangeFn
+		}{p.table, pwTextRange(id, p.cols, "", p.mask)})
+	}
+	var total int64
+	for _, p := range places {
+		n, err := eachRange(ctx, db, "definitions", p.table, stats, p.fn)
+		if err != nil {
+			return total, fmt.Errorf("the definitions' pass (%s): %w", p.table, err)
+		}
+		total += n
+	}
+	return total, nil
 }
 
 // PasswordPass is migrate's password pass over what the repository already holds of one instance (from v0.3.2): every
@@ -715,19 +759,14 @@ func PasswordPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (Re
 		stats = &RangeStats{}
 	}
 	for _, p := range settingTextPlaces {
-		if p.table == "actions_log" {
-			continue // its own range below: the statement and the detail together (pwActionsLogRange)
+		if p.table == "actions_log" || p.table == "schema_changes" {
+			continue // the actions log's own range is below: its statement and detail together; the changes' is DefinitionPass
 		}
-		where := p.where
-		if p.table == "schema_changes" {
-			where = "" // a password may stand in any attribute's text
-		}
-		mask := maskPasswords // a statement place: the stored text must equal the server copy's at collection
-		if p.table == "schema_changes" || p.table == "pi_sql" {
-			// no server copy writes it: a cut would change a long text that holds no value
+		mask := maskPasswords    // a statement place: the stored text must equal the server copy's at collection
+		if p.table == "pi_sql" { // no server copy writes it: a cut would change a long text that holds no value
 			mask = maskPasswordsWhole
 		}
-		n, err := eachRange(ctx, db, "password", p.table, stats, pwTextRange(id, p.cols, where, mask))
+		n, err := eachRange(ctx, db, "password", p.table, stats, pwTextRange(id, p.cols, p.where, mask))
 		if err != nil {
 			return w, fmt.Errorf("the password pass (%s): %w", p.table, err)
 		}
@@ -741,7 +780,6 @@ func PasswordPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (Re
 		{"actions_log", pwActionsLogRange(id), &w.OtherText},
 		{"log_events", pwLogEventsRange(id), &w.LogEvents},
 		{"plans", pwPlansRange(id), &w.Plans},
-		{"schema_objects", pwSchemaObjectsRange(id), &w.Schema},
 		{"query_text", pwActivityRange(id), &w.ActivityText},
 		{"custom_results", pwCustomRowsRange(id), &w.OtherText},
 	} {
@@ -751,5 +789,7 @@ func PasswordPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (Re
 		}
 		*f.n += n
 	}
-	return w, nil
+	n, err := DefinitionPass(ctx, db, id, stats)
+	w.Schema += n
+	return w, err
 }

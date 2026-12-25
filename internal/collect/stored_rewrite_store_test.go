@@ -410,17 +410,17 @@ func TestStoredRewriteAfterMaskTurnedOn(t *testing.T) {
 	}
 }
 
-// TestSchemaGateBothWays (PGVIGIL_REPO_DSN): v0.3.2's files gate both ways on the repository's own collation. After
-// Migrate the v0.3.2 binary counts the store current; with its files' rows taken out (a v0.3.0 store) it does not, and
+// TestSchemaGateBothWays (PGVIGIL_REPO_DSN): the files after v0.3.0's gate both ways on the repository's own collation. After
+// Migrate this binary counts the store current; with its files' rows taken out (a v0.3.0 store) it does not, and
 // names the newest of them - the words 'run pgvigil migrate' follow from that in runScheduler; the v0.3.0 binary, whose newest
-// file is 0062_phase3f_join.sql, counts a v0.3.2 store current by its own comparison (schema_latest() >= its newest
+// file is 0062_phase3f_join.sql, counts this store current by its own comparison (schema_latest() >= its newest
 // name). The order of the two names under the database's collation and under "C" is printed with the collation.
 func TestSchemaGateBothWays(t *testing.T) {
 	dsn := os.Getenv("PGVIGIL_REPO_DSN")
 	if dsn == "" {
 		t.Skip("PGVIGIL_REPO_DSN not set")
 	}
-	const patchFile, tagNewest = "0062_subscription_state.sql", "0062_phase3f_join.sql"
+	const patchFile, tagNewest = "0062_text_definitions.sql", "0062_phase3f_join.sql"
 	ctx := context.Background()
 	r, err := repo.Open(ctx, dsn)
 	if err != nil {
@@ -442,7 +442,7 @@ func TestSchemaGateBothWays(t *testing.T) {
 	t.Logf("SCHEMAGATE collation %s: max over v0.3.0's newest file and %s = %s (C: %s); with the letter-suffixed name instead = %s", coll, patchFile, maxDB, maxC, maxDBa)
 	ok, latest, err := r.SchemaCurrent(ctx)
 	if err != nil || !ok || latest != patchFile {
-		t.Errorf("SCHEMAGATE: red - after Migrate the v0.3.2 binary counts the store current %v (newest file %s, err %v)", ok, latest, err)
+		t.Errorf("SCHEMAGATE: red - after Migrate this binary counts the store current %v (newest file %s, err %v)", ok, latest, err)
 	}
 	var have string
 	_ = conn.QueryRow(ctx, `SELECT pgvigil.schema_latest()`).Scan(&have)
@@ -464,8 +464,8 @@ func TestSchemaGateBothWays(t *testing.T) {
 			_, _ = conn.Exec(ctx, `INSERT INTO pgvigil.schema_version (version, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`, g.Version, g.At)
 		}
 	}()
-	if err != nil || len(gone) != 3 {
-		t.Fatalf("SCHEMAGATE: %d files' rows taken out (%v), want v0.3.2's 3", len(gone), err)
+	if err != nil || len(gone) != 4 {
+		t.Fatalf("SCHEMAGATE: %d files' rows taken out (%v), want this version's 4 after v0.3.0's", len(gone), err)
 	}
 	if ok, latest, err := r.SchemaCurrent(ctx); err != nil || ok || latest != patchFile {
 		t.Errorf("SCHEMAGATE: red - on a v0.3.0 store the v0.3.2 binary counts it current %v (newest file %s, err %v), want false naming %s", ok, latest, err, patchFile)

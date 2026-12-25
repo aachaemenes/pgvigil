@@ -259,7 +259,7 @@ func TestMigrateEndReopensThePasswordPasses(t *testing.T) {
 // in the repository's database - its read pool 'pgvigil-serve' or the action door's audit pool 'pgvigil-serve-audit',
 // which writes plans and the actions log by instance id. migrate changes nothing and ends naming the session's pid.
 func TestMigrateRefusesAnOlderServeAtItsStart(t *testing.T) {
-	for _, app := range []string{"pgvigil-serve-audit", "pgvigil-serve"} {
+	for _, app := range []string{"pgvigil-serve-audit", "pgvigil-serve", "pgvigil-serve-audit 0062", "pgvigil-repo 0062"} {
 		t.Run(app, func(t *testing.T) {
 			e := gateName("owsv")
 			ctx, _, conn, dsn, ids := gateStore(t, e)

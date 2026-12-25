@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -290,34 +292,171 @@ func MaskSettingsText(s string) string {
 	return m
 }
 
-// schemaMaskSettings is the schema read's settings mask (mask_settings on): an object's definition - a function's
-// 'set name=value, ...' among it - and its body, before schemaFinish hashes them, so neither the stored definition,
-// its hashes nor the body's hash prefix are made from a covered value.
+// maskDefinitionPasswords masks what may be a password or a key in a schema object's or an index's definition, a text the
+// server printed: each literal is read as the text it holds, a statement or a connection string (a doubled quote one, and in
+// E” a backslash's next byte), and masked by the statement text's whole mask (maskPasswordsWhole); a literal among the
+// arguments of a call that takes a key (pwKeyCallNames) is masked whole. A changed literal is written back the server's
+// way. What the mask cuts ends with the literal and the text around it stays: the statement mask over the whole definition
+// cut a view whose own words name ALTER ROLE and, later, a password. The read runs it before the hashes and migrate's pass
+// runs the same one (pwDefinition), so a stored definition and the next read of it are one text. A name in double quotes is
+// passed over; a literal the text ends inside is read to the end and left open.
 //
-// Where the mask changes a definition or a function's body, the text as read rides beside it (schemaDefUnmasked,
-// schemaBodyUnmasked) to schemaFinish, which makes from it the hash and the definition's own hash the row would have
-// had over the unmasked text and drops it: the schema import takes a stored row with those hashes as unchanged (a text
-// stored before v0.3.2's mask), so no history row is written for it.
-func schemaMaskSettings(objs []Row) {
-	for _, o := range objs {
-		for _, k := range []string{"definition", "body"} {
-			if s, ok := o[k].(string); ok {
-				if m, did := maskCoveredSettings(s); did {
-					o[k] = m
-					if k == "body" {
-						o[schemaBodyUnmasked] = s
-					} else {
-						o[schemaDefUnmasked] = s
-					}
+// A function's 'set name=value, ...' stands at its definition's end with no quotes (functionSettingsRE): it holds no
+// statement, so the whole mask reads it as it stands.
+func maskDefinitionPasswords(s string) string {
+	if m := functionSettingsRE.FindStringSubmatch(s); m != nil && functionHeadRE.MatchString(s) {
+		return maskDefinitionLiterals(m[1]) + maskPasswordsWhole(s[len(m[1]):])
+	}
+	return maskDefinitionLiterals(s)
+}
+
+// functionHeadRE is how the read opens a function's or a procedure's definition.
+var functionHeadRE = regexp.MustCompile(`^(?:window function|function|procedure) \(`)
+
+// maskDefinitionLiterals is maskDefinitionPasswords on a text whose every value is a literal.
+func maskDefinitionLiterals(s string) string {
+	if !strings.Contains(s, "'") {
+		return s
+	}
+	var b strings.Builder
+	from := 0           // what is not written yet
+	depth, key := 0, -1 // the brackets open here, and the depth a key-taking call's own opened at
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			n := strings.IndexByte(s[i+1:], '"')
+			if n < 0 {
+				return b.String() + s[from:] // the text ends inside the name
+			}
+			i += n + 1
+			continue
+		case '(':
+			if depth++; key < 0 && keyCallBefore(s[:i]) {
+				key = depth
+			}
+			continue
+		case ')':
+			if key == depth {
+				key = -1
+			}
+			depth = max(depth-1, 0)
+			continue
+		}
+		if s[i] != '\'' {
+			continue
+		}
+		at := i
+		esc := i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !nameByte(s[i-2]))
+		if esc {
+			at--
+		}
+		var text strings.Builder
+		closed := false
+		for i++; i < len(s); i++ {
+			switch {
+			case esc && s[i] == '\\' && i+1 < len(s):
+				i++
+				if s[i] != '\\' && s[i] != '\'' {
+					text.WriteByte('\\') // an escape the server does not print: its two bytes stay in the text
 				}
+				text.WriteByte(s[i])
+				continue
+			case s[i] != '\'':
+				text.WriteByte(s[i])
+				continue
+			case i+1 < len(s) && s[i+1] == '\'':
+				text.WriteByte('\'')
+				i++
+				continue
+			}
+			closed = true
+			break
+		}
+		m := maskPasswordsWhole(text.String())
+		if key >= 0 {
+			m = "<masked>"
+		}
+		if m != text.String() {
+			b.WriteString(s[from:at])
+			if strings.Contains(m, `\`) {
+				b.WriteString("E")
+				m = strings.ReplaceAll(m, `\`, `\\`)
+			}
+			b.WriteString("'" + strings.ReplaceAll(m, "'", "''"))
+			if closed {
+				b.WriteString("'")
+			}
+			from = min(i+1, len(s))
+		}
+	}
+	return b.String() + s[from:]
+}
+
+// keyCallNames are pwKeyCallNames as a set.
+var keyCallNames = func() map[string]bool {
+	out := map[string]bool{}
+	for _, n := range strings.Split(pwKeyCallNames, "|") {
+		out[n] = true
+	}
+	return out
+}()
+
+// keyCallBefore says whether s, the text before an opening bracket, ends with the name of a call that takes a key.
+func keyCallBefore(s string) bool {
+	s = strings.TrimSuffix(strings.TrimRight(s, " \t\r\n"), `"`)
+	i := len(s)
+	for i > 0 && nameByte(s[i-1]) {
+		i--
+	}
+	return keyCallNames[strings.ToLower(s[i:])]
+}
+
+// nameByte says whether c can stand in a name written without quotes.
+func nameByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+// schemaMaskTexts masks the read's objects before schemaFinish hashes them, so neither a stored definition nor its
+// hashes are made from a value (a body's hash prefix is made from its text, a covered setting's value aside): a password in a definition whatever the configuration, and under
+// mask_settings on (settings) the covered settings in a definition - a function's 'set name=value, ...' among it - and in
+// a body.
+//
+// Beside a text a mask changed ride its earlier forms, to schemaFinish, which makes from them the hashes the row would
+// have had and drops them: the schema import takes a stored row with one of those hashes as unchanged, so no history row
+// is written for a mask. A body's one earlier form is the body as read. A definition's (schemaDefWas, the text as read
+// first) are what a stored row can hold: the text as read (every release before this one kept a
+// definition's password), the text after the password pass alone, after the settings mask alone, and after the settings mask and then the pass.
+func schemaMaskTexts(objs []Row, settings bool) {
+	for _, o := range objs {
+		if raw, ok := o["definition"].(string); ok {
+			pw := maskDefinitionPasswords(raw)
+			now, forms := pw, []string{raw}
+			if settings {
+				only, _ := maskCoveredSettings(raw)
+				now, _ = maskCoveredSettings(pw)
+				forms = append(forms, pw, only, maskDefinitionPasswords(only))
+			}
+			var was []string
+			for _, f := range forms {
+				if f != now && !slices.Contains(was, f) {
+					was = append(was, f)
+				}
+			}
+			if len(was) > 0 {
+				o["definition"], o[schemaDefWas] = now, was
+			}
+		}
+		if body, ok := o["body"].(string); ok && settings {
+			if m, did := maskCoveredSettings(body); did {
+				o["body"], o[schemaBodyUnmasked] = m, body
 			}
 		}
 	}
 }
 
-// schemaBodyUnmasked and schemaDefUnmasked are the row fields that carry a function's body and an object's definition
-// as read, when the settings mask changed them, from schemaMaskSettings to schemaFinish; they never leave the collector.
+// schemaBodyUnmasked and schemaDefWas are the row fields that carry a function's body as read and an object's
+// definition in its earlier forms, when a mask changed them, to schemaFinish; they never leave the collector.
 const (
 	schemaBodyUnmasked = "body_unmasked"
-	schemaDefUnmasked  = "definition_unmasked"
+	schemaDefWas       = "definition_was"
 )

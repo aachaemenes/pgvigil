@@ -17,7 +17,7 @@ Nothing else: no telemetry, no update check in the collector or the UI server, n
 Every release carries, beside the binaries, a `SHA256SUMS` file, its keyless Sigstore signature (`SHA256SUMS.sig` and `SHA256SUMS.pem`), the Sigstore bundle `SHA256SUMS.bundle` (the signature, the certificate and the transparency-log entry in one file, for a verification without the log online), and one CycloneDX SBOM per target (`pgvigil_<tag>_<os>_<arch>.cdx.json`).
 
 ```sh
-TAG=v0.3.2   # the release
+TAG=v0.3.3   # the release
 BASE=https://github.com/achaemenes-dba/pgvigil/releases/download/$TAG
 mkdir pgvigil-$TAG && cd pgvigil-$TAG
 for f in pgvigil_${TAG}_linux_amd64 pgvigil_${TAG}_linux_amd64_fips pgvigil_${TAG}_windows_amd64.exe pgvigil_${TAG}_windows_amd64_fips.exe \

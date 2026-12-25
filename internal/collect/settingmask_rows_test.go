@@ -79,7 +79,7 @@ func TestSchemaMaskSettingsBeforeHashes(t *testing.T) {
 	rawBody := "select set_config('app.secret_key', 'pgvsetm7', false)"
 	objs := []Row{{"object_kind": "function", "definition": "function f() language sql set search_path=app, app.api_token=pgvsetm6",
 		"body": rawBody, "owner": "o", "acl": ""}}
-	schemaMaskSettings(objs)
+	schemaMaskTexts(objs, true)
 	schemaFinish(objs)
 	def, _ := objs[0]["definition"].(string)
 	if strings.Contains(def, "pgvsetm6") || strings.Contains(def, "pgvsetm7") {
