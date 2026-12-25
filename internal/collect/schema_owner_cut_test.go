@@ -35,7 +35,7 @@ func TestSchemaOwnerAndCutBesideTheMask(t *testing.T) {
 		t.Helper()
 		o := objs(owner)
 		if mask {
-			schemaMaskSettings(o)
+			schemaMaskTexts(o, true)
 		}
 		schemaFinish(o)
 		rows := append([]Row{{"kind": "db", "dbid": int64(1), "datname": "app", "read_at": when, "objects": len(o)}}, o...)

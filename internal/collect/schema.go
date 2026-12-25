@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -559,9 +560,7 @@ func schemaObjects(ctx context.Context, conn *pgx.Conn, maskSettings string) (Ro
 	if len(objs) > schemaMaxObjects {
 		return nil, nil, fmt.Errorf("over %d objects: the database is not snapshotted (schemaMaxObjects)", schemaMaxObjects)
 	}
-	if maskSettings != "off" {
-		schemaMaskSettings(objs) // before the hashes: no hash is made from a covered setting's value
-	}
+	schemaMaskTexts(objs, maskSettings != "off") // before the hashes: none is made from a definition's password or a covered value
 	schemaFinish(objs)
 	dbRows[0]["objects"] = len(objs)
 	return dbRows[0], objs, nil
@@ -651,25 +650,30 @@ func schemaFinish(objs []Row) {
 		acl, _ := o["acl"].(string)
 		kind, _ := o["object_kind"].(string)
 		o["hash"] = rowHash(kind, def, owner, acl)
-		// a definition or a body the settings mask changed: the hash and the definition's own hash the row would have
-		// had over the unmasked text, sent for the import to compare with the stored ones (schemaMaskSettings) - never
-		// stored
+		// a definition or a body a mask changed: the hash and the definition's own hash the row would have had over each
+		// form of the text a stored row can hold (schemaMaskTexts), sent for the import to compare with the stored ones -
+		// never stored
 		rawBody, bodyMasked := o[schemaBodyUnmasked].(string)
-		rawHead, headMasked := o[schemaDefUnmasked].(string)
+		headWas, headMasked := o[schemaDefWas].([]string)
 		if bodyMasked || headMasked {
-			if !headMasked {
-				rawHead = head
-			}
-			rawSuffix := suffix
+			suffixes := []string{suffix}
 			if bodyMasked {
-				rawSuffix = bodyHash(rawBody)
+				suffixes = []string{bodyHash(rawBody), suffix}
 			}
-			o["unmasked_hash"] = rowHash(kind, rawHead+rawSuffix, owner, acl)
-			rh := sha256.Sum256([]byte(rawHead + rawSuffix))
-			o["unmasked_def_hash"] = hex.EncodeToString(rh[:])
+			var hashes, defHashes []string
+			for _, h := range append(slices.Clone(headWas), head) {
+				for _, x := range suffixes {
+					if h+x == def {
+						continue
+					}
+					dh := sha256.Sum256([]byte(h + x))
+					hashes, defHashes = append(hashes, rowHash(kind, h+x, owner, acl)), append(defHashes, hex.EncodeToString(dh[:]))
+				}
+			}
+			o["unmasked_hash"], o["unmasked_def_hash"] = hashes, defHashes
 		}
 		delete(o, schemaBodyUnmasked)
-		delete(o, schemaDefUnmasked)
+		delete(o, schemaDefWas)
 		// the definition's own hash: a change past the cut is seen even when the owner or ACL changed with it
 		dh := sha256.Sum256([]byte(def))
 		o["def_hash"] = hex.EncodeToString(dh[:])

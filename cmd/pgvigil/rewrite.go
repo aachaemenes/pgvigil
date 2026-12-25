@@ -29,7 +29,7 @@ const storedInstancesSQL = `
 SELECT i.instance_id, i.name,
        i.first_seen <= coalesce((SELECT v.applied_at FROM pgvigil.schema_version v WHERE v.version = '0062_rewrite_stored_text.sql'),
                                 '-infinity') AS before_upgrade,
-       s.query_text, s.mask_settings, coalesce(s.passwords_masked, false)
+       s.query_text, s.mask_settings, coalesce(s.passwords_masked, false), coalesce(s.definitions_masked, false)
   FROM pgvigil.instances i LEFT JOIN pgvigil.instance_text_settings s ON s.instance_id = i.instance_id
  ORDER BY i.name`
 
@@ -38,12 +38,12 @@ SELECT i.instance_id, i.name,
 // that keeps it (a query_text change alone) keeps since, so the role history's time rule (collect's roleHistoryMark)
 // still reads a line written under on after that time as the collector's own form.
 const markSQL = `
-INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, since, set_by, passwords_masked)
-VALUES ($1, $2, $3, now(), 'migrate', true)
+INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, since, set_by, passwords_masked, definitions_masked)
+VALUES ($1, $2, $3, now(), 'migrate', true, true)
 ON CONFLICT (instance_id) DO UPDATE SET query_text = EXCLUDED.query_text, mask_settings = EXCLUDED.mask_settings,
        since = CASE WHEN instance_text_settings.mask_settings = EXCLUDED.mask_settings THEN instance_text_settings.since
                     ELSE EXCLUDED.since END,
-       set_by = EXCLUDED.set_by, passwords_masked = true`
+       set_by = EXCLUDED.set_by, passwords_masked = true, definitions_masked = true`
 
 // rewriteStored is migrate's last step, as the repository's owner: each stored instance the configuration names has
 // what is already stored rewritten - first, where its query_text is normalized and a text-format plan of it stands
@@ -73,6 +73,7 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 		before bool
 		qt, ms *string
 		pwDone bool // the record says the password pass has finished
+		dfDone bool // and that the definitions' own pass has (0062_text_definitions.sql)
 	}
 	rows, err := conn.Query(ctx, storedInstancesSQL)
 	if err != nil {
@@ -81,7 +82,7 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 	var all []stored
 	for rows.Next() {
 		var s stored
-		if err := rows.Scan(&s.id, &s.name, &s.before, &s.qt, &s.ms, &s.pwDone); err != nil {
+		if err := rows.Scan(&s.id, &s.name, &s.before, &s.qt, &s.ms, &s.pwDone, &s.dfDone); err != nil {
 			rows.Close()
 			return err
 		}
@@ -116,6 +117,21 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 				continue
 			}
 			in, ok, found = only, true, true
+		}
+		if !s.dfDone && (s.pwDone || !ok) {
+			// for one no file names too, and one with no record (first seen after v0.3.2's upgrade: its record waits for its
+			// collector's next start): the pass needs none of its settings, and a second one changes nothing
+			var st collect.RangeStats
+			n, err := collect.DefinitionPass(ctx, conn, s.id, &st)
+			if err == nil {
+				_, err = conn.Exec(ctx, `UPDATE pgvigil.instance_text_settings SET definitions_masked = true WHERE instance_id = $1`, s.id)
+			}
+			_, _ = fmt.Fprintf(out, "definitions %s: %d rows masked; %s\n", s.name, n, st)
+			if err != nil {
+				failed = append(failed, s.name)
+				_, _ = fmt.Fprintf(out, "not rewritten %s: %v\n", s.name, err)
+				continue
+			}
 		}
 		if !ok {
 			switch {

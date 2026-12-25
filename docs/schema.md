@@ -23,6 +23,10 @@ or trigger takes its owner from its table, so its own owner is left empty. An ob
 tells whether the object changed; a second hash of the definition alone catches a change past the cut below even
 when the owner or ACL changed in the same hour.
 
+A password or a key in a definition - a connection string in a view, in a column's default or in an argument's - is
+stored as `<masked>`, and the text around it stays (under `normalized` and `none` the definition follows the policy).
+The hashes are taken over the masked text, so a change of such a password alone is not recorded.
+
 These are left out: the catalog schemas (`pg_catalog`, `information_schema`, `pg_toast*`, `pg_temp*`), temporary
 relations, every object that belongs to an extension (that DDL is the extension's, and its version is on the
 Extensions tab), aggregates, and PostgreSQL 18's NOT NULL constraints (the column's own definition already says
