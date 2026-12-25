@@ -292,7 +292,7 @@ func runMigrate(ctx context.Context, log *slog.Logger, args []string) error {
 	// what the store already holds, rewritten to each instance's query_text and mask_settings (v0.3.2)
 	rwErr := rewriteStored(ctx, os.Stdout, cfg.Repository.DSN(), cfg)
 	migrateEnd(ctx)
-	return errors.Join(rwErr, lateWriters(ctx, r, since))
+	return errors.Join(rwErr, lateWriters(ctx, r, since, n > 0))
 }
 
 func runCollect(ctx context.Context, log *slog.Logger, args []string) error {

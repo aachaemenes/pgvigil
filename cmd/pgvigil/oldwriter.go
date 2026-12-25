@@ -43,9 +43,11 @@ func stampWords(at time.Time) string { return at.UTC().Format("2006-01-02 15:04:
 // collect) leaves no session, but its call moved the instance's last_seen. When a session stands, or a read fails (it
 // cannot tell), every instance's password pass is reopened; when only instances were written, theirs; run, collect and
 // serve are then refused at their next start until migrate has run on every host whose file names those instances, and
-// the error says what to do. nil when nothing was written. It runs under its own bound (lateBound), detached from ctx's
+// the error says what to do. The instances are read only when this migrate applied a file (applied): before it the
+// repository took the older release's calls, but one that found every file in place was refusing them from its start, so what
+// moved an instance since is a collector of this release - another host's, already upgraded. nil when nothing was written. It runs under its own bound (lateBound), detached from ctx's
 // cancellation.
-func lateWriters(ctx context.Context, r *repo.Repo, since time.Time) error {
+func lateWriters(ctx context.Context, r *repo.Repo, since time.Time, applied bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lateBound)
 	defer cancel()
 	const until = "run, collect and serve are refused at their next start until migrate has run on every host whose file names them"
@@ -57,6 +59,8 @@ func lateWriters(ctx context.Context, r *repo.Repo, since time.Time) error {
 	case len(late) > 0:
 		cause = "an older pgvigil connected to this repository while migrate ran - " + writerList(late)
 		then = "stop it (its pgvigil service, or its web process), then run migrate again"
+	case !applied:
+		return nil
 	default:
 		names, n, werr := r.ReopenWrittenSince(ctx, since)
 		if werr == nil && len(names) == 0 {
