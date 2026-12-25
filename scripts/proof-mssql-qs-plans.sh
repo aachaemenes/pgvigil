@@ -957,7 +957,7 @@ p = idx.get('mssql_pc_text_query_trgm', {})
 if not (p.get('present') and p.get('valid') and p.get('ready')): print('DIFF F3 the index state', idx); sys.exit(1)
 if not any(x.get('rows') and x['rows']['rows'] for x in b['sources']): print('DIFF F3 the search found nothing with the index'); sys.exit(1)
 PYEND
-pq "SELECT pgvigil.ensure_instance('pgf_$SUF', 'auto', '17.0', 170000, false, '{}'::text[])" >/dev/null || fail "F4: a PostgreSQL instance"
+pq "SELECT pgvigil.ensure_instance('pgf_$SUF', 'auto', '17.0', 170000, false, '{}'::text[], 'postgres')" >/dev/null || fail "F4: a PostgreSQL instance"
 CODE=$(api "mssql/search?q=marker%25_x" "$TMPD/f4.json"); grep -q 'PostgreSQL instances are not compared or searched here' "$TMPD/f4.json" || fail "F4: no note with a PostgreSQL instance held: $(head -c 300 "$TMPD/f4.json")"
 # F5: the search follows each instance's policy NOW, not the policy its stored texts were sent under
 STORED=$(pq "SELECT (SELECT count(*) FROM pgvigil.mssql_pc_text WHERE instance_id = $IF AND query ILIKE '%marker%') + (SELECT count(*) FROM pgvigil.mssql_qs_query WHERE instance_id = $IF AND query_text ILIKE '%marker%')")

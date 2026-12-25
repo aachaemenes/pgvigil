@@ -42,7 +42,7 @@ q() { psql "$PGVIGIL_REPO_DSN" -XAt -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 m0=$(q "select to_char(now() at time zone 'utc', 'YYYYMM')")
 "$BIN" migrate -config "$CFG" >/dev/null
-iid=$(q "select pgvigil.ensure_instance('proof-purge', 'onprem', '18.0', 180000, false, '{}'::text[])")
+iid=$(q "select pgvigil.ensure_instance('proof-purge', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
 old=$(q "select to_char((now() - interval '100 days') at time zone 'utc', 'YYYYMM')")
 cur=$(q "select to_char(now() at time zone 'utc', 'YYYYMM')")
 nxt=$(q "select to_char(date_trunc('month', now() at time zone 'utc') + interval '1 month', 'YYYYMM')")

@@ -209,7 +209,7 @@ q "select line_number, pgvigil.role_hba_text(type, databases, users, address, ne
 stok "$isu" || fail "superuser read status: $(st "$isu")"
 
 echo "--- C. seeded rules"
-seed() { q "select pgvigil.ensure_instance('proof-roles-$1-$SUF', '$2', '16.4', 160004, false, '{}')"; }
+seed() { q "select pgvigil.ensure_instance('proof-roles-$1-$SUF', '$2', '16.4', 160004, false, '{}', 'postgres')"; }
 imp() { q "select pgvigil.import_roles($1, now() + make_interval(secs => $2), '$3'::jsonb)" >/dev/null; }
 ix=$(seed x onprem); iy=$(seed y rds)
 role() { # name oid super createrole createdb login bypassrls valid_until
@@ -318,7 +318,7 @@ q "DO \$\$
 DECLARE i int; iid int; p jsonb;
 BEGIN
   FOR i IN 1..200 LOOP
-    iid := pgvigil.ensure_instance('proof-roles-scale-' || i || '-$SUF', 'onprem', '16.4', 160004, false, '{}');
+    iid := pgvigil.ensure_instance('proof-roles-scale-' || i || '-$SUF', 'onprem', '16.4', 160004, false, '{}', 'postgres');
     SELECT jsonb_build_array(jsonb_build_object('kind','login','name','mon','is_super',false,'has_pg_monitor',true),
                              jsonb_build_object('kind','hba_state','status','read','note','','checksum','s','rules',12))
            || (SELECT jsonb_agg(jsonb_build_object('kind','role','name','r' || g,'oid',16400 + g,'super',g = 1,'inherit',true,

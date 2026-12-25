@@ -395,7 +395,7 @@ echo "--- M. the imports' refusals"
 NOW=$(q "select count(*) from pgvigil.mssql_check_finding where instance_id = $I")
 q "select pgvigil.import_mssql_checks($I, now() - interval '1 day', '[{\"kind\":\"area\",\"area\":\"dboptions\",\"read\":1},{\"kind\":\"finding\",\"area\":\"dboptions\",\"check_name\":\"late\",\"object\":\"x\",\"severity\":\"warning\",\"rule\":\"r\"}]')" >/dev/null
 [ "$(q "select count(*) from pgvigil.mssql_check_finding where instance_id = $I")" = "$NOW" ] || fail "M: an older payload changed the findings"
-PGI=$(q "select pgvigil.ensure_instance('proof-checks-pg-$SUF', 'onprem', '17.0', 170000, false, '{}')")
+PGI=$(q "select pgvigil.ensure_instance('proof-checks-pg-$SUF', 'onprem', '17.0', 170000, false, '{}', 'postgres')")
 for f in import_mssql_checks import_mssql_identity; do
   if q "select pgvigil.$f($PGI, now(), '[]')" > "$OUT" 2>&1; then fail "M: $f accepted a PostgreSQL instance"; fi
   grep -q "not a SQL Server instance" "$OUT" || fail "M: $f's refusal: $(cat "$OUT")"

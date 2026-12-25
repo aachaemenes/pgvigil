@@ -243,7 +243,7 @@ grep -q "skipped: the login lacks VIEW SERVER STATE" "$OUT" || fail "F: mssql_ve
 echo "F: OK"
 
 echo "--- G. the import functions refuse a PostgreSQL instance"
-pid=$(q "select pgvigil.ensure_instance('$NP', 'onprem', 'x', 170000, false, '{}')")
+pid=$(q "select pgvigil.ensure_instance('$NP', 'onprem', 'x', 170000, false, '{}', 'postgres')")
 for fn in import_mssql_storage import_mssql_versionstore import_mssql_actions_log; do
   if q "select pgvigil.$fn($pid, now(), '[]'::jsonb)" >"$OUT" 2>&1; then fail "G: $fn accepted a PostgreSQL instance"; fi
   grep -q "is not a SQL Server instance" "$OUT" || { cat "$OUT"; fail "G: $fn: the refusal's text"; }

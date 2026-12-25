@@ -473,23 +473,23 @@ func (r *Repo) Inventory(ctx context.Context) ([]config.PageInstance, int64, err
 	return config.ScanInventory(rows)
 }
 
-// EnsureInstance upserts the instance row and returns its id.
+// EnsureInstance upserts a PostgreSQL instance's row and returns its id.
 func (r *Repo) EnsureInstance(ctx context.Context, name, platform, serverVersion string, versionNum int, isReplica bool, tags []string) (int, error) {
-	var id int
-	err := r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6)`,
-		name, platform, serverVersion, versionNum, isReplica, tags).Scan(&id)
-	if err != nil {
-		return 0, fmt.Errorf("ensure_instance %s: %w", name, err)
-	}
-	return id, nil
+	return r.EnsureInstanceEngine(ctx, "postgres", name, platform, serverVersion, versionNum, isReplica, tags)
 }
 
 // EnsureInstanceEngine is EnsureInstance for an instance of a named engine ("postgres" or "sqlserver"); the repository
-// refuses a name already stored under the other engine.
+// refuses a name already stored under the other engine. It names this binary's newest embedded migration: the repository
+// refuses a collector whose newest is older than its own (0763), so a collector of an older release writes nothing to a
+// repository a newer one migrated.
 func (r *Repo) EnsureInstanceEngine(ctx context.Context, engine, name, platform, serverVersion string, versionNum int, isReplica bool, tags []string) (int, error) {
+	latest, err := LatestMigration()
+	if err != nil {
+		return 0, err
+	}
 	var id int
-	err := r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, $7)`,
-		name, platform, serverVersion, versionNum, isReplica, tags, engine).Scan(&id)
+	err = r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, $7, $8::text)`,
+		name, platform, serverVersion, versionNum, isReplica, tags, engine, latest).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("ensure_instance %s: %w", name, err)
 	}
@@ -505,12 +505,15 @@ func (r *Repo) Import(ctx context.Context, instanceID int, collection string, sn
 	if !validIdent(collection) {
 		return fmt.Errorf("collection name %q is not a valid identifier", collection)
 	}
-	q := fmt.Sprintf(`SELECT pgvigil.import_%s($1, $2, $3::jsonb)`, collection)
+	q, args, err := ImportCall(collection, instanceID, snapshotAt, string(payload))
+	if err != nil {
+		return err
+	}
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 {
 			countRetry(ctx) // the run's counter (retries.go): collector_runs.retries (N4); not counted when a cancel cut the pause
 		}
-		_, err = r.pool.Exec(ctx, q, instanceID, snapshotAt, string(payload))
+		_, err = r.pool.Exec(ctx, q, args...)
 		if err == nil || attempt == ImportDeadlockTries || !IsDeadlock(err) || ctx.Err() != nil {
 			return err
 		}
@@ -664,7 +667,11 @@ func (r *Repo) LogSecretFailure(ctx context.Context, name, engine, platform stri
 	var id int
 	err := r.pool.QueryRow(ctx, `SELECT instance_id FROM pgvigil.instances WHERE name = $1`, name).Scan(&id)
 	if err != nil {
-		if err := r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, NULL::text, NULL::int, false, $3::text[], $4)`, name, platform, tags, engine).Scan(&id); err != nil {
+		latest, err := LatestMigration()
+		if err != nil {
+			return err
+		}
+		if err := r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, NULL::text, NULL::int, false, $3::text[], $4, $5::text)`, name, platform, tags, engine, latest).Scan(&id); err != nil {
 			return err
 		}
 	}

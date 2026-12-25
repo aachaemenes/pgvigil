@@ -279,8 +279,11 @@ func (a *Actions) storePlan(ctx context.Context, ds *doorSet, instanceID int, na
 	if err != nil {
 		return 0, "", err
 	}
-	if _, err := a.audit.Exec(ctx, `SELECT pgvigil.import_plans($1, $2, $3::jsonb)`, instanceID, row.CapturedAt, string(payload)); err != nil {
-		return 0, "", fmt.Errorf("the plan could not be stored: %w", err)
+	if _, err := a.audit.Exec(ctx, `SELECT pgvigil.import_plans($1, $2, $3::jsonb, $4::text)`, instanceID, row.CapturedAt, string(payload), a.writer); err != nil {
+		// logged here, in the words the page shows, for both callers (EXPLAIN and EXPLAIN ANALYZE)
+		err = fmt.Errorf("the plan could not be stored: %w", err)
+		a.s.log.Error("plans: "+err.Error(), "instance", name, "plan_key", row.PlanKey)
+		return 0, "", err
 	}
 	var id int64
 	err = a.s.pool.QueryRow(ctx, `SELECT plan_id FROM pgvigil.plans WHERE instance_id = $1 AND plan_key = $2`, instanceID, row.PlanKey).Scan(&id)
@@ -344,6 +347,12 @@ func (a *Actions) ExplainAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("the actions log cannot be written (%v): nothing was run", err))
 		return
 	}
+	// the repository's writer check, as the cancel and terminate door makes it (actions.go writerCheck)
+	checkNote, refused := a.writerCheck(ctx, in.InstanceID, name, string(actions.ExplainAnalyzeKind))
+	if refused != nil {
+		writeErr(w, http.StatusConflict, fmt.Errorf("nothing was run: %v", refused))
+		return
+	}
 	req := actions.ExplainRequest{InstanceID: in.InstanceID, Instance: name, Datname: in.Datname, Statement: in.Statement,
 		Reason: in.Reason, User: user, Client: clientIP(r)}
 	var res actions.Result
@@ -363,15 +372,18 @@ func (a *Actions) ExplainAnalyze(w http.ResponseWriter, r *http.Request) {
 	audited, logged := explainAudited(at, req, res, ds.queryText(name))
 	payload, err := json.Marshal([]actions.ExplainLogRow{audited})
 	if err == nil {
-		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload))
+		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload), a.writer)
 	}
 	if err != nil {
 		a.s.log.Error("plans: the EXPLAIN ANALYZE audit row was not written", "instance", name, "user", user, "outcome", res.Outcome, "detail", logged, "err", err)
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v", res.Outcome, res.Detail, err))
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v%s", res.Outcome, res.Detail, err, checkSuffix(checkNote)))
 		return
 	}
 	a.s.log.Info("plans: explain analyze", "instance", name, "datname", in.Datname, "user", user, "outcome", res.Outcome, "detail", logged)
 	out := map[string]any{"outcome": string(res.Outcome), "detail": res.Detail}
+	if checkNote != "" {
+		out["writer_check"] = checkNote
+	}
 	code := http.StatusOK
 	switch res.Outcome {
 	case actions.Refused:
@@ -592,6 +604,12 @@ func (a *Actions) HypoIndex(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("the actions log cannot be written (%v): nothing was run", err))
 		return
 	}
+	// the repository's writer check, as the cancel and terminate door makes it (actions.go writerCheck)
+	checkNote, refused := a.writerCheck(ctx, p.InstanceID, p.Instance, "hypo_index")
+	if refused != nil {
+		writeErr(w, http.StatusConflict, fmt.Errorf("nothing was run: %v", refused))
+		return
+	}
 	sug, _ := p.suggestions()
 	var ddl string
 	res := actions.Result{Outcome: actions.Done}
@@ -634,16 +652,19 @@ func (a *Actions) HypoIndex(w http.ResponseWriter, r *http.Request) {
 	row.Statement = strings.ReplaceAll(stmt, "\x00", "")
 	payload, err := json.Marshal([]actions.ExplainLogRow{row})
 	if err == nil {
-		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, p.InstanceID, at, string(payload))
+		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, p.InstanceID, at, string(payload), a.writer)
 	}
 	if err != nil {
 		a.s.log.Error("plans: the hypo_index audit row was not written", "instance", p.Instance, "user", user, "outcome", res.Outcome, "detail", res.Detail, "err", err)
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v", res.Outcome, res.Detail, err))
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v%s", res.Outcome, res.Detail, err, checkSuffix(checkNote)))
 		return
 	}
 	a.s.log.Info("plans: hypo_index", "instance", p.Instance, "plan", p.PlanID, "user", user, "outcome", res.Outcome, "detail", res.Detail)
 	out := map[string]any{"outcome": string(res.Outcome), "detail": res.Detail, "ddl": ddl, "checked": hr.Checked,
 		"cost_before": hr.CostBefore, "cost_after": hr.CostAfter, "used": hr.Used, "hypopg": hr.Hypopg}
+	if checkNote != "" {
+		out["writer_check"] = checkNote
+	}
 	code := http.StatusOK
 	switch res.Outcome {
 	case actions.Refused:

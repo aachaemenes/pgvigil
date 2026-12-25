@@ -125,6 +125,7 @@ instance_extensions	state							name,default_version,comment,preloaded_via
 instance_setting_history	window	changed_at						name,old_value,new_value
 instance_state	state					connected_user		platform,server_version,time_zone,connected_database,connected_user,server_addr,data_checksums,shared_buffers,work_mem,wal_level,track_io_timing,log_min_duration_statement,extensions,non_default_settings,settings_detail
 instance_tag_overrides	state					set_by		key,vals,set_by
+instance_text_settings	state							query_text,mask_settings,set_by
 instance_versions	state							server_version,version_string,aurora_version,aws_resource,engine,engine_version,engine_status,maintenance_window,aws_members
 instances	state							name,platform,server_version,tags,engine
 investigation_journal	window	at	audit					event,login,outcome

@@ -525,7 +525,7 @@ RDNS='{"kind":"read","defs_read":true,"state_read":false,"specs_read":true,"db_s
 imp "$s" "now()" "[$RDNS,$(au a_e $G4 enabled),$(sp server null s_cover $G4 true FAILED_LOGIN_GROUP),$(sp server null s_off $G4 false AUDIT_CHANGE_GROUP)]"
 [ "$(nfind "$s" 'no audit covers sign-in failures')|$(nfind "$s" 'an audit specification is switched off' s_off)|$(cell "$s")" = "0|1|0|0|1 of 1 switched on" ] \
   || fail "G: without the state view: covers $(nfind "$s" 'no audit covers sign-in failures'), switched off $(nfind "$s" 'an audit specification is switched off' s_off), cell '$(cell "$s")'"
-pgi=$(q "select pgvigil.ensure_instance('proof-audit-pg-$SUF', 'onprem', '17.0', 170000, false, '{}')")
+pgi=$(q "select pgvigil.ensure_instance('proof-audit-pg-$SUF', 'onprem', '17.0', 170000, false, '{}', 'postgres')")
 if q "select pgvigil.import_mssql_audit($pgi, now(), '[]'::jsonb)" >"$OUT" 2>&1; then fail "G: a PostgreSQL instance was accepted"; fi
 grep -q "not a SQL Server instance" "$OUT" || fail "G: the PostgreSQL refusal's text: $(cat "$OUT")"
 echo "G: OK"

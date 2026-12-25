@@ -122,9 +122,9 @@ M2=$(q "select to_char(date_trunc('month', now() at time zone 'utc') + interval 
 LAST=$(q "select to_char(date_trunc('month', now() at time zone 'utc') + interval '1 month' - interval '1 minute', 'YYYY-MM-DD HH24:MI:SS') || '+00'")
 NEXTYM=$(q "select to_char('$NEXT'::timestamptz at time zone 'utc', 'YYYYMM')")
 M2YM=$(q "select to_char('$M2'::timestamptz at time zone 'utc', 'YYYYMM')")
-I1=$(q "select pgvigil.ensure_instance('pd-a-$SUF', 'onprem', '18.0', 180000, false, '{}'::text[])")
-I2=$(q "select pgvigil.ensure_instance('pd-b-$SUF', 'onprem', '18.0', 180000, false, '{}'::text[])")
-I3=$(q "select pgvigil.ensure_instance('pd-c-$SUF', 'aurora', '18.0', 180000, false, '{}'::text[])")
+I1=$(q "select pgvigil.ensure_instance('pd-a-$SUF', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
+I2=$(q "select pgvigil.ensure_instance('pd-b-$SUF', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
+I3=$(q "select pgvigil.ensure_instance('pd-c-$SUF', 'aurora', '18.0', 180000, false, '{}'::text[], 'postgres')")
 PAY='[{"kind":"session","pid":4242,"state":"active","query_hash":4242,"query":"select 4242"}]'
 mk() { if [[ $HAVEFIX == t ]]; then q "select pgvigil.import_partition_make('$1', '$2')"; else echo "no-door"; fi; }
 

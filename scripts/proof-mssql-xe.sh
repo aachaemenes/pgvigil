@@ -480,7 +480,7 @@ q "select pgvigil.import_mssql_xe($iid, now() + interval '2 minutes', '[{\"kind\
 # a session started again counts from zero: no loss is read into it
 q "select pgvigil.import_mssql_xe($iid, now() + interval '3 minutes', '[{\"kind\":\"state\",\"capture\":\"blocked\",\"state\":\"running\",\"source\":\"product\",\"session_name\":\"s_o\",\"target\":\"ring_buffer\",\"total_processed\":4,\"new_events\":4,\"dropped_events\":0}]'::jsonb)" >/dev/null
 [ "$(q "select missed_events from pgvigil.mssql_xe_state where instance_id=$iid and capture='blocked'")" = 0 ] || fail "O: a restarted session read as a loss"
-pid=$(q "select pgvigil.ensure_instance('$NP', 'onprem', 'x', 170000, false, '{}')")
+pid=$(q "select pgvigil.ensure_instance('$NP', 'onprem', 'x', 170000, false, '{}', 'postgres')")
 if q "select pgvigil.import_mssql_xe($pid, now(), '[]'::jsonb)" >"$OUT" 2>&1; then fail "O: the import ran on a PostgreSQL instance"; fi
 grep -q "is not a SQL Server instance" "$OUT" || { cat "$OUT"; fail "O: the refusal's text"; }
 echo "O: OK"

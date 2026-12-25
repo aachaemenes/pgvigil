@@ -459,7 +459,10 @@ const rows = Array.isArray(inst.rows) ? inst.rows.map(r => Object.fromEntries(in
 const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
 const ws = new WebSocket(list.find(t => t.type === 'page').webSocketDebuggerUrl);
 await new Promise(r => ws.addEventListener('open', r));
-let id = 0, lastNet = Date.now(), seen = []; const wait = new Map(), inflight = new Set();
+let id = 0, lastNet = Date.now(), seen = [], at = 'the start', pages = 0; const wait = new Map(), inflight = new Set();
+// the browser gone (its connection closed, its page crashed): said with the page it was on, never a silent end of the walk
+const lost = why => { console.log(`FAIL the walk lost its browser at ${at}, after ${pages} page load(s): ${why}`); process.exit(3); };
+ws.addEventListener('close', e => lost(`its connection closed (${e.code})`));
 ws.addEventListener('message', m => {
   const d = JSON.parse(m.data);
   if (d.id && wait.has(d.id)) { wait.get(d.id)(d); wait.delete(d.id); return; }
@@ -468,6 +471,7 @@ ws.addEventListener('message', m => {
   else if (d.method === 'Network.responseReceived') { if (p.response.status >= 400) seen.push(`HTTP ${p.response.status} ${p.response.url.replace(U, '/')}`); }
   else if (d.method === 'Network.loadingFinished') { inflight.delete(p.requestId); lastNet = Date.now(); }
   else if (d.method === 'Network.loadingFailed') { inflight.delete(p.requestId); lastNet = Date.now(); if (!p.canceled) seen.push(`request failed: ${p.errorText}`); }
+  else if (d.method === 'Inspector.targetCrashed') lost('the page crashed in the browser');
   else if (d.method === 'Runtime.exceptionThrown') seen.push('script exception: ' + String(p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? '').split('\n')[0]);
 });
 const cmd = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
@@ -481,7 +485,7 @@ const state = `(() => { const m = document.querySelector('main'); if (!m || !m.c
   const f = m.firstElementChild; if (m.children.length === 1 && f.matches('p.empty') && /^(Loading|$)/.test(f.textContent.trim())) return 'loading';
   return 'ok'; })()`;
 const open = async (hash) => {
-  seen = [];
+  seen = []; at = hash; pages++;
   await ev(`document.querySelectorAll('main > *').forEach(e => e.setAttribute('data-walk-old', '1')); 1`);
   await cmd('Page.navigate', { url: U + hash });
   const t = Date.now(); let s = 'none';
@@ -530,7 +534,10 @@ console.log(`walk: ${n} pages (${rootTabs.length} root, ${tabPages} of ${perInst
 ws.close();
 process.exit(failed || perInst.length !== rows.length ? 1 : 0);
 JS
-node "$WORK/walk.mjs" "$CDP" "http://127.0.0.1:$PORT/" "$WORK/walk.log" | tee "$WORK/walk.out" || fail "a page did not render after the upgrade (above)"
+node "$WORK/walk.mjs" "$CDP" "http://127.0.0.1:$PORT/" "$WORK/walk.log" | tee "$WORK/walk.out" || {
+  grep -q '^FAIL the walk lost its browser' "$WORK/walk.out" || fail "a page did not render after the upgrade (above)"
+  sleep 1; st=running; kill -0 "$CHR" 2>/dev/null || { crc=0; wait "$CHR" || crc=$?; st="ended with exit $crc"; }
+  fail "the walk lost its browser (above), which is no page's fault by itself: chromium $st; its log's end: $(tail -n 4 "$WORK/chrome.log" | tr '\n' ' ' | cut -c1-600)"; }
 WALK=$(grep '^walk: ' "$WORK/walk.out" | tail -n 1); [[ "$WALK" == *", 0 failed" ]] || fail "the walk's last line: $WALK"
 NINST=$(rq "select count(*) from pgvigil.instances"); [[ "$WALK" == *"of $NINST instances"* && "$NINST" == 13 ]] || fail "the walk covered '$WALK', the store holds $NINST instances (12 demo and the live one expected)"
 [[ -n "${PGVIGIL_UPGRADE_WALK_OUT:-}" ]] && cp "$WORK/walk.log" "$PGVIGIL_UPGRADE_WALK_OUT"

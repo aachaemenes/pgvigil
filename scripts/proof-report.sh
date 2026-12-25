@@ -138,8 +138,8 @@ export PROOFREP_SLACK_URL="$SLACK_URL" PROOFREP_TEAMS_URL="$TEAMS_URL"
 "$BIN" migrate -config "$CFG" >/dev/null 2>&1 || fail "migrate"
 LEVEL=$(q "select max(version) from pgvigil.schema_version")
 SRVVER=$(q "select current_setting('server_version')")
-iid=$(q "select pgvigil.ensure_instance('$NAME1', 'onprem', '18.0', 180000, false, '{}'::text[])")
-oid=$(q "select pgvigil.ensure_instance('$NAME2', 'rds', '16.4', 160004, false, '{}'::text[])")
+iid=$(q "select pgvigil.ensure_instance('$NAME1', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
+oid=$(q "select pgvigil.ensure_instance('$NAME2', 'rds', '16.4', 160004, false, '{}'::text[], 'postgres')")
 NOTE1="failed to connect to \`user=$LOGIN database=$DBNAME\`: 10.20.30.40:5432 ($HOST): server error: FATAL: password authentication failed for user \"$LOGIN\" (the string was host=$HOST password=$INST_PW)"
 NOTE2="Post \"$SLACK_URL\": dial tcp: lookup hooks.slack.example: no such host; then $TEAMS_URL was refused; the repository string held $REPO_PW"
 NOTE3="instance $NAME2: canceling statement due to statement timeout"

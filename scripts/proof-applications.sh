@@ -168,7 +168,7 @@ eff()   { q "select coalesce((select name || '/' || src from pgvigil.app_effecti
 dbs()   { q "select pgvigil.import_databases($1, now(), '$2'::jsonb)" >/dev/null; }
 pgdb()  { printf '{"dbid": %s, "datname": "%s", "is_template": %s, "allow_conn": true, "can_connect": true, "size_bytes": 1}' "$1" "$2" "${3:-false}"; }
 
-PGI=$(q "select pgvigil.ensure_instance('proof-app-pg', 'onprem', '18.0', 180000, false, '{}'::text[])")
+PGI=$(q "select pgvigil.ensure_instance('proof-app-pg', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
 MSI=$(q "select pgvigil.ensure_instance('proof-app-ms', 'onprem', '16.0', 160000, false, '{}'::text[], 'sqlserver')")
 dbs "$PGI" "[$(pgdb 1 template0 true), $(pgdb 2 template1 true), $(pgdb 5 postgres), $(pgdb 16384 db1), $(pgdb 16385 db2)]"
 q "insert into pgvigil.mssql_database_option (instance_id, database_name, database_id, is_system, snapshot_at) values
@@ -247,7 +247,7 @@ d2=$(q "select description || '|' || (select source from pgvigil.app_field_sourc
 
 # ---------------- S9 ----------------
 wr assign "{\"op\": \"assign\", \"app_id\": $PAY, \"targets\": [{\"instance_id\": $PGI, \"database\": null}]}" >/dev/null
-q "select pgvigil.ensure_instance('proof-app-pg', 'onprem', '18.0', 180000, false, array['env:prod', 'application:Rogue'])" >/dev/null
+q "select pgvigil.ensure_instance('proof-app-pg', 'onprem', '18.0', 180000, false, array['env:prod', 'application:Rogue'], 'postgres')" >/dev/null
 t9=",$(tags "$PGI"),"
 ov=$(q "insert into pgvigil.instance_tag_overrides (instance_id, key, vals) values ($PGI, 'application', array['Rogue'])" 2>&1); ovrc=$?
 ai=$(q "select pgvigil.import_admin_instance(now(), '{\"op\": \"add\", \"ui_user\": \"proof\", \"client\": \"proof-s9\", \"name\": \"pageinst\", \"engine\": \"postgres\", \"dsn_ref\": \"file:/x\", \"host\": \"h\", \"auth\": \"password\", \"tags\": [\"application:Rogue\"]}'::jsonb)")
@@ -405,7 +405,7 @@ nr=$(q "select count(*) from pgvigil.admin_audit where op like 'app\_%' and clie
 rc8=$(q "select count(*) from (select client from pgvigil.admin_audit where op like 'app\_%' and client like 'proof-applications#%' and outcome = 'refused' group by client having count(*) > 1) z")
 # one audit row per target: an assign of two targets in one call writes two done rows of that call
 # an instance of its own with two present databases (t-ap-g14: S14 had deleted $PGI, the call answered 'no instance')
-S8I=$(q "select pgvigil.ensure_instance('proof-app-s8', 'onprem', '18.0', 180000, false, '{}'::text[])")
+S8I=$(q "select pgvigil.ensure_instance('proof-app-s8', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
 dbs "$S8I" "[$(pgdb 60001 s8a), $(pgdb 60002 s8b)]"
 ans=$(wr assign "{\"op\": \"mark\", \"targets\": [{\"instance_id\": $S8I, \"database\": \"s8a\"}, {\"instance_id\": $S8I, \"database\": \"s8b\"}]}")
 t8=$(q "select count(*) from pgvigil.admin_audit where client = 'proof-applications#$(wc -l < "$WORK/calls")' and outcome = 'done'")
@@ -482,13 +482,13 @@ c7=$(get "$U" applications/unassigned); h7=$(js 'r = d["unassigned"]; i = r["col
 [[ $c7 == 200 && ",$h7," == *",sales,"* ]] && ok "H7 Unassigned lists a present database with no application (sales)" || bad "H7 $c7: ${h7:0:200}"
 
 # H8 (decision E5): an instance whose pgvigil.yaml gives it an application: tag is named, not dropped silently
-FTI=$(q "select pgvigil.ensure_instance('proof-file-tag', 'onprem', '18.0', 180000, false, '{application:FromFile,env:x}'::text[])")
+FTI=$(q "select pgvigil.ensure_instance('proof-file-tag', 'onprem', '18.0', 180000, false, '{application:FromFile,env:x}'::text[], 'postgres')")
 c8=$(get "$U" applications); h8=$(js 'r = d.get("file_tags") or {"columns": [], "rows": []}; c = r["columns"]
 print(",".join("%s=%s/%s" % (x[c.index("instance")], x[c.index("tag")], x[c.index("source")]) for x in r["rows"]))' 2>&1)
 [[ $c8 == 200 && ",$h8," == *",proof-file-tag=application:FromFile/pgvigil.yaml or a DBA Dash import,"* && ",$(tags "$FTI")," != *",application:"* ]] \
   && ok "H8 an application: tag from pgvigil.yaml is not taken and the list's answer names it (proof-file-tag)" || bad "H8 $c8 '${h8:0:200}'; its merged tags $(tags "$FTI")"
 # H8b: a key with spaces around it is the view's 'application' too (tag_split trims it): named as well
-FT2=$(q "select pgvigil.ensure_instance('proof-file-tag2', 'onprem', '18.0', 180000, false, '{\"application : Spaced\",env:x}'::text[])")
+FT2=$(q "select pgvigil.ensure_instance('proof-file-tag2', 'onprem', '18.0', 180000, false, '{\"application : Spaced\",env:x}'::text[], 'postgres')")
 c8b=$(get "$U" applications); h8b=$(js 'r = d.get("file_tags") or {"columns": [], "rows": []}; c = r["columns"]
 print(",".join("%s=%s" % (x[c.index("instance")], x[c.index("tag")]) for x in r["rows"]))' 2>&1)
 [[ $c8b == 200 && ",$h8b," == *",proof-file-tag2=application : Spaced,"* && ",$(tags "$FT2")," != *",application:"* ]] \
@@ -516,7 +516,7 @@ P_SET=1
 for t in chromium node npm unzip; do command -v $t >/dev/null || { P_SET=0; bad "P setup: $t is not on this machine"; }; done
 # the page's own fleet: a PostgreSQL instance (pdb1-pdb3) and a SQL Server one (Orders, Ledger); 'Page Rename' on pdb3
 # with a pg threshold scoped by its tag
-PPI=$(q "select pgvigil.ensure_instance('proof-page-pg', 'onprem', '18.0', 180000, false, '{}'::text[])")
+PPI=$(q "select pgvigil.ensure_instance('proof-page-pg', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')")
 PMI=$(q "select pgvigil.ensure_instance('proof-page-ms', 'onprem', '16.0', 160000, false, '{}'::text[], 'sqlserver')")
 dbs "$PPI" "[$(pgdb 40001 pdb1), $(pgdb 40002 pdb2), $(pgdb 40003 pdb3)]"
 q "insert into pgvigil.mssql_database_option (instance_id, database_name, database_id, is_system, snapshot_at) values
@@ -905,7 +905,7 @@ crit() {    # a critical finding on an instance: autovacuum off in its state (th
      on conflict (instance_id) do update set snapshot_at = excluded.snapshot_at, non_default_settings = excluded.non_default_settings" >/dev/null
   q "select count(*) from pgvigil.alert_findings where instance_id = $1 and severity = 'critical'"
 }
-newinst() { q "select pgvigil.ensure_instance('$1', 'onprem', '18.0', 180000, false, '{}'::text[])"; }
+newinst() { q "select pgvigil.ensure_instance('$1', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')"; }
 OA=$(newinst proof-o-a); OB=$(newinst proof-o-b); OC=$(newinst proof-o-c); OD1=$(newinst proof-o-d1); OD2=$(newinst proof-o-d2); OL=$(newinst proof-o-l); OE=$(newinst proof-o-e)
 dbs "$OC" "[$(pgdb 50001 cdb1)]"
 for i in $OA $OB $OC $OD1 $OD2 $OL $OE; do n=$(crit "$i"); [[ $n -ge 1 ]] || bad "O setup: no critical finding on instance $i after the plant ($n)"; done

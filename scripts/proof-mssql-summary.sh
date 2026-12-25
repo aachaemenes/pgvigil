@@ -72,7 +72,7 @@ d=$(inst d)
 e=$(inst e); logc "$e" mssql_jobs "now()" skipped "'not on this kind of server'"
 f=$(inst f); server "$f" "now()" "now() + interval '10 minutes'"; logc "$f" mssql_instance "now()" ok null
 g=$(inst g); logc "$g" mssql_ag "now()" ok null; logc "$g" mssql_replication "now()" error "'refused'"
-pg=$(q "select pgvigil.ensure_instance('sum-pg', 'onprem', '17.0', 170000, false, '{}')")
+pg=$(q "select pgvigil.ensure_instance('sum-pg', 'onprem', '17.0', 170000, false, '{}', 'postgres')")
 i=$(inst i); q "select pgvigil.import_mssql_services($i, now(), jsonb_build_array(jsonb_build_object('kind', 'agent', 'engine_edition', 3, 'sessions', 2), jsonb_build_object('kind', 'dumps', 'dump_count', 1, 'last_dump_at_utc', to_char((now() - interval '30 hours') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))))" >/dev/null
 logc "$i" mssql_services "now()" ok null
 

@@ -391,7 +391,7 @@ kill "$SRV_PID" 2>/dev/null || true; SRV_PID=
 fi
 
 echo "--- G. the import functions refuse a PostgreSQL instance"
-PGI=$(q "select pgvigil.ensure_instance('readers-pg-$SUF', 'postgres', 'x', 160000, false, '{}'::text[])")
+PGI=$(q "select pgvigil.ensure_instance('readers-pg-$SUF', 'postgres', 'x', 160000, false, '{}'::text[], 'postgres')")
 for f in import_mssql_errorlog import_mssql_defaulttrace import_mssql_syshealth; do
   if q "select pgvigil.$f($PGI, now(), '[]'::jsonb)" >/dev/null 2>&1; then fail "G: $f took a PostgreSQL instance"; fi
 done

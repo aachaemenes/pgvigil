@@ -86,7 +86,7 @@ except Exception: v = "(not json: " + sys.argv[1][:120] + ")"
 print("" if v is None else v)' "$1" "$2"; }
 pgdb() { printf '{"dbid": %s, "datname": "%s", "is_template": false, "allow_conn": true, "can_connect": true, "size_bytes": 1}' "$1" "$2"; }
 dbs()  { q "select pgvigil.import_databases($1, now(), '$2'::jsonb)" >/dev/null; }
-newinst() { q "select pgvigil.ensure_instance('$1', 'onprem', '18.0', 180000, false, '{}'::text[])"; }
+newinst() { q "select pgvigil.ensure_instance('$1', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres')"; }
 HAS0146=$(q "select to_regprocedure('pgvigil.import_app_file(timestamptz, jsonb)') is not null")
 echo "read: 0146 on this tree: $HAS0146"
 
@@ -671,7 +671,7 @@ python3 -I -c 'import sys; open(sys.argv[1], "w").write("instance,application\n"
 c2=$(imp "$WORK/many.csv" "dry=1"); w2=$(js "print(d.get('error', ''))")
 # 100 servers of 200 databases each: 20000 targets, as a fleet holds them
 q "do \$d\$ declare k int; iid int; begin for k in 0..99 loop
-     iid := pgvigil.ensure_instance('imp-big' || lpad(k::text, 3, '0'), 'onprem', '18.0', 180000, false, '{}'::text[]);
+     iid := pgvigil.ensure_instance('imp-big' || lpad(k::text, 3, '0'), 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres');
      perform pgvigil.import_databases(iid, now(), (select jsonb_agg(jsonb_build_object('dbid', 90000 + j, 'datname', 'b' || lpad(j::text, 3, '0'), 'is_template', false,
                                                    'allow_conn', true, 'can_connect', true, 'size_bytes', 1)) from generate_series(0, 199) j));
    end loop; end \$d\$" >/dev/null

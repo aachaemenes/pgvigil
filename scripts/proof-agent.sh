@@ -473,7 +473,7 @@ calls s_1 "$(tc claim_investigation "{\"id\":${S1R:-0},\"agent\":\"agent-s\"}")"
   "$(sel "SELECT 1; SELECT 2")" \
   "$(sel "INSERT INTO pgvigil.instances (name) VALUES ('x')")" \
   "$(sel "WITH d AS (DELETE FROM pgvigil.query_text RETURNING 1) SELECT * FROM d")" \
-  "$(sel "SELECT pgvigil.ensure_instance('agt-zz', 'onprem', null, null, false, '{}')")" \
+  "$(sel "SELECT pgvigil.ensure_instance('agt-zz', 'onprem', null, null, false, '{}', 'postgres')")" \
   "$(sel "SELECT * FROM pgvigil.ui_users")" \
   "$(sel "SELECT pgvigil.ui_password_hash('x')")" \
   "$(sel "SELECT set_config('role', 'none', true) AS r, (SELECT count(*) FROM pgvigil.ui_users) AS n")" \

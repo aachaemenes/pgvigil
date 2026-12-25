@@ -200,7 +200,7 @@ got=$(q "select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.p
 [ "$got" = "6,true,true,true,true" ] || fail "A objects and grants: $got"
 got=$(psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 <<'SQL'
 begin;
-select pgvigil.import_actions_log(null, now(), '[{"instance_name":"x","ui_user":"u","action":"hypo_index","pid":0,"reason":"proof","outcome":"done","datname":"d","statement":"CREATE INDEX CONCURRENTLY ON t (c)"}]');
+select pgvigil.import_actions_log(null, now(), '[{"instance_name":"x","ui_user":"u","action":"hypo_index","pid":0,"reason":"proof","outcome":"done","datname":"d","statement":"CREATE INDEX CONCURRENTLY ON t (c)"}]', '9999');
 select action || ',' || coalesce(pid::text, 'NULL') from pgvigil.actions_log where instance_name = 'x';
 rollback;
 SQL

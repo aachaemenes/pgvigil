@@ -239,13 +239,13 @@ cat > "$WORK/seed.sql" <<'SQL'
 \pset tuples_only on
 \pset format unaligned
 select now() as t0, date_trunc('minute', now()) - interval '10 minutes' as m0, date_trunc('hour', now()) as h0 \gset
-select pgvigil.ensure_instance('seed-conn-' || :'suf', 'onprem', '16.0', 160000, false, '{}') as sc \gset
-select pgvigil.ensure_instance('seed-tab-' || :'suf', 'onprem', '16.0', 160000, false, '{}') as st \gset
+select pgvigil.ensure_instance('seed-conn-' || :'suf', 'onprem', '16.0', 160000, false, '{}', 'postgres') as sc \gset
+select pgvigil.ensure_instance('seed-tab-' || :'suf', 'onprem', '16.0', 160000, false, '{}', 'postgres') as st \gset
 select pgvigil.ensure_instance('seed-ms1-' || :'suf', 'sqlserver', '16.0', 160000, false, '{}', 'sqlserver') as s1 \gset
 select pgvigil.ensure_instance('seed-ms2-' || :'suf', 'sqlserver', '16.0', 160000, false, '{}', 'sqlserver') as s2 \gset
-select pgvigil.ensure_instance('seed-pg1-' || :'suf', 'onprem', '16.0', 160000, false, '{}') as p1 \gset
-select pgvigil.ensure_instance('seed-pg2-' || :'suf', 'onprem', '16.0', 160000, false, '{}') as p2 \gset
-select pgvigil.ensure_instance('seed-cfg-' || :'suf', 'onprem', '16.0', 160000, false, '{}') as sf \gset
+select pgvigil.ensure_instance('seed-pg1-' || :'suf', 'onprem', '16.0', 160000, false, '{}', 'postgres') as p1 \gset
+select pgvigil.ensure_instance('seed-pg2-' || :'suf', 'onprem', '16.0', 160000, false, '{}', 'postgres') as p2 \gset
+select pgvigil.ensure_instance('seed-cfg-' || :'suf', 'onprem', '16.0', 160000, false, '{}', 'postgres') as sf \gset
 \o /dev/null
 select pgvigil.ensure_month_partition('conn_sources', :'m0'::timestamptz), pgvigil.ensure_month_partition('conn_sources', :'m0'::timestamptz + interval '3 minutes');
 select pgvigil.ensure_month_partition('table_sizes', :'h0'::timestamptz - x * interval '1 hour') from (values (72), (30), (10), (1)) v(x);

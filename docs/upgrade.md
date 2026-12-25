@@ -101,9 +101,10 @@ what happens in the other order, and what the project's own proof showed (`scrip
   rule); from this version they count every session, background being the system sessions (the server's
   `is_user_process` flag, one rule on the whole page), so on the same server the total and background read higher
   after the upgrade. Reads stored before it keep their numbers.
-- **Files and stored rows.** The config file and the env file are kept byte for byte. From v0.3.0 to this version no
-  migration changes a stored row: the proof compares, table by table, the row count and a hash of the rows before and
-  after.
+- **Files and stored rows.** The config file and the env file are kept byte for byte. On the demo's rows no migration
+  from v0.3.0 to this version changes a stored row: the proof compares, table by table, the row count and a hash of the
+  rows before and after. Two migrations rewrite text that can hold a password, where they find it: a connection error
+  stored by v0.3.0 or v0.3.1, and a job's text ([jobs.md](jobs.md)).
 
 - **A migration that builds an index holds the collector's writes to that table while it builds.** A file runs in one
   transaction, so its index builds cannot be `CONCURRENTLY`: reads go on, the writes wait. `0137_fleet_job_status.sql`
@@ -137,8 +138,13 @@ Two rules follow from how the binary checks the schema:
 - A binary does not run on a schema older than its own: `pgvigil run` ends with
   `repository schema is behind this binary (needs <file>): run 'pgvigil migrate' as the repository owner`. The
   schema goes first.
-- An older collector should not keep writing while the schema moves under it: a migration may replace an import
-  function it calls. Stop the collector before `migrate`.
+- An older pgvigil stores no collection and no statement text in an upgraded repository. After `migrate` the repository
+  refuses every collection of an older collector, on every host, and every plan and `EXPLAIN ANALYZE` audit row of an
+  older `pgvigil serve`: an older version could store text this one masks. The refusal names both versions' newest
+  migration files, in the older pgvigil's own log at every run. Stop every collector and every `serve`, on every host,
+  before `migrate`, and put the new binary on all of them. An older `serve` that was left running: one of v0.3.2 or
+  later sends no cancel and no terminate once it is refused; one of v0.3.0 or v0.3.1 still sends them, and those rows
+  are still written.
 
 There is no downgrade migration. The way back is the dump taken before the upgrade and the previous binary (below).
 

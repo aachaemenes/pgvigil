@@ -84,7 +84,7 @@ P() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 # the drive thresholds this proof's fixtures were written for: 10 / 5 at the root (task 176b: the default is DBA Dash's
 # 20 / 10, its edges proven in proof-clickmap.sh T1)
 [[ $(psql "$PGVIGIL_REPO_DSN" -XAtq -c "select pgvigil.import_drive_threshold(now(), '{\"op\":\"set\",\"level\":\"root\",\"warn\":\"10\",\"crit\":\"5\",\"ui_user\":\"proof\"}'::jsonb)->>'outcome'") == done ]] || fail "the root drive threshold 10 / 5"
-KEEP=$(P -c "select pgvigil.ensure_instance('keep-$RANDOM', 'onprem', '16.1', 160001, false, '{prod}')")
+KEEP=$(P -c "select pgvigil.ensure_instance('keep-$RANDOM', 'onprem', '16.1', 160001, false, '{prod}', 'postgres')")
 P -c "select pgvigil.log_collection($KEEP, 'instance', now(), 10, 'ok', null)" >/dev/null
 
 OUT=$("$BIN" demo -config "$CFG" 2>"$WORK/seed1.log") || { cat "$WORK/seed1.log" >&2; fail "seed 1"; }
@@ -331,7 +331,7 @@ for t in $(P -c "select c.relname from pg_class c join pg_namespace n on n.oid =
 done
 [[ "$LEFT" == 0 ]] || fail "rows of the first run left: $LEFT"; ok "rerun: no row of the first run left in $NT tables"
 # a real instance that carries a demo name is never taken over: the seed refuses before any write
-TRAP=$(P -c "select pgvigil.ensure_instance('trap-onprem-erp01', 'onprem', '16.1', 160001, false, '{prod}')")
+TRAP=$(P -c "select pgvigil.ensure_instance('trap-onprem-erp01', 'onprem', '16.1', 160001, false, '{prod}', 'postgres')")
 if "$BIN" demo -config "$CFG" -prefix trap- -instances 1 -days 1 >/dev/null 2>"$WORK/trap.log"; then fail "seed over a non-demo instance did not refuse"; fi
 grep -q "exist without the demo tag" "$WORK/trap.log" || { cat "$WORK/trap.log" >&2; fail "refusal message"; }
 got=$(P -c "select tags::text || '/' || (select count(*) from pgvigil.instances where name like 'trap-%') from pgvigil.instances where instance_id = $TRAP")

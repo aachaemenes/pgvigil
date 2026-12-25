@@ -209,7 +209,7 @@ done
 
 # ---- S5: a fleet-wide or open-ended mute or blackout needs admin ----------------------------------------------------
 # an instance registered for the rows that write (S5, S5e)
-IID=$(q "select pgvigil.ensure_instance('roles-i$SUF', 'onprem', '18', 180000, false, '{}')")
+IID=$(q "select pgvigil.ensure_instance('roles-i$SUF', 'onprem', '18', 180000, false, '{}', 'postgres')")
 # an end inside the 7-day ceiling (an end more than 7 days away is open-ended), and one past it
 END="\"until\":\"$(date -u -d '+2 days' +%Y-%m-%dT%H:%M:%SZ)\""
 FAR="\"until\":\"$(date -u -d '+30 days' +%Y-%m-%dT%H:%M:%SZ)\""
