@@ -208,7 +208,7 @@ before_stop "serve"
 insys "$B" uninstall -all -dry-run </dev/null >"$WORK/c-serve-dry.out" 2>&1 || fail "the dry run with a serve running: $(cat "$WORK/c-serve-dry.out")"
 grep -qF "running  pid $SP: $B serve -config $C" "$WORK/c-serve-dry.out" || fail "the dry run does not list the serve: $(cat "$WORK/c-serve-dry.out")"
 sleep 6
-IDLE=$(PQDB=postgres pq "select count(*) from pg_stat_activity where datname = 'pgvigil' and usename = 'pgvigil_ui' and application_name = 'pgvigil-serve' and state = 'idle'")
+IDLE=$(PQDB=postgres pq "select count(*) from pg_stat_activity where datname = 'pgvigil' and usename = 'pgvigil_ui' and application_name like 'pgvigil-serve %' and state = 'idle'")
 [[ "$IDLE" -ge 1 ]] || fail "the idle -no-login serve holds no repository session after 9 s (its pool closes idle connections after 2 s): $IDLE"
 insys kill "$SP"; gone=""; for _ in $(seq 1 30); do insys kill -0 "$SP" 2>/dev/null || { gone=1; break; }; sleep 1; done
 [[ -n "$gone" ]] || fail "the serve (pid $SP) did not end within 30 s of SIGTERM"

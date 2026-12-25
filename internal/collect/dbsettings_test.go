@@ -116,24 +116,32 @@ func TestDbSettingBase(t *testing.T) {
 // TestDbSettingsSQL: the read is read only, takes its type and unit from pg_settings and never its setting (the
 // collector's own session may be under an override), masks as the instance read does, and names every scope.
 func TestDbSettingsSQL(t *testing.T) {
-	sql := strings.ToLower(dbsettingsSQL)
-	for _, w := range []string{"insert ", "update ", "delete ", "alter ", "create ", "drop ", "set_config", "pg_terminate"} {
-		if strings.Contains(sql, w) {
-			t.Errorf("dbsettingsSQL holds %q", w)
+	for _, mode := range []string{"on", "off"} {
+		dbsettingsSQL := dbsettingsSQLFor(mode)
+		sql := strings.ToLower(dbsettingsSQL)
+		for _, w := range []string{"insert ", "update ", "delete ", "alter ", "create ", "drop ", "set_config", "pg_terminate"} {
+			if strings.Contains(sql, w) {
+				t.Errorf("dbsettingsSQL holds %q", w)
+			}
+		}
+		if strings.Contains(sql, "p.setting") || strings.Contains(sql, "p.reset_val") {
+			t.Error("dbsettingsSQL reads the session's own value from pg_settings")
+		}
+		// TimeZone, DateStyle, IntervalStyle: pg_settings and pg_db_role_setting spell them in mixed case
+		if !strings.Contains(dbsettingsSQL, "lower(p.name) = lower(m.name)") {
+			t.Error("dbsettingsSQL does not match the name to pg_settings case-blind")
 		}
 	}
-	if strings.Contains(sql, "p.setting") || strings.Contains(sql, "p.reset_val") {
-		t.Error("dbsettingsSQL reads the session's own value from pg_settings")
+	for _, mask := range []string{"", "on", "off"} {
+		if v := settingValueSQL(mask); !strings.Contains(dbsettingsSQLFor(mask), v) || !strings.Contains(instanceSQLFor(mask), v) {
+			t.Errorf("mask_settings %q: the override's value and the instance read's are not both settingValueSQL's", mask)
+		}
 	}
-	// TimeZone, DateStyle, IntervalStyle: pg_settings and pg_db_role_setting spell them in mixed case
-	if !strings.Contains(dbsettingsSQL, "lower(p.name) = lower(m.name)") {
-		t.Error("dbsettingsSQL does not match the name to pg_settings case-blind")
-	}
-	if !strings.Contains(dbsettingsSQL, settingValueSQL) {
-		t.Error("dbsettingsSQL does not mask the value as the instance read does (settingValueSQL)")
+	if settingValueSQL("") != settingValueOn || settingValueSQL("off") != settingValueOff {
+		t.Error("settingValueSQL: an instance with no mask_settings is on, off is v0.3.0's form")
 	}
 	for _, s := range []string{"'role in database'", "'role'", "'database'", "'all roles'"} {
-		if !strings.Contains(dbsettingsSQL, s) {
+		if !strings.Contains(dbsettingsSQLFor("on"), s) || !strings.Contains(dbsettingsSQLFor("off"), s) {
 			t.Errorf("dbsettingsSQL names no scope %s", s)
 		}
 	}

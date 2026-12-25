@@ -26,7 +26,8 @@ func TestExplainDoorsKeepNoPassword(t *testing.T) {
 		{`EXPLAIN ANALYZE failed: FEHLER: ungültige Eingabesyntax für Typ integer: „host=h password=` + value + `“`, "<masked>"},
 	} {
 		for _, mode := range []string{"full", "normalized", "none"} {
-			row, logged := explainAudited(time.Now(), actions.ExplainRequest{Statement: stmt}, actions.Result{Outcome: actions.Failed, Detail: c.detail}, mode)
+			row, res := explainAudited(time.Now(), actions.ExplainRequest{Statement: stmt}, actions.Result{Outcome: actions.Failed, Detail: c.detail}, mode, true)
+			logged := res.Detail
 			b, err := json.Marshal(row)
 			if err != nil {
 				t.Fatal(err)
@@ -47,7 +48,7 @@ func TestExplainDoorsKeepNoPassword(t *testing.T) {
 	plan := `[{"Plan": {"Node Type": "Seq Scan", "Relation Name": "users", "Filter": "(password = 'kept filter'::text)"}, "Query Text": "ignored"}]`
 	for _, mode := range []string{"full", "normalized"} {
 		row := plans.Build(plans.Explained, time.Now(), "", "app", `SELECT dblink_connect('host=h password=`+value+`')`, plan)
-		if !collect.PlanToStore(&row, mode) {
+		if !collect.PlanToStore(&row, mode, true) {
 			t.Fatalf("%s keeps no plan", mode)
 		}
 		b, _ := json.Marshal(row)

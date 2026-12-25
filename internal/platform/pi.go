@@ -73,6 +73,12 @@ func DescribeAWSInstance(ctx context.Context, api AWSDescriber, awsKey, id strin
 		return AWSInstance{}, fmt.Errorf("DescribeDBInstances %s: no such DB instance", id)
 	}
 	d := di.DBInstances[0]
+	// the instance aws.db_instance names must be PostgreSQL: its metrics and its Performance Insights statements are
+	// read as this connection's, and another engine's statements are not PostgreSQL text (a SQL Server instance's
+	// T-SQL would reach the normalizer as PostgreSQL's)
+	if e := aws.ToString(d.Engine); e != "postgres" && e != "aurora-postgresql" {
+		return AWSInstance{}, fmt.Errorf("DescribeDBInstances %s: its engine is %q, not PostgreSQL (postgres or aurora-postgresql): not read - check aws.db_instance", id, e)
+	}
 	out := AWSInstance{ID: id, ResourceID: aws.ToString(d.DbiResourceId), PIEnabled: aws.ToBool(d.PerformanceInsightsEnabled),
 		Class: aws.ToString(d.DBInstanceClass), Cluster: aws.ToString(d.DBClusterIdentifier), DescribedAt: now}
 	if d.PerformanceInsightsRetentionPeriod != nil {

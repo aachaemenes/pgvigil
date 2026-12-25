@@ -238,7 +238,7 @@ func LoadFile(path string) (*Settings, error) {
 func Parse(b []byte) (*Settings, error) {
 	var s Settings
 	if err := yaml.Unmarshal(b, &s); err != nil {
-		return nil, fmt.Errorf("alerts: %w", err)
+		return nil, fmt.Errorf("alerts: %w", config.StarError(b, err))
 	}
 	if err := Validate(s.Channels); err != nil {
 		return nil, err

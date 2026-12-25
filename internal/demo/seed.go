@@ -174,6 +174,12 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, o Options) (*Fleet, Stats, er
 			s.Name, s.Platform, s.Version, s.VersionNum, s.Replica, s.Tags, engine, latest).Scan(&id); err != nil {
 			return nil, st, fmt.Errorf("ensure_instance %s: %w", s.Name, err)
 		}
+		// the settings the demo's text is in (query_text full, mask_settings on), through the collector's door, so the
+		// pages state them as a collector's run would record them
+		if _, err := pool.Exec(ctx, `SELECT count(*) FROM pgvigil.import_text_settings(jsonb_build_array(jsonb_build_object(
+		         'name', $1::text, 'query_text', 'full', 'mask_settings', 'on')))`, s.Name); err != nil {
+			return nil, st, fmt.Errorf("the text settings of %s: %w", s.Name, err)
+		}
 		f.gens = append(f.gens, NewGen(s, i, o.Seed, grid[0], o.End))
 		f.ids = append(f.ids, id)
 	}

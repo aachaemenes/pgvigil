@@ -38,6 +38,7 @@
 set -euo pipefail
 . "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 : "${PGVIGIL_ADMIN_DSN:?}"
 SRC=${PGVIGIL_SRC:-$PWD}
 BIN=${PGVIGIL_BIN:-}

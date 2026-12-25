@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -40,11 +41,12 @@ func (dbsettingsCollector) Applies(platform.Info) (bool, string) {
 	return true, ""
 }
 
-// dbsettingsSQL: one row per name=value of every pg_db_role_setting row. The name is matched to pg_settings case-blind
+// dbsettingsSQLFor: one row per name=value of every pg_db_role_setting row. The name is matched to pg_settings case-blind
 // (two placeholders that differ in case are two entries, as PostgreSQL keeps them); pg_settings lists the session's own
 // value: only its name, type, unit, context, enum values and compiled-in default (boot_val, in the base unit) are read
 // from it, never its setting.
-const dbsettingsSQL = `
+func dbsettingsSQLFor(maskSettings string) string {
+	return `
 WITH o AS (
   SELECT CASE WHEN s.setdatabase <> 0 AND s.setrole <> 0 THEN 'role in database' WHEN s.setrole <> 0 THEN 'role'
               WHEN s.setdatabase <> 0 THEN 'database' ELSE 'all roles' END AS scope,
@@ -56,7 +58,7 @@ WITH o AS (
     LEFT JOIN pg_database d ON d.oid = s.setdatabase
     LEFT JOIN pg_roles r ON r.oid = s.setrole
 ), m AS (
-  SELECT scope, dbid, datname, roleid, rolname, name, ` + settingValueSQL + ` AS raw_value FROM o
+  SELECT scope, dbid, datname, roleid, rolname, name, ` + settingValueSQL(maskSettings) + ` AS raw_value FROM o
 )
 SELECT 'setting' AS kind, m.scope, m.dbid, m.datname, m.roleid, m.rolname, coalesce(p.name::text, m.name) AS name, m.raw_value,
        p.vartype::text AS vartype, p.unit::text AS unit, p.context::text AS context, p.boot_val::text AS boot_val,
@@ -64,9 +66,20 @@ SELECT 'setting' AS kind, m.scope, m.dbid, m.datname, m.roleid, m.rolname, coale
   FROM m
   LEFT JOIN pg_settings p ON lower(p.name) = lower(m.name)
  ORDER BY m.scope, m.datname, m.rolname, 7`
+}
 
-func (dbsettingsCollector) Run(ctx context.Context, conn *pgx.Conn, _ platform.Info) ([]Row, error) {
-	rows, err := conn.Query(ctx, dbsettingsSQL)
+// RunInstance reads the overrides with the instance's own mask_settings (on when the file names none).
+func (c dbsettingsCollector) RunInstance(ctx context.Context, conn *pgx.Conn, _ platform.Info, in config.Instance, _ CursorFunc) ([]Row, error) {
+	return c.read(ctx, conn, in.MaskSettings)
+}
+
+// Run reads the overrides under mask_settings' default, on.
+func (c dbsettingsCollector) Run(ctx context.Context, conn *pgx.Conn, _ platform.Info) ([]Row, error) {
+	return c.read(ctx, conn, "on")
+}
+
+func (dbsettingsCollector) read(ctx context.Context, conn *pgx.Conn, maskSettings string) ([]Row, error) {
+	rows, err := conn.Query(ctx, dbsettingsSQLFor(maskSettings))
 	if err != nil {
 		return nil, err
 	}

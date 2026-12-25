@@ -43,6 +43,13 @@ type Config struct {
 	// a per-minute sweep can trip an IDS); by default a host is probed only after a collection of it failed.
 	Probe            string `yaml:"probe"`
 	ProbeEveryMinute bool   `yaml:"probe_every_minute"`
+	// MaskSettings says whether the instance read masks every setting that can carry a credential: on (default) masks
+	// the value of every setting whose name ends in 'command' or holds pass, pwd, secret, token or key, beside the seven
+	// named settings and a password= keyword - except the core enum and boolean settings of such a name
+	// (password_encryption, ssl_passphrase_command_supports_reload, md5_password_warnings), which cannot carry a
+	// credential; off stores the other settings as the server gives them, as v0.3.0 did.
+	// An instance's own mask_settings overrides it.
+	MaskSettings string `yaml:"mask_settings"`
 	// UI shapes the web UI's tree: the tag keys it groups by and the order of their values.
 	UI UI `yaml:"ui"`
 	// Web is the web: block (B6.4: serve's probes)
@@ -136,6 +143,9 @@ type Instance struct {
 	// QueryText overrides the file-level query_text for this instance (full | normalized | none);
 	// Validate fills it from the file-level value when empty.
 	QueryText string `yaml:"query_text"`
+	// MaskSettings overrides the file-level mask_settings for this instance (on | off); Validate fills it from the
+	// file-level value when empty.
+	MaskSettings string `yaml:"mask_settings"`
 	// AWS names the RDS / Aurora resource for the log reader (CloudWatch Logs); nil = no AWS door.
 	AWS *AWS `yaml:"aws"`
 	// Azure names an Azure SQL Database's logical server in Azure Resource Manager for the failover group read
@@ -657,6 +667,8 @@ func (i Instance) DSN() string { return Resolve(i.DSNRaw) }
 type Flags struct {
 	Once     string
 	Instance string
+	// Rewrite is migrate's -rewrite: one stored instance and the settings its text is rewritten under (Name empty: none)
+	Rewrite Instance
 }
 
 // Duration parses "30s", "1m", "1h" or "disabled" (zero) from YAML.
@@ -685,7 +697,7 @@ func Load(path string) (*Config, error) {
 	}
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
-		return nil, fmt.Errorf("config %s: %w", path, err)
+		return nil, fmt.Errorf("config %s: %w", path, StarError(b, err))
 	}
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
@@ -713,6 +725,12 @@ func (c *Config) Validate() error {
 	case "", "icmp", "tcp", "off":
 	default:
 		return fmt.Errorf("probe must be icmp, tcp or off (got %q)", c.Probe)
+	}
+	if c.MaskSettings == "" {
+		c.MaskSettings = "on"
+	}
+	if c.MaskSettings != "on" && c.MaskSettings != "off" {
+		return fmt.Errorf("mask_settings must be on or off (got %q)", c.MaskSettings)
 	}
 	if len(c.UI.GroupBy) > MaxGroupLevels {
 		return fmt.Errorf("ui.group_by: at most %d levels (got %d)", MaxGroupLevels, len(c.UI.GroupBy))
@@ -775,6 +793,12 @@ func (c *Config) Validate() error {
 		}
 		if !validQueryText(in.QueryText) {
 			return fmt.Errorf("instance %q: query_text must be full, normalized or none (got %q)", in.Name, in.QueryText)
+		}
+		if in.MaskSettings == "" {
+			in.MaskSettings = c.MaskSettings
+		}
+		if in.MaskSettings != "on" && in.MaskSettings != "off" {
+			return fmt.Errorf("instance %q: mask_settings must be on or off (got %q)", in.Name, in.MaskSettings)
 		}
 		if in.Engine == "" {
 			in.Engine = EnginePostgres

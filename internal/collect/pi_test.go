@@ -195,7 +195,7 @@ func newRecordedPI(t *testing.T, enabled bool) *recordedPI {
 	piTextMu.Lock()
 	piText = map[string]piWhole{}
 	piTextMu.Unlock()
-	r := &recordedPI{db: rdstypes.DBInstance{DBInstanceIdentifier: aws.String("proof-pi-1"), DbiResourceId: aws.String("db-PROOFRESOURCE0000000001"),
+	r := &recordedPI{db: rdstypes.DBInstance{DBInstanceIdentifier: aws.String("proof-pi-1"), Engine: aws.String("aurora-postgresql"), DbiResourceId: aws.String("db-PROOFRESOURCE0000000001"),
 		PerformanceInsightsEnabled: aws.Bool(enabled), PerformanceInsightsRetentionPeriod: aws.Int32(7),
 		DBInstanceClass: aws.String("db.serverless"), DBClusterIdentifier: aws.String("proof-cluster")},
 		cluster: &rdstypes.DBCluster{ServerlessV2ScalingConfiguration: &rdstypes.ServerlessV2ScalingConfigurationInfo{

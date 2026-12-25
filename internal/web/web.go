@@ -27,6 +27,7 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/logparse"
 	"github.com/aachaemenes/pgvigil/internal/pgdsn"
+	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
 //go:embed dist
@@ -85,7 +86,7 @@ type Options struct {
 	Actions *ActionsConfig
 	// Tags is the config's ui: block (the tree's grouping and value order).
 	Tags TagsUI
-	// AppName is the pool's application_name in pg_stat_activity; "" = pgvigil-serve (pgvigil mcp names itself pgvigil-mcp).
+	// AppName is the pool's application_name in pg_stat_activity; "" = repo.ServeName (pgvigil mcp names itself pgvigil-mcp).
 	AppName string
 	// Version is this binary's version line (`pgvigil version`): the About page shows it and puts it into a problem report's mail.
 	Version string
@@ -119,7 +120,7 @@ func uiPoolConfig(dsn string, o Options) (*pgxpool.Config, error) {
 		return nil, err
 	}
 	rp := cfg.ConnConfig.RuntimeParams
-	rp["application_name"] = "pgvigil-serve"
+	rp["application_name"] = repo.ServeName
 	if o.AppName != "" {
 		rp["application_name"] = o.AppName
 	}
@@ -1198,6 +1199,7 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 	s.multiPart(w, r, []part{
 		{"jobs", sqlJobs, []any{id}},
 		{"runs", sqlJobRuns, []any{id, from, to}},
+		s.policyPart(id),
 	})
 }
 
@@ -1245,6 +1247,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		{"extensions", sqlConfigExtensions, []any{id}},
 		{"history", sqlConfigHistory, []any{id, from, to}},
 		{"history_total", sqlConfigHistoryTotal, []any{id}},
+		s.policyPart(id),
 	})
 }
 

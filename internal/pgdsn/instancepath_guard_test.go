@@ -38,6 +38,8 @@ var serverConnects = map[string]serverConnect{
 	"cmd/pgvigil/install.go:connectMaint:pgdsn.Connect":           {1, whyRepository},
 	"cmd/pgvigil/install.go:dropRepository:pgdsn.Connect":         {1, whyRepository},
 	"cmd/pgvigil/report.go:readRepository:pgdsn.Connect":          {1, whyRepository},
+	"cmd/pgvigil/rewrite.go:rewriteStored:pgdsn.Connect":          {1, whyRepository},
+	"cmd/pgvigil/storegate.go:serveReady:pgdsn.Connect":           {1, whyRepository},
 	"cmd/pgvigil/serve.go:runServe:pgdsn.NewPool":                 {1, whyRepository},
 	"cmd/pgvigil/tag.go:runTag:pgdsn.Connect":                     {1, whyRepository},
 	"internal/alerts/alerts.go:pxpool:pgdsn.NewPool":              {1, whyRepository},

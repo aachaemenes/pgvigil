@@ -102,7 +102,7 @@ func (plansCollector) read(ctx context.Context, conn *pgx.Conn, mode string) ([]
 			return nil, err
 		}
 		r := plansRow(now, dbid, userid, queryid, planid, plan, calls, total, plansDeref(datname), plansDeref(role))
-		if PlanToStore(&r, mode) {
+		if PlanToStore(&r, mode, false) { // the settings mask runs over the row (applySettingsMask)
 			out = append(out, r.Map())
 		}
 	}
@@ -175,30 +175,6 @@ func PolicyText(s, mode string) string {
 		return normalizeSQL(s)
 	}
 	return s
-}
-
-// AuditStatement is an EXPLAIN ANALYZE attempt's statement as its audit row keeps it (actions_log.statement): the
-// credential mask on the text the operator typed, then the instance's query-text policy (PolicyText).
-func AuditStatement(s, mode string) string { return PolicyText(maskLogText(s), mode) }
-
-// AuditDetail is that attempt's outcome in words as its audit row (actions_log.detail) and serve's log line keep it: the
-// server's message can quote any literal of the statement, so beside a statement the credential mask changes a word it
-// quotes stays only where the masked statement still shows it. The operator's own reply keeps the message as it came.
-func AuditDetail(stmt, detail string) string {
-	if m := maskLogText(stmt); m != stmt {
-		detail = maskQuotedWords(detail, stmt, m)
-	}
-	return maskLogText(detail)
-}
-
-// PlanToStore is an on-demand plan (EXPLAIN or EXPLAIN ANALYZE) as the web's door stores it: under the instance's
-// query-text policy, then under the credential mask a logged plan takes. False = the policy keeps no plan.
-func PlanToStore(r *plans.Row, mode string) bool {
-	if !MaskPlan(r, mode) {
-		return false
-	}
-	maskPlanPasswords(r)
-	return true
 }
 
 // MaskPlan applies an instance's query-text policy (full | normalized | none) to a plan row with the collector's own

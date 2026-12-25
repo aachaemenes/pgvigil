@@ -31,6 +31,7 @@
 set -euo pipefail
 . "$(dirname "$0")/dsn.sh"
 cd "$(dirname "$0")/.."
+. scripts/dsn.sh
 : "${PGVIGIL_ADMIN_DSN:?}"
 BIN=${PGVIGIL_BIN:-}
 WORK=$(mktemp -d); DB="pgvigil_drill_$RANDOM"; PORT=$((21000 + RANDOM % 9000)); CDP=$((PORT + 1)); SRV=""; CHR=""

@@ -296,16 +296,12 @@ imp "$iz" 60 "[$ZBASE,$ZH,$ZERR,{\"kind\":\"hba_state\",\"status\":\"read\",\"no
 echo "z: regex user admits app_rw; lone_z flagged; nothing judged once a line is in error"
 
 echo "--- E. the collector's masking expressions"
-OPTX="regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*\$', '\\1=********')"
-CFGX="CASE WHEN split_part(c, '=', 1) ~* '(pass|secret|token|key)' OR c ~* 'password\\s*=' OR c ~ '://[^:/@\\s]+:[^@\\s]+@'"
+OPTX="regexp_replace(o, '^(ldapbindpasswd|radiussecrets?)=.*\$', E'\\\\1=********')"
+# rolconfig is masked by an expression the Go code builds: TestRolesConfigMaskOnAServer (internal/collect) runs it on a server
 grep -qF "$OPTX" internal/collect/roles.go || fail "roles.go no longer holds the options mask: $OPTX"
-grep -qF "$CFGX" internal/collect/roles.go || fail "roles.go no longer holds the rolconfig mask: $CFGX"
 mo=$(adm "select array_to_string(ARRAY(SELECT $OPTX FROM unnest(ARRAY['ldapserver=x','ldapbindpasswd=Hunter2!','radiussecrets=s1,s2']) o), ' ')")
 [[ "$mo" == "ldapserver=x ldapbindpasswd=******** radiussecrets=********" ]] || fail "options mask: '$mo'"
-mc=$(adm "select array_to_string(ARRAY(SELECT $CFGX THEN split_part(c, '=', 1) || '=********' ELSE c END
-            FROM unnest(ARRAY['app.secret_key=a','app.api_token=b','app.dsn=postgres://u:pw@h/db','search_path=app','app.db_password=c']) c), ' ')")
-[[ "$mc" == "app.secret_key=******** app.api_token=******** app.dsn=******** search_path=app app.db_password=********" ]] || fail "rolconfig mask: '$mc'"
-echo "masks: $mo | $mc"
+echo "mask: $mo"
 
 echo "--- D. role_flags and role_is_platform"
 [[ $(q "select pgvigil.role_flags(true, true, false, false, true, false, false, 5, '2030-01-01 00:00+00')") == "superuser,login,connection limit 5,valid until 2030-01-01 00:00 UTC" ]] \

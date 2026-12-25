@@ -299,6 +299,7 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 		}
 	}
 	if extra := planRowsFromLog(name, rows, in.QueryText); len(extra) > 0 {
+		applySettingsMask(extra, in.MaskSettings) // a covered setting's value in a plan's text (settingmask_rows.go)
 		if err := imp.TimedImport(func() error { return r.Import(ctx, instanceID, "plans", start, extra) }); err != nil {
 			_ = r.LogCollectionStage(ctx, instanceID, name, start, time.Since(start), "error", err.Error(), "import")
 			return Result{Err: fmt.Errorf("import plans from %s's %s: %w", in.Name, name, err), Duration: time.Since(start),
@@ -320,6 +321,8 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 	dropLiveText(name, rows, in.QueryText)
 	applyTextPolicy(rows, in.QueryText)
 	applyJobTextPolicy(rows, in.QueryText) // pg_cron's and pgAgent's commands, after the match (jobs_textpolicy.go)
+	// a covered setting's value in any statement text (settingmask_rows.go)
+	applySettingsMask(rows, in.MaskSettings)
 	// a collector's note (kind collector_note: a part it does not read on this platform) goes to the collection's log,
 	// never to the import
 	var notes []string
