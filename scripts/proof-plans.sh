@@ -54,6 +54,7 @@
 #  E. rights: pgvigil_collector may EXECUTE import_plans; pgvigil_reader may SELECT plans, plan_rule_hits and
 #     plan_findings and EXECUTE plan_rules.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -96,7 +97,7 @@ echo "seeded plansdb: $(psql "$SUDB" -XAt -c "select count(*) from t40") rows in
 
 echo "--- the repository: $REPO_DB"
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null
@@ -104,8 +105,8 @@ printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 HOST=$(q "select coalesce(host(inet_server_addr()),'localhost')"); DBPORT=$(q "select coalesce(inet_server_port()::text, current_setting('port'))")
 psql "$ADMIN_DSN" -XAtq -c "create role $COL login password '$PW' in role pgvigil_collector" >/dev/null
 COL_DSN="host=$HOST port=$DBPORT user=$COL password=$PW dbname=$REPO_DB sslmode=disable"
-q "select pgvigil.ensure_instance('$I1', 'onprem', '18', 180000, false, '{}')" >/dev/null
-q "select pgvigil.ensure_instance('$I2', 'onprem', '18', 180000, false, '{}')" >/dev/null
+q "select pgvigil.ensure_instance('$I1', 'onprem', '18', 180000, false, '{}', 'postgres', pgvigil.schema_latest())" >/dev/null
+q "select pgvigil.ensure_instance('$I2', 'onprem', '18', 180000, false, '{}', 'postgres', pgvigil.schema_latest())" >/dev/null
 P=$(q "select instance_id from pgvigil.instances where name = '$I1'")
 echo "ok: migrate applied 0029; instances $I1 ($P) and $I2"
 
@@ -114,7 +115,7 @@ dump() {
   PLANS_DUMP_IN=$1 PLANS_DUMP_OUT=$DIR/payload.json PLANS_DUMP_KIND=$2 PLANS_DUMP_SOURCE=${3:-} PLANS_DUMP_KEY=${4:-} \
     PLANS_DUMP_DB=plansdb PLANS_DUMP_USER=postgres go test -count=1 -run 'TestDumpRows$' "$HERE/internal/plans/" >/dev/null \
     || fail "TestDumpRows on $1"
-  echo "select pgvigil.import_plans($P, now(), :'payload'::jsonb);" \
+  echo "select pgvigil.import_plans($P, now(), :'payload'::jsonb, pgvigil.schema_latest());" \
     | psql "$COL_DSN" -XAtq -v ON_ERROR_STOP=1 -v "payload=$(cat "$DIR/payload.json")" >/dev/null || fail "import_plans as the collector login"
 }
 
@@ -188,7 +189,7 @@ bad=$(q "select count(*) from pgvigil.actions_log where instance_name in ('$I1',
 echo "ok: D. actions_log holds every EXPLAIN ANALYZE attempt ($got)"
 
 echo "--- E. rights"
-got=$(q "select has_function_privilege('pgvigil_collector', 'pgvigil.import_plans(int, timestamptz, jsonb)', 'EXECUTE')
+got=$(q "select has_function_privilege('pgvigil_collector', 'pgvigil.import_plans(int, timestamptz, jsonb, text)', 'EXECUTE')
              || ':' || has_table_privilege('pgvigil_reader', 'pgvigil.plans', 'SELECT')
              || ':' || has_table_privilege('pgvigil_reader', 'pgvigil.plan_rule_hits', 'SELECT')
              || ':' || has_table_privilege('pgvigil_reader', 'pgvigil.plan_findings', 'SELECT')

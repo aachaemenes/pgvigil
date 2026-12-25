@@ -2,10 +2,12 @@ package collect
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 )
 
@@ -47,18 +49,53 @@ SELECT
   -- Server-level sources only: the collector's own SETs (session), role settings (user,
   -- database user) and client-supplied values are not the instance's configuration.
   -- Settings that can carry a credential are masked; their presence and changes still show.
-  (SELECT coalesce(json_agg(json_build_object('name', name, 'value',
-            CASE
-              WHEN name IN ('primary_conninfo','archive_command','restore_command','archive_cleanup_command',
-                            'recovery_end_command','ssl_passphrase_command','ssl_key_file')
-                THEN '<masked>'
-              ELSE regexp_replace(setting, '(password|passfile|sslkey|sslpassword)=\S+', '\1=<masked>', 'gi')
-            END) ORDER BY name), '[]'::json)
+  (SELECT coalesce(json_agg(json_build_object('name', name, 'value', %s) ORDER BY name), '[]'::json)
      FROM pg_settings
     WHERE source IN ('configuration file','command line','environment variable','global','database')) AS non_default_settings`
 
-func (instanceCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info) ([]Row, error) {
-	rows, err := conn.Query(ctx, instanceSQL)
+// settingValueOff is a setting's value as v0.3.0 stored it, which mask_settings: off keeps: the seven named settings
+// masked and a password= keyword inside any other value.
+const settingValueOff = `CASE
+              WHEN name IN ('primary_conninfo','archive_command','restore_command','archive_cleanup_command',
+                            'recovery_end_command','ssl_passphrase_command','ssl_key_file')
+                THEN '<masked>'
+              ELSE regexp_replace(setting, E'(password|passfile|sslkey|sslpassword)=\\S+', E'\\1=<masked>', 'gi')
+            END`
+
+// settingValueOn is a setting's value under mask_settings: on (the default): settingValueOff, and beside it the whole
+// value of every setting whose name ends in 'command' (a shell command can hold a credential in a form no keyword
+// test sees: sshpass -p, curl -u - basebackup_to_shell.command and any extension's among them) and of every setting
+// whose name holds pass, pwd, secret, token or key (a loaded library's own setting; pg_settings lists no custom name a
+// library does not define), except the core enum and boolean settings of such a name (settingTypedCore). The name test
+// is settingCovered, shared with every other place a setting's value is stored. A connection pair and a URL's password
+// inside any other value are masked as the password mask reads them (pwPairRE: blanks around '=', libpq's quoting;
+// pwURLRE: to the last '@'), for every settings row whatever its source - a database's ALTER DATABASE ... SET entry
+// reaches the read as such a row (pg_settings, source 'database'). The stored rewrite takes the same expression.
+var settingValueOn = `CASE
+              WHEN ` + settingCovered("name") + ` THEN '<masked>'
+              ELSE regexp_replace(regexp_replace(setting, ` + sqlLit(pwPairRE) + `, E'\\1=<masked>', 'gi'), ` + sqlLit(pwURLRE) + `, ` + sqlLit(`\1<masked>@`) + `, 'gi')
+            END`
+
+// instanceSQLFor is the instance read with mask_settings' value expression: off is v0.3.0's, anything else is on.
+func instanceSQLFor(maskSettings string) string {
+	if maskSettings == "off" {
+		return fmt.Sprintf(instanceSQL, settingValueOff)
+	}
+	return fmt.Sprintf(instanceSQL, settingValueOn)
+}
+
+// RunInstance reads the instance with its own mask_settings (on when the file names none).
+func (c instanceCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info platform.Info, in config.Instance, _ CursorFunc) ([]Row, error) {
+	return c.read(ctx, conn, info, in.MaskSettings)
+}
+
+// Run reads the instance under mask_settings' default, on.
+func (c instanceCollector) Run(ctx context.Context, conn *pgx.Conn, info platform.Info) ([]Row, error) {
+	return c.read(ctx, conn, info, "on")
+}
+
+func (instanceCollector) read(ctx context.Context, conn *pgx.Conn, info platform.Info, maskSettings string) ([]Row, error) {
+	rows, err := conn.Query(ctx, instanceSQLFor(maskSettings))
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import { get, Row, rowsOf, Table } from './api';
 import { lineChart } from './chart';
 import { Ctx, rangeLabel, window_ } from './router';
 import { badge, Col, el, fmtNum, fmtSecs, fmtTime, grid, tile } from './ui';
+import { jobsPolicyNote } from './policy';
 
 const sevBadge = (v: unknown) => badge(String(v ?? ''), v === 'critical' ? 'crit' : v === 'warning' ? 'warn' : '');
 const failed = ['failed', 'internal error', 'aborted'];
@@ -100,9 +101,9 @@ export async function jobsReportView(ctx: Ctx): Promise<HTMLElement> {
   const w = window_(ctx);
   // the trend reads at least the last 7 days of the window's end
   const from = new Date(Math.min(Date.parse(w.from), Date.parse(w.to) - weekMs)).toISOString();
-  const d = await get<Record<'jobs' | 'trend' | 'checks', Table | null>>('jobsreport', { instance: ctx.instance, from, to: w.to });
+  const d = await get<Record<'jobs' | 'trend' | 'checks' | 'policy', Table | null>>('jobsreport', { instance: ctx.instance, from, to: w.to });
   const jobs = withRank(rowsOf(d.jobs)), checks = rowsOf(d.checks), trend = rowsOf(d.trend);
-  const sec = el('section', {}, el('h2', {}, 'Job report'));
+  const sec = el('section', {}, el('h2', {}, 'Job report'), jobsPolicyNote(d.policy));
   if (!jobs.length) {
     sec.append(el('p', { class: 'empty' }, 'No scheduled jobs: pg_cron or pgAgent is not installed in the connected database, or nothing is scheduled (the jobs collection runs every minute).'));
     return sec;

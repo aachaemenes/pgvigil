@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -33,18 +34,15 @@ func Open(ctx context.Context, dsn string) (*Repo, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, fmt.Errorf("repository dsn is empty (env or file indirection resolved to nothing)")
 	}
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("repository dsn: %w", err)
+		return nil, err
 	}
-	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil-repo"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	// not an older release's name (oldRepoName): migrate tells this release's sessions from theirs by it
+	cfg.ConnConfig.RuntimeParams["application_name"] = ownRepoName
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("repository: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("repository ping: %w", err)
 	}
 	return &Repo{pool: pool}, nil
 }
@@ -138,15 +136,9 @@ CREATE TABLE IF NOT EXISTS pgvigil.schema_version (
 // SECURITY DEFINER function the collector role may call; `pgvigil run` checks
 // this instead of migrating, so the daemon runs with the collector login.
 func (r *Repo) SchemaCurrent(ctx context.Context) (bool, string, error) {
-	entries, err := fs.ReadDir(migrations, "sql")
+	latest, err := LatestMigration()
 	if err != nil {
 		return false, "", err
-	}
-	latest := ""
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".sql") && e.Name() > latest {
-			latest = e.Name()
-		}
 	}
 	var have *string
 	if err := r.pool.QueryRow(ctx, `SELECT pgvigil.schema_latest()`).Scan(&have); err != nil {
@@ -155,19 +147,66 @@ func (r *Repo) SchemaCurrent(ctx context.Context) (bool, string, error) {
 	return have != nil && *have >= latest, latest, nil
 }
 
-// EnsureInstance upserts the instance row and returns its id.
+// TextSettings is one instance's query_text and mask_settings as a configuration file states them.
+type TextSettings struct {
+	Name         string `json:"name"`
+	QueryText    string `json:"query_text"`
+	MaskSettings string `json:"mask_settings"`
+}
+
+// TextSettingsOwed asks the store, through the collector's door pgvigil.import_text_settings (0062), which of the
+// file's instances may not be collected: one line per instance, its name and the reason in words. An instance first
+// seen after the upgrade and holding no settings row gets one from want.
+func (r *Repo) TextSettingsOwed(ctx context.Context, want []TextSettings) ([]string, error) {
+	b, err := json.Marshal(want)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT instance_name, owed FROM pgvigil.import_text_settings($1::jsonb)`, string(b))
+	if err != nil {
+		return nil, fmt.Errorf("the stored-text check (run 'pgvigil migrate' as the repository owner first): %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n, why string
+		if err := rows.Scan(&n, &why); err != nil {
+			return nil, err
+		}
+		out = append(out, n+": "+why)
+	}
+	return out, rows.Err()
+}
+
+// EnsureInstance upserts the instance row and returns its id. It names this binary's newest embedded migration: the
+// repository refuses a collector whose newest migration is older than its own (0062), so a collector of an older release
+// writes nothing to a repository a newer one migrated.
 func (r *Repo) EnsureInstance(ctx context.Context, name, platform, serverVersion string, versionNum int, isReplica bool, tags []string) (int, error) {
+	latest, err := LatestMigration()
+	if err != nil {
+		return 0, err
+	}
 	var id int
-	err := r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6)`,
-		name, platform, serverVersion, versionNum, isReplica, tags).Scan(&id)
+	err = r.pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, 'postgres', $7::text)`,
+		name, platform, serverVersion, versionNum, isReplica, tags, latest).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("ensure_instance %s: %w", name, err)
 	}
 	return id, nil
 }
 
-// Import hands a collection's rows to its import function.
+// Import hands a collection's rows to its import function. The server log reader's read goes in parts
+// (importLogReadParts): one read of its whole budget of short lines can pass what one jsonb array may hold.
 func (r *Repo) Import(ctx context.Context, instanceID int, collection string, snapshotAt time.Time, rows []map[string]any) error {
+	if collection == "serverlog" {
+		_, err := r.importLogReadParts(ctx, instanceID, collection, snapshotAt, rows, ImportPartMaxJSON)
+		return err
+	}
+	return r.importCall(ctx, instanceID, collection, snapshotAt, rows)
+}
+
+// importCall hands rows to the collection's import function in one call: one transaction.
+func (r *Repo) importCall(ctx context.Context, instanceID int, collection string, snapshotAt time.Time, rows []map[string]any) error {
 	payload, err := json.Marshal(rows)
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", collection, err)
@@ -175,8 +214,31 @@ func (r *Repo) Import(ctx context.Context, instanceID int, collection string, sn
 	if !validIdent(collection) {
 		return fmt.Errorf("collection name %q is not a valid identifier", collection)
 	}
-	_, err = r.pool.Exec(ctx, fmt.Sprintf(`SELECT pgvigil.import_%s($1, $2, $3::jsonb)`, collection), instanceID, snapshotAt, string(payload))
+	q, args, err := ImportCall(collection, instanceID, snapshotAt, string(payload))
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, q, args...)
 	return err
+}
+
+// writerImports are the import functions whose three-argument form 0062 refuses - the writes a web process (serve)
+// makes by instance id, never through ensure_instance, into places the password pass rewrites: their four-argument
+// form names the writer's newest embedded migration (LatestMigration).
+var writerImports = map[string]bool{"plans": true, "actions_log": true}
+
+// ImportCall is the call of collection's import function with its arguments: the instance id, the time and the payload,
+// and for a writer import (writerImports) the writer's newest embedded migration as the fourth. collection is the
+// caller's own constant, never input.
+func ImportCall(collection string, instanceID int, at time.Time, payload string) (string, []any, error) {
+	if !writerImports[collection] {
+		return fmt.Sprintf(`SELECT pgvigil.import_%s($1, $2, $3::jsonb)`, collection), []any{instanceID, at, payload}, nil
+	}
+	w, err := LatestMigration()
+	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf(`SELECT pgvigil.import_%s($1, $2, $3::jsonb, $4::text)`, collection), []any{instanceID, at, payload, w}, nil
 }
 
 // LogCursor returns how far a log source was read for an instance (false: never).

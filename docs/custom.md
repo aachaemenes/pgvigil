@@ -21,6 +21,13 @@ rolled back:
 - a `SET` or `set_config()` inside the check is undone by the rollback, so it cannot change the next check or the
   collector's session;
 - one statement only: the server's extended protocol refuses `SELECT 1; DELETE ...`;
+- every name in a check resolves under the search path `pg_catalog, pg_temp`, the one pgvigil's own reads run under,
+  never the path the database or the login sets: a table, view, function or type of the database's own schemas is
+  written with its schema (`SELECT count(*) FROM public.orders`, not `FROM orders`). A check that names one without
+  its schema fails with the server's own error (`relation "orders" does not exist`, SQLSTATE 42P01) as that check's
+  error, shown on the tab and raised as a finding as any failed check is; the collection and the instance's other
+  checks run on. A check written for an earlier version that relied on the login's path fails this way after the
+  upgrade until it is edited to name the schema;
 - a function whose effect lies outside the transaction is not stopped by READ ONLY: `pg_advisory_lock` keeps its
   lock, `pg_cancel_backend` cancels a session the login may signal; such an effect lasts at most until the end of the
   run, when the collection's connection is closed. The checks are the DBA's own SQL: review them as such;

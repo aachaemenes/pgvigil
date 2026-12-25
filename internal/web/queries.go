@@ -53,8 +53,14 @@ SELECT r.instance_id, CASE WHEN r.check_name LIKE 'slot WAL status%' THEN 'criti
  WHERE i.is_active`},
 	{"jobs", `
 SELECT f.instance_id, 'critical', 'job failed', f.scheduler || ' ' || coalesce(f.job_name, f.job_id::text), f.start_time,
-       left(f.return_message, 300)
+       CASE WHEN f.return_message IS NOT NULL OR f.scheduler <> 'pg_cron' THEN left(f.return_message, 300)
+            WHEN t.query_text IN ('normalized', 'none')
+            THEN 'its message is not kept under this instance''s query_text (' || t.query_text || ')'
+            WHEN t.query_text = 'full'
+            THEN 'its message was not stored: pg_cron recorded none, or the run was collected while this instance kept no message text (a move to full does not bring it back)'
+            ELSE 'its message was not stored; this instance''s query_text is not known on this host' END
   FROM pgvigil.job_failures f JOIN pgvigil.instances i USING (instance_id)
+  LEFT JOIN pgvigil.instance_text_settings t USING (instance_id)
  WHERE i.is_active`},
 	{"dms", `
 SELECT d.instance_id, d.severity, d.check_name, d.object, d.at, d.detail

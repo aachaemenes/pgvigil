@@ -206,7 +206,7 @@ func installService(log *slog.Logger, o installOptions) error {
 			log.Info("service enabled, not started", "why", why)
 		}
 		if state, _ := systemctl("is-active", "pgvigil.service"); state == "active" {
-			fmt.Printf("pgvigil is upgraded and enabled; the running service still runs the previous binary until: systemctl restart pgvigil\n")
+			fmt.Printf("pgvigil is upgraded and enabled; the running service still runs the previous binary. Stop it before migrate (systemctl stop pgvigil), run pgvigil migrate as the repository owner, then systemctl start pgvigil: a collector that runs through migrate stores again what migrate removes\n")
 			return nil
 		}
 		fmt.Printf("pgvigil is installed and enabled. Next:\n  1. %s: the repository login in PGVIGIL_REPO_DSN and one line per monitored instance\n  2. %s: list the instances\n  3. systemctl start pgvigil && systemctl status pgvigil\n", envFile, o.Config)

@@ -95,7 +95,11 @@ func TestSchemaDDLLogSQL(t *testing.T) {
 		"pg_publication_namespace", "set_config('pgvigil.publication_ok', 'on', true)", "SET lock_timeout = '1s'",
 		"'CREATE USER MAPPING'", "'ALTER USER MAPPING'", "'CREATE SERVER'", "'ALTER SERVER'", "'CREATE SUBSCRIPTION'",
 		"'ALTER SUBSCRIPTION'", "(statement not kept: it may carry a password)",
-		"OR q ~* '(password|secret|pwd|://[^[:space:]/@]*:[^[:space:]/@]*@|(create|alter)[[:space:]]+(server|user[[:space:]]+mapping|subscription))'",
+		"OR q ~* " + sqlLit(ddlCaptureWordsRE) + " THEN", "CREATE OR REPLACE FUNCTION public.pgvigil_ddl_capture()",
+		// the rows an earlier block kept whole: the one statement an admin may run (commented, pgvigil never runs it),
+		// the capture's own rule over what is stored
+		"-- UPDATE public.pgvigil_ddl_log SET statement = '(statement not kept: it may carry a password)'",
+		"OR statement ~* " + sqlLit(ddlCaptureWordsRE) + ");",
 	} {
 		if !strings.Contains(SchemaDDLLogSQL, want) {
 			t.Errorf("SchemaDDLLogSQL lacks %q", want)

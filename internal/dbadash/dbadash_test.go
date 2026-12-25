@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/microsoft/go-mssqldb/msdsn"
+
 	"github.com/aachaemenes/pgvigil/internal/config"
 )
 
@@ -82,6 +84,35 @@ func TestWithAppName(t *testing.T) {
 	for in, want := range cases {
 		if got := withAppName(in); got != want {
 			t.Errorf("withAppName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The read names the session only where the string names no app name as the driver reads its keys: in the key=value
+// form 'app name' and its synonyms 'app' and 'application name' (go-mssqldb v1.11.2 adoSynonyms), a key and never a
+// value's text; a URL folds no synonym, so there 'app name' alone names it. The name the server receives is read from
+// the driver's own parse of the string the read builds.
+func TestWithAppNameAsTheDriverReadsIt(t *testing.T) {
+	for _, c := range []struct{ dsn, want string }{
+		{"server=h;app=pgv", "pgv"},
+		{"server=h;App Name=pgv", "pgv"},
+		{"server=h; application name =pgv", "pgv"},
+		{"server=h", "pgvigil-dbadash"},
+		{`server=h;password="x;app name=y"`, "pgvigil-dbadash"},
+		{"sqlserver://h?app+name=pgv", "pgv"},
+		// 'app' is no key of the URL form: go-mssqldb v1.11.2's splitConnectionStringURL stores each query key in lower
+		// case as it is, with no synonym (msdsn/conn_str.go L929 "lk := strings.ToLower(k)", L933 "res[lk] = v[0]"),
+		// and the app name is read from the key 'app name' alone (L516 "appname, ok := params[AppName]", AppName
+		// "app name" at L78) - so this URL names none, and the read adds its own
+		{"sqlserver://h?app=pgv", "pgvigil-dbadash"},
+	} {
+		cfg, err := msdsn.Parse(withAppName(c.dsn))
+		if err != nil {
+			t.Errorf("%s: the driver does not parse the read's string", c.dsn)
+			continue
+		}
+		if cfg.AppName != c.want {
+			t.Errorf("%s: the driver sends the app name %q, want %q", c.dsn, cfg.AppName, c.want)
 		}
 	}
 }

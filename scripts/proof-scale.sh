@@ -25,6 +25,7 @@
 # own log), their rate over the steady rows (t >= 60 s); repository growth is pg_database_size (no WAL);
 # API times are first call, warm, warm (the vacuum just before leaves the data in the OS cache)
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 N=${SCALE_N:-1000}; DAYS=${SCALE_DAYS:-7}; WORKERS=${SCALE_WORKERS:-16}; PN=${POLL_N:-1000}; PSECS=${POLL_SECS:-360}; PART=${PART:-AB}
@@ -47,7 +48,7 @@ rec sandbox_settings "$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtc "select 
 
 if [[ "$PART" == *A* ]]; then
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $SDB"; CREATED+=("$SDB")
-  DSN="$PGVIGIL_ADMIN_DSN dbname=$SDB"
+  DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$SDB")"
   P() { psql "$DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }
   echo "A: seeding $N instances x $DAYS days with $WORKERS workers (cmd: $BIN demo -dsn <scratch> -instances $N -days $DAYS -workers $WORKERS -prefix scale-)"
   t0=$(date +%s)
@@ -89,7 +90,7 @@ if [[ "$PART" == *B* ]]; then
   psql "host=127.0.0.1 port=$TP user=postgres dbname=postgres" -XAtq -c "create extension pg_stat_statements"
   export SCALE_TARGET_DSN="host=127.0.0.1 port=$TP user=postgres dbname=postgres sslmode=disable"
   psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $PDB"; CREATED+=("$PDB")
-  export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$PDB"
+  export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$PDB")"
   { printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances:\n'
     for i in $(seq -w 1 "$PN"); do printf '  - name: poll-%s\n    dsn: env:SCALE_TARGET_DSN\n' "$i"; done; } > "$WORK/b.yaml"
   "$BIN" migrate -config "$WORK/b.yaml" >/dev/null 2>&1 || fail "migrate poll repo"
@@ -104,7 +105,7 @@ if [[ "$PART" == *B* ]]; then
     rss=$(awk '/VmRSS/{print $2}' /proc/$CPID/status); thr=$(awk '/Threads/{print $2}' /proc/$CPID/status)
     cpu=$(awk '{print $14+$15}' /proc/$CPID/stat); rch=$(awk '/rchar/{print $2}' /proc/$CPID/io); wch=$(awk '/wchar/{print $2}' /proc/$CPID/io)
     tc=$(psql "$SCALE_TARGET_DSN" -XAtq -c "select count(*) from pg_stat_activity where application_name = 'pgvigil'")
-    rc=$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "select count(*) from pg_stat_activity where datname = '$PDB' and application_name = 'pgvigil-repo'")
+    rc=$(psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "select count(*) from pg_stat_activity where datname = '$PDB' and application_name = 'pgvigil-repo 0062'")
     echo "$(( $(date +%s) - t0 )),$rss,$thr,$cpu,$rch,$wch,$tc,$rc" >> "$OUT/samples.csv"
     sleep 5
   done

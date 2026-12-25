@@ -114,8 +114,17 @@ func loadConfig(args []string, needInstance bool) (*config.Config, *flag.FlagSet
 	path := fs.String("config", "pgvigil.yaml", "path to the configuration file")
 	once := fs.String("once", "", "collection to run once (collect only)")
 	inst := fs.String("instance", "", "limit to one configured instance (collect only)")
+	rw := fs.String("rewrite", "", "rewrite one stored instance's text under -query-text and -mask-settings (migrate only)")
+	rwQT := fs.String("query-text", "", "the settings -rewrite rewrites under: full, normalized or none (migrate only)")
+	rwMS := fs.String("mask-settings", "", "the settings -rewrite rewrites under: on or off (migrate only)")
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, err
+	}
+	if !needInstance && ((*rw != "" && (*rwQT == "" || *rwMS == "")) || (*rw == "" && (*rwQT != "" || *rwMS != ""))) {
+		return nil, nil, &usageError{fmt.Errorf("-rewrite takes both -query-text and -mask-settings")}
+	}
+	if needInstance && (*rw != "" || *rwQT != "" || *rwMS != "") {
+		return nil, nil, &usageError{fmt.Errorf("-rewrite, -query-text and -mask-settings are migrate's flags")}
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -133,6 +142,7 @@ func loadConfig(args []string, needInstance bool) (*config.Config, *flag.FlagSet
 	}
 	cfg.Flags.Once = *once
 	cfg.Flags.Instance = *inst
+	cfg.Flags.Rewrite = config.Instance{Name: *rw, QueryText: *rwQT, MaskSettings: *rwMS}
 	return cfg, fs, nil
 }
 
@@ -146,12 +156,30 @@ func runMigrate(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer r.Close()
+	// a collector or a web process (serve) of a release before v0.3.2 writes in that release's form what migrate
+	// rewrites: none may be connected when it starts, and lateWriters reads at its end the sessions again and every
+	// instance written since this start read (oldwriter.go)
+	since, err := r.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("the repository's clock: %w", err)
+	}
+	old, err := r.OlderWriters(ctx)
+	if err != nil {
+		return fmt.Errorf("the older-release sessions (pg_stat_activity): %w", err)
+	}
+	if len(old) > 0 {
+		return fmt.Errorf("migrate refused, nothing changed: an older pgvigil is connected to this repository - %s; stop it (its pgvigil service, or its web process), then run migrate again",
+			writerList(old))
+	}
 	n, err := r.Migrate(ctx)
 	if err != nil {
 		return err
 	}
 	log.Info("repository schema is current", "applied", n)
-	return nil
+	// what the store already holds, rewritten to each instance's query_text and mask_settings (v0.3.2)
+	rwErr := rewriteStored(ctx, os.Stdout, cfg.Repository.DSN(), cfg)
+	migrateEnd(ctx)
+	return errors.Join(rwErr, lateWriters(ctx, r, since))
 }
 
 func runCollect(ctx context.Context, log *slog.Logger, args []string) error {
@@ -180,6 +208,9 @@ func runCollect(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer r.Close()
+	if err := storeReady(ctx, r, targets); err != nil {
+		return err
+	}
 	failed := 0
 	for _, in := range targets {
 		res := collect.RunOnce(ctx, log, r, in, cfg.Flags.Once)
@@ -242,12 +273,8 @@ func runScheduler(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	defer r.Close()
-	ok, latest, err := r.SchemaCurrent(ctx)
-	if err != nil {
+	if err := storeReady(ctx, r, cfg.Instances); err != nil {
 		return err
-	}
-	if !ok {
-		return fmt.Errorf("repository schema is behind this binary (needs %s): run 'pgvigil migrate' as the repository owner", latest)
 	}
 	go func() {
 		if err := dbadash.Run(ctx, log, cfg.Repository.DSN(), cfg.DBADash); err != nil {

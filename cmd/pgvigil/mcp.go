@@ -2,18 +2,16 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aachaemenes/pgvigil/internal/collect"
 	"github.com/aachaemenes/pgvigil/internal/config"
 	"github.com/aachaemenes/pgvigil/internal/mcp"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/web"
 )
 
@@ -41,10 +39,10 @@ func runMCP(ctx context.Context, log *slog.Logger, args []string) error {
 		return &configError{fmt.Errorf("-dsn %s resolves to nothing: set it to the reader login's connection string", *dsnFlag)}
 	}
 	var secret string
-	if pc, err := pgx.ParseConfig(dsn); err == nil {
+	if pc, err := pgdsn.Parse(dsn, "-dsn"); err == nil {
 		secret = pc.Password
 	} else {
-		return &configError{errors.New("-dsn does not parse as a PostgreSQL connection string")}
+		return &configError{err}
 	}
 	exp := expectedIntervals(&config.Config{}) // every collection's default interval
 	if *path != "" {

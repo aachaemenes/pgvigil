@@ -55,6 +55,7 @@
 #  K. a measurement, not graded: import_logs of 20,000 slow events into a scratch instance with the shape_key trigger
 #     on, and of another 20,000 with it disabled (the time of each printed).
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=${ADMIN_DSN:-$PGVIGIL_REPO_DSN}
@@ -88,7 +89,7 @@ su "create role $MON login password '$MONPW' in role pg_monitor"
 export MON_DSN="host=localhost port=$PORT user=$MON password=$MONPW dbname=postgres sslmode=disable"
 
 psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
-export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN; PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 cat > "$CFG" <<EOF
 repository:
@@ -162,7 +163,7 @@ collect
 echo "D ok"
 
 echo "--- D2. the narrow door"
-DOOR=$(awk '/^const serverlogDoorSQL = `/{f=1; sub(/^const serverlogDoorSQL = `/, "")} f{ if (/`$/) { sub(/`$/, ""); print; exit } print }' internal/collect/serverlog.go)
+DOOR=$(awk '/^const ServerlogDoorSQL = `/{f=1; sub(/^const ServerlogDoorSQL = `/, "")} f{ if (/`$/) { sub(/`$/, ""); print; exit } print }' internal/collect/serverlog.go)
 [[ "$DOOR" == *"pgvigil_read_log"* ]] || fail "D2: the door's text was not found in serverlog.go"
 printf '%s\n' "${DOOR//<login>/$MON}" | psql "$SU" -XAtq -v ON_ERROR_STOP=1 >/dev/null
 psql "$SU" -XAtq -v ON_ERROR_STOP=1 >/dev/null -c "set log_min_duration_statement = 100" -c "select pg_sleep(0.25) /* $TAG-d */"

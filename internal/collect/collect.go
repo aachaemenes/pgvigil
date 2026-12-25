@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
@@ -119,13 +120,19 @@ SET statement_timeout = '30s';
 SET lock_timeout = '2s';
 SET application_name = 'pgvigil';`
 
-// Connect opens one connection to an instance with the safety settings applied.
+// Connect opens one connection to an instance with the safety settings applied: its search_path is
+// pgdsn.InstancePath (pg_catalog, then the session's temporary schema), whatever the database, the login or the
+// string name, so the collections' SQL reaches no object another role made in a schema on the path.
 func Connect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
 	dsn := in.DSN()
 	if dsn == "" {
 		return nil, fmt.Errorf("connect %s: dsn %q resolved to an empty string (unset variable or unreadable file)", in.Name, in.DSNRaw)
 	}
-	conn, err := pgx.Connect(ctx, dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn")
+	if err != nil {
+		return nil, fmt.Errorf("connect %s: %w", in.Name, err)
+	}
+	conn, err := pgdsn.ConnectInstance(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect %s: %w", in.Name, err)
 	}
@@ -164,6 +171,8 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 		_ = r.LogCollection(ctx, instanceID, name, start, time.Since(start), "skipped", why)
 		return Result{Duration: time.Since(start), Note: " (skipped: " + why + ")"}
 	}
+	// the reads that fall back from a failed password mask count their rows here; the collection's note names them
+	ctx, notRead := withNotRead(ctx)
 	// a collection imported in parts (the schema collection: one call per database, under jsonb's 256 MB limit)
 	if br, ok := c.(BatchRunner); ok {
 		return runBatched(ctx, log, r, in, name, br, conn, info, instanceID, start)
@@ -190,12 +199,16 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 	// are imported BEFORE the log batch: the batch carries the reader's cursor, so a failed plans import leaves the
 	// cursor where it was and the next run reads the same lines again (import_plans is idempotent on the plan key).
 	if extra := planRowsFromLog(name, rows, in.QueryText); len(extra) > 0 {
+		applySettingsMask(extra, in.MaskSettings) // a covered setting's value in a plan's text (settingmask_rows.go)
 		if err := r.Import(ctx, instanceID, "plans", start, extra); err != nil {
 			_ = r.LogCollection(ctx, instanceID, name, start, time.Since(start), "error", err.Error())
 			return Result{Err: fmt.Errorf("import plans from %s's %s: %w", in.Name, name, err), Duration: time.Since(start)}
 		}
 	}
 	applyTextPolicy(rows, in.QueryText)
+	applyJobTextPolicy(rows, in.QueryText) // pg_cron's commands and run messages (jobs_textpolicy.go)
+	// a covered setting's value in any statement text (settingmask_rows.go)
+	applySettingsMask(rows, in.MaskSettings)
 	if err := r.Import(ctx, instanceID, name, start, rows); err != nil {
 		_ = r.LogCollection(ctx, instanceID, name, start, time.Since(start), "error", err.Error())
 		return Result{Err: fmt.Errorf("import %s from %s: %w", name, in.Name, err), Duration: time.Since(start)}
@@ -208,6 +221,7 @@ func RunOnce(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Inst
 			break
 		}
 	}
+	status, note = notRead.mark(status, note)
 	_ = r.LogCollection(ctx, instanceID, name, start, d, status, note)
 	log.Debug("collected", "instance", in.Name, "collection", name, "rows", len(rows), "ms", d.Milliseconds())
 	return Result{Rows: len(rows), Duration: d}

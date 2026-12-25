@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // sqlReaderCheck reads what the login may do in the repository. Every column but the first must be
@@ -28,15 +28,15 @@ SELECT has_schema_privilege('pgvigil', 'USAGE') AS reads,
 // collector (its import functions write), or the UI's pgvigil_auth (it reads the password hashes).
 // The door's login is IN ROLE pgvigil_reader and nothing else.
 func CheckReader(ctx context.Context, dsn string) (user string, err error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the dsn")
 	if err != nil {
-		return "", errors.New("the dsn does not parse") // the parser's message can carry the dsn
+		return "", err
 	}
 	cfg.ConnectTimeout = 15 * time.Second
 	cfg.RuntimeParams["application_name"] = "pgvigil-mcp"
 	cfg.RuntimeParams["default_transaction_read_only"] = "on"
 	cfg.RuntimeParams["statement_timeout"] = "15000"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.Connect(ctx, cfg)
 	if err != nil {
 		return "", fmt.Errorf("repository: %w", err)
 	}

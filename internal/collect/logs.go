@@ -2,8 +2,6 @@ package collect
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sort"
@@ -208,13 +206,7 @@ func logRows(evs []cwEvent, source string, from time.Time, loc *time.Location, f
 		}
 		parsed, _ := logparse.ParseIn(strings.NewReader(b.String()), loc)
 		for _, p := range parsed {
-			sum := md5.Sum([]byte(string(p.Kind) + "\x00" + s + "\x00" + p.Key))
-			rows = append(rows, Row{
-				"kind": "event", "kind_of": string(p.Kind), "at": p.At.UTC(), "pid": p.PID, "client": p.Client,
-				"usename": p.User, "datname": p.Database, "duration_ms": nilIfZero(p.DurationMS),
-				"statement": nilIfEmpty(maskText(p.Statement)), "detail": nilIfEmpty(maskText(p.Detail)),
-				"source": source + ":" + s, "event_key": hex.EncodeToString(sum[:]),
-			})
+			rows = append(rows, logEventRow(p, source, s))
 		}
 	}
 	rows = append(rows, Row{"kind": "cursor", "source": source, "read_to": readTo.UTC()})
@@ -222,17 +214,62 @@ func logRows(evs []cwEvent, source string, from time.Time, loc *time.Location, f
 }
 
 var (
-	maskPasswordRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`)
-	maskConnRE     = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=\S+`)
+	maskConnRE    = regexp.MustCompile(`(?i)` + pwPairREGo)
+	maskURLRE     = regexp.MustCompile(`(?i)` + pwURLRE)
+	maskURLHostRE = regexp.MustCompile(`(?i)` + pwURLHostTailRE)
+	maskURLTailRE = regexp.MustCompile(`(?i)` + pwURLTailRE)
+	maskURLUserRE = regexp.MustCompile(`(?i)` + pwURLUserTailRE)
+	maskTSQLRE    = regexp.MustCompile(`(?i)` + pwTSQLRE)
+	maskCmdLineRE = regexp.MustCompile(`(?i)` + pwCmdLineRE)
+	maskVerbRE    = regexp.MustCompile(`(?i)` + pwVerbWord)
+	maskRoleRE    = regexp.MustCompile(`(?i)` + pwRoleWord)
+	// the key block's two rules read upper case alone, as the server's copy does (no 'i' flag there)
+	maskKeyBlockRE     = regexp.MustCompile(pwKeyBlockRE)
+	maskKeyBlockOpenRE = regexp.MustCompile(pwKeyBlockOpenRE)
 )
 
-// maskText applies maskSQL's two rules to text read from a log, then the statements text cap.
+// maskText applies maskSQL's rules to text read from a log, in maskSQL's order (maskPasswords), then the statements
+// text cap.
 func maskText(s string) string {
-	s = maskPasswordRE.ReplaceAllString(s, "${1}'<masked>'")
-	s = maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+	s = maskPasswords(s)
 	if len(s) > statementsTextMax {
 		s = strings.ToValidUTF8(s[:statementsTextMax], "")
 	}
+	return s
+}
+
+// maskTextWhole is maskText with the token read on the whole text (maskPasswordsWhole, no word-holding bound), then
+// the statements text cap: a log event's statement and detail, which the Go collector alone writes, so no server
+// copy's bound applies (a 3,000-character text that names password_hash and holds no password is stored whole).
+func maskTextWhole(s string) string {
+	s = maskPasswordsWhole(s)
+	if len(s) > statementsTextMax {
+		s = strings.ToValidUTF8(s[:statementsTextMax], "")
+	}
+	return s
+}
+
+// maskPasswords is maskSQL's rules in Go, in maskSQL's order, on a whole text (no cap): a log event's first line takes
+// it before its key is made. The word rules are the token read (masktoken.go's maskWords, the twin of maskWordsSQL);
+// the pair and URL rules then run on the whole text.
+func maskPasswords(s string) string { return maskPasswordRules(maskWords(s)) }
+
+// maskPasswordsWhole is maskPasswords with the token read on the whole text (maskWordsWhole, no bound): the upgrade's
+// pass over a stored plan, a definition, a schema change, Performance Insights' text and a custom check's rows.
+func maskPasswordsWhole(s string) string { return maskPasswordRules(maskWordsWhole(s)) }
+
+// maskPasswordRules is the pair and URL rules, then the T-SQL forms' and the key-taking calls' cut, then a client tool's
+// command line's, then the private key block's two rules, after the token read, on the whole text.
+func maskPasswordRules(s string) string {
+	s = maskConnRE.ReplaceAllString(s, "${1}=<masked>")
+	s = maskURLRE.ReplaceAllString(s, "${1}<masked>@")
+	s = maskURLHostRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskURLTailRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskURLUserRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskTSQLRE.ReplaceAllString(s, "${1}${2}${3}${4}<masked>")
+	s = maskCmdLineRE.ReplaceAllString(s, "${1}<masked>")
+	s = maskKeyBlockRE.ReplaceAllString(s, "${1}<masked>${2}")
+	s = maskKeyBlockOpenRE.ReplaceAllString(s, "${1}<masked>")
 	return s
 }
 

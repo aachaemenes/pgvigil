@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/aachaemenes/pgvigil/internal/platform"
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
@@ -196,17 +197,24 @@ SELECT (SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oi
 // schemaDDLReadSQL reads one page of the log: the first page from the cursor less one hour (a transaction that
 // commits late keeps its earlier clock_timestamp; the import keeps a row once), or the last day on the first read;
 // each next page after the last row read ($2, $3: logged_at, log_id). %s is the table as regclass prints it (quoted by
-// the server), %d the page size.
-const schemaDDLReadSQL = `
+// the server), %d the page size. The statement comes through the password mask (maskSQL), as every statement text the
+// collector reads does: a capture installed before its rule took the pick's words keeps some such statements whole.
+var schemaDDLReadSQL = schemaDDLReadSQLFor(maskSQL)
+
+// schemaDDLReadSQLFor is schemaDDLReadSQL with its statement column made by textCol: maskSQL, or notReadSQL for the
+// password mask's fallback (maskfallback.go).
+func schemaDDLReadSQLFor(textCol func(string) string) string {
+	return `
 SELECT 'ddl' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = current_database()) AS dbid,
        current_database()::text AS datname, log_id::bigint AS log_id, logged_at, event::text AS event,
        command_tag::text AS command_tag, object_type::text AS object_type, schema_name::text AS schema_name,
-       object_identity::text AS object_identity, role_name::text AS role_name, statement::text AS statement
+       object_identity::text AS object_identity, role_name::text AS role_name, ` + textCol("statement::text") + ` AS statement
   FROM %s
  WHERE ($2::timestamptz IS NULL AND logged_at > coalesce($1::timestamptz - interval '1 hour', now() - interval '1 day'))
     OR ($2::timestamptz IS NOT NULL AND (logged_at, log_id) > ($2::timestamptz, $3::bigint))
  ORDER BY logged_at, log_id
  LIMIT %d`
+}
 
 // SchemaDDLLogSQL is the opt-in event trigger, printed by 'pgvigil roles' for the server's DBA (commented out). It is
 // installed per database, as a superuser (only a superuser creates an event trigger), in one transaction: the guard at
@@ -215,13 +223,24 @@ SELECT 'ddl' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = curre
 // the DDL it records (any error inside it becomes a WARNING) and waits at most one second for its own table (its
 // lock_timeout). The statement kept is the client's query text (every statement sent together, cut at 10,000
 // characters), except where it may carry a password: the rows of CREATE and ALTER of a SERVER, USER MAPPING or
-// SUBSCRIPTION, and every row whose kept text names password, secret or pwd, holds a URL with a password
-// (scheme://user:pw@) or holds such a CREATE or ALTER (a batch: its other rows carry the same text), are kept as
-// '(statement not kept: it may carry a password)'. The match runs on the kept 10,000 characters only (a batch of
-// thousands of statements is matched once per command, so its length must not multiply the cost).
+// SUBSCRIPTION, and every row whose kept text holds a word of ddlCaptureWordsRE (a word of the password pass's pick,
+// secret, or such a CREATE or ALTER: a batch's other rows carry the same text), are kept as '(statement not kept: it
+// may carry a password)'. The match runs on the kept 10,000 characters only (a batch of thousands of statements is
+// matched once per command, so its length must not multiply the cost). The function is created OR REPLACE, so a site
+// that installed an earlier block takes a later rule by running that one statement again; the rows that earlier block
+// kept whole stay so in its table, and the block prints, commented, the one UPDATE that withholds them by the same
+// rule (pgvigil never runs it).
 // Temporary objects and the commands an extension's script runs are not logged (the snapshot leaves both out, and a
 // temp table per request would fill the table). <login> is the monitoring login's role.
-const SchemaDDLLogSQL = `BEGIN;   -- pgvigil_ddl_log: one transaction (the guard's error stops the whole block)
+var SchemaDDLLogSQL = strings.ReplaceAll(schemaDDLLogBlock, "<words>", sqlLit(ddlCaptureWordsRE))
+
+// ddlCaptureWordsRE is the words for which the capture keeps no statement: the password pass's pick (pwPickWordsSQL,
+// the one list of the pass, the pg_cron run message's rule and this capture) and the capture's own - secret, and a
+// CREATE or ALTER of a server, a user mapping or a subscription.
+var ddlCaptureWordsRE = `(` + strings.TrimSuffix(strings.TrimPrefix(pwPickWordsSQL, `(`), `)`) +
+	`|secret|(create|alter)[[:space:]]+(server|user[[:space:]]+mapping|subscription))`
+
+const schemaDDLLogBlock = `BEGIN;   -- pgvigil_ddl_log: one transaction (the guard's error stops the whole block)
 -- SELECT set_config('pgvigil.publication_ok', 'on', true);   -- only after public.pgvigil_ddl_log exists on every subscriber
 DO $guard$
 DECLARE n bigint;
@@ -250,14 +269,14 @@ CREATE TABLE public.pgvigil_ddl_log (
 CREATE INDEX pgvigil_ddl_log_at ON public.pgvigil_ddl_log (logged_at);
 REVOKE ALL ON public.pgvigil_ddl_log FROM PUBLIC;
 GRANT SELECT ON public.pgvigil_ddl_log TO <login>;
-CREATE FUNCTION public.pgvigil_ddl_capture() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION public.pgvigil_ddl_capture() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s' AS $f$
 DECLARE r record; q text;
 BEGIN
   q := left(current_query(), 10000);
   IF TG_TAG IN ('CREATE SERVER', 'ALTER SERVER', 'CREATE USER MAPPING', 'ALTER USER MAPPING', 'CREATE SUBSCRIPTION',
                 'ALTER SUBSCRIPTION')
-     OR q ~* '(password|secret|pwd|://[^[:space:]/@]*:[^[:space:]/@]*@|(create|alter)[[:space:]]+(server|user[[:space:]]+mapping|subscription))' THEN
+     OR q ~* <words> THEN
     q := '(statement not kept: it may carry a password)';
   END IF;
   IF TG_EVENT = 'ddl_command_end' THEN
@@ -286,6 +305,12 @@ COMMIT;  -- pgvigil_ddl_log
 -- DELETE FROM public.pgvigil_ddl_log WHERE logged_at < now() - interval '90 days';
 -- (DELETE only: a TRUNCATE, VACUUM FULL or ALTER of the table locks it, and every DDL statement waits up to a second
 -- behind that, then runs without its log row)
+-- rows an earlier block kept with their statement whole stay so in this table until they are deleted; to withhold
+-- them now by the capture's own rule (pgvigil never runs it; run as the table's owner or a superuser):
+-- UPDATE public.pgvigil_ddl_log SET statement = '(statement not kept: it may carry a password)'
+--  WHERE statement IS DISTINCT FROM '(statement not kept: it may carry a password)'
+--    AND (command_tag IN ('CREATE SERVER', 'ALTER SERVER', 'CREATE USER MAPPING', 'ALTER USER MAPPING',
+--                         'CREATE SUBSCRIPTION', 'ALTER SUBSCRIPTION') OR statement ~* <words>);
 -- a FOR ALL TABLES publication created later takes the table too: create it on every subscriber first`
 
 // BatchRunner is an InstanceRunner whose rows go to the import in parts, one import call each, in order (RunOnce
@@ -306,6 +331,7 @@ func runBatched(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.I
 		return r.LogCursor(ctx, instanceID, source)
 	}, func(rows []Row) error {
 		applyTextPolicy(rows, in.QueryText)
+		applySettingsMask(rows, in.MaskSettings)
 		if err := r.Import(ctx, instanceID, name, start, rows); err != nil {
 			return err
 		}
@@ -325,6 +351,7 @@ func runBatched(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.I
 		return Result{Err: fmt.Errorf("%s on %s: %w", name, in.Name, err), Duration: time.Since(start)}
 	}
 	d := time.Since(start)
+	status, note = notReadFrom(ctx).mark(status, note) // the DDL log's fallback rows (maskfallback.go)
 	_ = r.LogCollection(ctx, instanceID, name, start, d, status, note)
 	log.Debug("collected", "instance", in.Name, "collection", name, "rows", n, "imports", parts, "ms", d.Milliseconds())
 	return Result{Rows: n, Duration: d}
@@ -415,7 +442,7 @@ func (schemaCollector) RunBatches(ctx context.Context, conn *pgx.Conn, _ platfor
 		var rows []Row
 		var readErr error
 		if db == cur {
-			rows, readErr = schemaRead(ctx, conn, since)
+			rows, readErr = schemaRead(ctx, conn, since, in.MaskSettings)
 		} else {
 			rows, readErr = schemaReadOther(ctx, in, db, since)
 		}
@@ -485,12 +512,10 @@ func (c schemaCollector) RunInstance(ctx context.Context, conn *pgx.Conn, info p
 // or a database over the cap fails the database, so its stored snapshot stays; read_at is that transaction's now(),
 // the moment its snapshot stands for), then the event trigger's state and rows. A failure of the trigger's read is
 // noted on the database's row and the objects still count; a failure of the objects read still returns the trigger's
-// rows, with the error.
-func schemaRead(ctx context.Context, conn *pgx.Conn, since *time.Time) ([]Row, error) {
-	if _, err := conn.Exec(ctx, `SET search_path = pg_catalog`); err != nil {
-		return nil, fmt.Errorf("search_path: %w", err)
-	}
-	db, objs, objErr := schemaObjects(ctx, conn)
+// rows, with the error. Its connection is opened by pgdsn.ConnectInstance (RunOnce's, or schemaReadOther's), so its
+// search_path is pgdsn.InstancePath.
+func schemaRead(ctx context.Context, conn *pgx.Conn, since *time.Time, maskSettings string) ([]Row, error) {
+	db, objs, objErr := schemaObjects(ctx, conn, maskSettings)
 	ddl, status, table, note := schemaDDL(ctx, conn, since)
 	if objErr != nil {
 		return ddl, objErr
@@ -506,7 +531,7 @@ func schemaRead(ctx context.Context, conn *pgx.Conn, since *time.Time) ([]Row, e
 }
 
 // schemaObjects reads the database row and its objects in one snapshot.
-func schemaObjects(ctx context.Context, conn *pgx.Conn) (Row, []Row, error) {
+func schemaObjects(ctx context.Context, conn *pgx.Conn, maskSettings string) (Row, []Row, error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin: %w", err)
@@ -533,6 +558,9 @@ func schemaObjects(ctx context.Context, conn *pgx.Conn) (Row, []Row, error) {
 	}
 	if len(objs) > schemaMaxObjects {
 		return nil, nil, fmt.Errorf("over %d objects: the database is not snapshotted (schemaMaxObjects)", schemaMaxObjects)
+	}
+	if maskSettings != "off" {
+		schemaMaskSettings(objs) // before the hashes: no hash is made from a covered setting's value
 	}
 	schemaFinish(objs)
 	dbRows[0]["objects"] = len(objs)
@@ -561,15 +589,12 @@ func schemaDDL(ctx context.Context, conn *pgx.Conn, since *time.Time) (rows []Ro
 	}
 	maxRows := schemaEnvInt("PGVIGIL_SCHEMA_DDL_MAX", schemaDDLMax)
 	pageRows := min(schemaDDLPage, maxRows)
-	q := fmt.Sprintf(schemaDDLReadSQL, *tbl, pageRows)
+	q := fmt.Sprintf(schemaDDLReadSQLFor(maskSQL), *tbl, pageRows)
+	qNotRead := fmt.Sprintf(schemaDDLReadSQLFor(notReadSQL), *tbl, pageRows) // the fallback (maskfallback.go)
 	var afterAt *time.Time
 	var afterID *int64
 	for {
-		r, err := conn.Query(ctx, q, since, afterAt, afterID)
-		if err != nil {
-			return rows, status, *tbl, "read " + *tbl + ": " + err.Error()
-		}
-		page, err := rowsToMaps(r)
+		page, err := readMasked(ctx, conn, "the DDL log", q, qNotRead, since, afterAt, afterID)
 		if err != nil {
 			return rows, status, *tbl, "read " + *tbl + ": " + err.Error()
 		}
@@ -602,22 +627,49 @@ func schemaDDLCursor(datname string, last time.Time) Row {
 // definition, the hash of kind, definition, owner and ACL is added, and a definition over schemaMaxDef is cut (after
 // hashing, so a change past the cut still shows as a change).
 func schemaFinish(objs []Row) {
-	for _, o := range objs {
-		def, _ := o["definition"].(string)
-		if body, ok := o["body"].(string); ok {
-			sum := sha256.Sum256([]byte(body))
-			def += " body sha256:" + hex.EncodeToString(sum[:])[:16]
-		}
-		delete(o, "body")
-		owner, _ := o["owner"].(string)
-		acl, _ := o["acl"].(string)
-		kind, _ := o["object_kind"].(string)
+	bodyHash := func(body string) string {
+		sum := sha256.Sum256([]byte(body))
+		return " body sha256:" + hex.EncodeToString(sum[:])[:16]
+	}
+	rowHash := func(kind, def, owner, acl string) string {
 		h := sha256.New()
 		for _, s := range []string{kind, def, owner, acl} {
 			h.Write([]byte(s))
 			h.Write([]byte{0})
 		}
-		o["hash"] = hex.EncodeToString(h.Sum(nil))
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	for _, o := range objs {
+		head, _ := o["definition"].(string)
+		suffix := ""
+		if body, ok := o["body"].(string); ok {
+			suffix = bodyHash(body)
+		}
+		def := head + suffix
+		delete(o, "body")
+		owner, _ := o["owner"].(string)
+		acl, _ := o["acl"].(string)
+		kind, _ := o["object_kind"].(string)
+		o["hash"] = rowHash(kind, def, owner, acl)
+		// a definition or a body the settings mask changed: the hash and the definition's own hash the row would have
+		// had over the unmasked text, sent for the import to compare with the stored ones (schemaMaskSettings) - never
+		// stored
+		rawBody, bodyMasked := o[schemaBodyUnmasked].(string)
+		rawHead, headMasked := o[schemaDefUnmasked].(string)
+		if bodyMasked || headMasked {
+			if !headMasked {
+				rawHead = head
+			}
+			rawSuffix := suffix
+			if bodyMasked {
+				rawSuffix = bodyHash(rawBody)
+			}
+			o["unmasked_hash"] = rowHash(kind, rawHead+rawSuffix, owner, acl)
+			rh := sha256.Sum256([]byte(rawHead + rawSuffix))
+			o["unmasked_def_hash"] = hex.EncodeToString(rh[:])
+		}
+		delete(o, schemaBodyUnmasked)
+		delete(o, schemaDefUnmasked)
 		// the definition's own hash: a change past the cut is seen even when the owner or ACL changed with it
 		dh := sha256.Sum256([]byte(def))
 		o["def_hash"] = hex.EncodeToString(dh[:])
@@ -648,12 +700,12 @@ func schemaReadOther(ctx context.Context, in config.Instance, db string, since *
 	if dsn == "" {
 		return nil, fmt.Errorf("dsn %q resolved to an empty string", in.DSNRaw)
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "the instance's dsn, read again for database "+db)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, err
 	}
 	cfg.Database = db
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := pgdsn.ConnectInstance(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
@@ -661,5 +713,5 @@ func schemaReadOther(ctx context.Context, in config.Instance, db string, since *
 	if _, err := conn.Exec(ctx, sessionSetup); err != nil {
 		return nil, fmt.Errorf("session setup: %w", err)
 	}
-	return schemaRead(ctx, conn, since)
+	return schemaRead(ctx, conn, since, in.MaskSettings)
 }

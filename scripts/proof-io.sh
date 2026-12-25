@@ -38,9 +38,10 @@
 #             WAIT, ReadIOPS, ReadLatency and DiskQueueDepth rows too (the instance was awake a full period); across
 #             the two reads no metric holds two datapoints under 300 s apart (each span stored once)
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
-SANDBOX_DSN=${SANDBOX_DSN:-"$PGVIGIL_ADMIN_DSN dbname=sandbox"}
+SANDBOX_DSN=${SANDBOX_DSN:-"$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=sandbox")"}
 PROFILE=${AWS_PROFILE:-dba-lab}; REGION=${AWS_REGION:-us-east-2}; CLUSTER=${CLUSTER:-dba-lab-pg}; WAIT=${WAIT:-420}
 DB=pgvigil_proof_io_$RANDOM
 CFG=$(mktemp); LOG=$(mktemp); SRVPID=
@@ -54,7 +55,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 export SANDBOX_DSN
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -c "$1"; }
 
@@ -69,14 +70,14 @@ echo "recorded: OK"
 echo "--- rules: seeded rows through the import functions"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null
-RDS=$(q "select pgvigil.ensure_instance('proof-rds', 'rds', '16.4', 160004, false, '{proof}')")
-AUR=$(q "select pgvigil.ensure_instance('proof-aurora', 'aurora', '17.4', 170004, false, '{proof}')")
-ONP=$(q "select pgvigil.ensure_instance('proof-onprem', 'onprem', '18.0', 180000, false, '{proof}')")
-IDL=$(q "select pgvigil.ensure_instance('proof-idle', 'rds', '16.4', 160004, false, '{proof}')")
-PIO=$(q "select pgvigil.ensure_instance('proof-piops', 'rds', '16.4', 160004, false, '{proof}')")
-WAL=$(q "select pgvigil.ensure_instance('proof-wal', 'onprem', '18.0', 180000, false, '{proof}')")
-QUE=$(q "select pgvigil.ensure_instance('proof-queue', 'rds', '16.4', 160004, false, '{proof}')")
-TIM=$(q "select pgvigil.ensure_instance('proof-timed', 'onprem', '18.0', 180000, false, '{proof}')")
+RDS=$(q "select pgvigil.ensure_instance('proof-rds', 'rds', '16.4', 160004, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+AUR=$(q "select pgvigil.ensure_instance('proof-aurora', 'aurora', '17.4', 170004, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+ONP=$(q "select pgvigil.ensure_instance('proof-onprem', 'onprem', '18.0', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+IDL=$(q "select pgvigil.ensure_instance('proof-idle', 'rds', '16.4', 160004, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+PIO=$(q "select pgvigil.ensure_instance('proof-piops', 'rds', '16.4', 160004, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+WAL=$(q "select pgvigil.ensure_instance('proof-wal', 'onprem', '18.0', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+QUE=$(q "select pgvigil.ensure_instance('proof-queue', 'rds', '16.4', 160004, false, '{proof}', 'postgres', pgvigil.schema_latest())")
+TIM=$(q "select pgvigil.ensure_instance('proof-timed', 'onprem', '18.0', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
 metric() { # instance source metric unit value minutes-ago
   printf '{"kind":"metric","source":"%s","dim":"proof","metric":"%s","stat":"Average","unit":"%s","value":%s,"at":"%s"}' \
     "$1" "$2" "$3" "$4" "$(date -u -d "-$5 minutes" +%Y-%m-%dT%H:%M:00Z)"

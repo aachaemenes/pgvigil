@@ -1,0 +1,205 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/aachaemenes/pgvigil/internal/collect"
+	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
+)
+
+// rewriteInstance is one instance's rewrite, in its ranges (a variable so a row can make one instance fail).
+var rewriteInstance = collect.RewriteStored
+
+// dropTextPlans is the pass that removes an instance's text-format plans when its stored text is to be normalized;
+// textPlansStand the probe that says one stands.
+var (
+	dropTextPlans  = collect.DropTextPlans
+	textPlansStand = collect.TextPlansStand
+)
+
+// storedInstancesSQL is every stored instance with what migrate needs of it: whether it was first seen before v0.3.2's
+// file was applied (it may hold v0.3.0's rows) and the settings its stored text is in, if a row records them.
+const storedInstancesSQL = `
+SELECT i.instance_id, i.name,
+       i.first_seen <= coalesce((SELECT v.applied_at FROM pgvigil.schema_version v WHERE v.version = '0062_rewrite_stored_text.sql'),
+                                '-infinity') AS before_upgrade,
+       s.query_text, s.mask_settings, coalesce(s.passwords_masked, false)
+  FROM pgvigil.instances i LEFT JOIN pgvigil.instance_text_settings s ON s.instance_id = i.instance_id
+ ORDER BY i.name`
+
+// markSQL records, last in the instance's transaction, the settings its stored text is now in, and that its password
+// pass has finished (it ran before, or a record said so). since is when mask_settings took its present value: a migrate
+// that keeps it (a query_text change alone) keeps since, so the role history's time rule (collect's roleHistoryMark)
+// still reads a line written under on after that time as the collector's own form.
+const markSQL = `
+INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, since, set_by, passwords_masked)
+VALUES ($1, $2, $3, now(), 'migrate', true)
+ON CONFLICT (instance_id) DO UPDATE SET query_text = EXCLUDED.query_text, mask_settings = EXCLUDED.mask_settings,
+       since = CASE WHEN instance_text_settings.mask_settings = EXCLUDED.mask_settings THEN instance_text_settings.since
+                    ELSE EXCLUDED.since END,
+       set_by = EXCLUDED.set_by, passwords_masked = true`
+
+// rewriteStored is migrate's last step, as the repository's owner: each stored instance the configuration names has
+// what is already stored rewritten - first, where its query_text is normalized and a text-format plan of it stands
+// (collect.TextPlansStand, whatever its record says), its text-format plans removed (collect.DropTextPlans), then its
+// password pass while its record is absent
+// or says the pass has not finished (collect.PasswordPass), then its settings (collect.RewriteStored), each in ranges
+// committed alone - and the
+// settings recorded beside it last (instance_text_settings), with one line printed per pass and instance (the rows
+// rewritten by table, 0 when nothing was left). A failed instance is printed and the instances after it go on; the error returned
+// names every failed one, and none of them is marked, so run stays refused for it. An instance the configuration does
+// not name is never rewritten under settings guessed from this file: its line says whether it owes its rewrite and, if
+// so, the one command that rewrites it under settings the operator names (cfg.Flags.Rewrite, which then rewrites that
+// instance alone).
+func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.Config) error {
+	pc, err := pgdsn.Parse(dsn, "the repository dsn")
+	if err != nil {
+		return err
+	}
+	conn, err := pgdsn.Connect(ctx, pc)
+	if err != nil {
+		return fmt.Errorf("repository: %w", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	type stored struct {
+		id     int
+		name   string
+		before bool
+		qt, ms *string
+		pwDone bool // the record says the password pass has finished
+	}
+	rows, err := conn.Query(ctx, storedInstancesSQL)
+	if err != nil {
+		return fmt.Errorf("the stored instances: %w", err)
+	}
+	var all []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.id, &s.name, &s.before, &s.qt, &s.ms, &s.pwDone); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	named := map[string]config.Instance{}
+	for _, in := range cfg.Instances {
+		named[in.Name] = in
+	}
+	only := cfg.Flags.Rewrite
+	if only.Name != "" {
+		if !validRewrite(only) {
+			return &usageError{fmt.Errorf("-rewrite %s: -query-text must be full, normalized or none and -mask-settings on or off", only.Name)}
+		}
+		if in, ok := named[only.Name]; ok {
+			if e, o := effective(in), effective(only); e != o {
+				return &usageError{fmt.Errorf("-rewrite %s: this file names it with query_text %s and mask_settings %s; run migrate without -rewrite to use them",
+					only.Name, e.QueryText, e.MaskSettings)}
+			}
+		}
+	}
+	var failed []string
+	found := false
+	for _, s := range all {
+		in, ok := named[s.name]
+		if only.Name != "" {
+			if s.name != only.Name {
+				continue
+			}
+			in, ok, found = only, true, true
+		}
+		if !ok {
+			switch {
+			case s.qt != nil && !s.pwDone:
+				_, _ = fmt.Fprintf(out, "not rewritten %s: not in this file, and its stored text has not had its password pass since the upgrade (run, collect and serve stay refused until it has): "+
+					"run migrate on the host whose file names it, or pgvigil migrate -config <this file> -rewrite %s -query-text %s -mask-settings %s\n",
+					s.name, s.name, *s.qt, *s.ms)
+			case s.qt != nil:
+				_, _ = fmt.Fprintf(out, "kept %s: not in this file; its stored text is under query_text %s and mask_settings %s\n", s.name, *s.qt, *s.ms)
+			case s.before:
+				_, _ = fmt.Fprintf(out, "not rewritten %s: not in this file, and its stored text has not been rewritten since the upgrade (serve stays refused until it is): "+
+					"run migrate on the host whose file names it, or pgvigil migrate -config <this file> -rewrite %s -query-text <full|normalized|none> -mask-settings <on|off> with its collector's settings\n",
+					s.name, s.name)
+			default:
+				_, _ = fmt.Fprintf(out, "kept %s: not in this file; first seen after the upgrade, so nothing older is stored for it\n", s.name)
+			}
+			continue
+		}
+		e := effective(in)
+		if e.QueryText == "normalized" {
+			// under normalized no text-format plan is kept, and one stored before may hold a constant no reading of its
+			// lines finds: removed before any pass reads a line of it (collect.DropTextPlans), at every migrate where one
+			// stands (collect.TextPlansStand), whatever the record says - a collector that ran through migrate, or a
+			// record the door wrote over such plans, leaves one behind a record of normalized
+			stands, err := textPlansStand(ctx, conn, s.id)
+			if err == nil && stands {
+				var st collect.RangeStats
+				var n int64
+				n, err = dropTextPlans(ctx, conn, s.id, &st)
+				_, _ = fmt.Fprintf(out, "text plans %s: %d removed (query_text normalized keeps no text-format plan); %s\n", s.name, n, st)
+			}
+			if err != nil {
+				failed = append(failed, s.name)
+				_, _ = fmt.Fprintf(out, "not rewritten %s: %v - stop its collector (the pgvigil service) before migrate and run migrate again: a collector that runs through migrate stores again what migrate removes\n", s.name, err)
+				continue
+			}
+		}
+		if !s.pwDone {
+			// the password pass first, in ranges each committed alone (collect.PasswordPass); a stop leaves no record, so the
+			// next migrate runs it again and changes only what is left
+			var st collect.RangeStats
+			pw, err := collect.PasswordPass(ctx, conn, s.id, &st)
+			_, _ = fmt.Fprintf(out, "password pass %s: %d rows (statement text %d, activity text %d, log events %d, plans %d, schema %d, jobs %d, runs %d, other text %d); %s\n",
+				s.name, pw.Total(), pw.StatementText, pw.ActivityText, pw.LogEvents, pw.Plans, pw.Schema, pw.Jobs, pw.Runs, pw.OtherText, st)
+			if err != nil {
+				failed = append(failed, s.name)
+				_, _ = fmt.Fprintf(out, "not rewritten %s: %v\n", s.name, err)
+				continue
+			}
+		}
+		w, err := rewriteOne(ctx, conn, s.id, config.Instance{Name: s.name, QueryText: e.QueryText, MaskSettings: e.MaskSettings})
+		if err != nil {
+			failed = append(failed, s.name)
+			_, _ = fmt.Fprintf(out, "not rewritten %s: %v\n", s.name, err)
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "rewritten %s under query_text %s and mask_settings %s: pg_cron jobs %d, runs %d; settings list %d, setting history %d; role settings %d, role history %d; session sets %d, pooler settings %d; "+
+			"statement text %d, activity text %d, log events %d, plans %d, schema %d, other text %d\n",
+			s.name, e.QueryText, e.MaskSettings, w.Jobs, w.Runs, w.State, w.History, w.Roles, w.RoleHistory, w.SessionSets, w.Pooler,
+			w.StatementText, w.ActivityText, w.LogEvents, w.Plans, w.Schema, w.OtherText)
+	}
+	if only.Name != "" && !found {
+		return &usageError{fmt.Errorf("-rewrite %s: the repository holds no instance of that name", only.Name)}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("the stored-text rewrite failed for %s (each line above): run stays refused for it until a migrate rewrites it",
+			strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+// rewriteOne rewrites one instance, its large places in ranges each committed alone (collect.RewriteStored), and then
+// records its settings, alone and last: a stop or a failure before the mark leaves no new record, so run stays refused
+// and the next migrate rewrites it again, changing only what is left.
+func rewriteOne(ctx context.Context, conn *pgx.Conn, id int, in config.Instance) (collect.Rewritten, error) {
+	w, err := rewriteInstance(ctx, conn, id, in)
+	if err != nil {
+		return w, err
+	}
+	_, err = conn.Exec(ctx, markSQL, id, in.QueryText, in.MaskSettings)
+	return w, err
+}
+
+// validRewrite is -rewrite's settings: both stated and each one of its values.
+func validRewrite(in config.Instance) bool {
+	return (in.QueryText == "full" || in.QueryText == "normalized" || in.QueryText == "none") && (in.MaskSettings == "on" || in.MaskSettings == "off")
+}

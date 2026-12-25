@@ -4,7 +4,8 @@ package web
 //   GET  /api/plans?instance=N[&queryid=Q][&shape=K][&q=<statement>][&from=&to=]  an instance's captured plans, newest
 //        first (with queryid, shape or q: the plans of that statement), each with its rule hits counted, and whether the
 //        two EXPLAIN buttons are on (and why not)                                                       -> Server.Plans
-//   GET  /api/plan?id=N                       one plan: the plan as captured (the viewer draws plan_text), its notes,
+//   GET  /api/plan?id=N                       one plan: the plan as captured (the viewer draws plan_text, or plan_json
+//                                             - its stored nodes and figures - where the text is stored as <masked>), its notes,
 //                                             and its rule hits with why each matters                   -> Server.Plan
 //   POST /api/plans/explain                   {instance_id, datname, statement}: EXPLAIN (FORMAT JSON) without
 //                                             execution through the monitoring login (the generic form for a $n
@@ -22,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -74,7 +76,8 @@ const sqlPlanOne = `
 SELECT p.plan_id, p.instance_id, i.name AS instance, p.source, p.captured_at, p.first_seen, p.queryid, p.planid, p.datname, p.usename,
        coalesce(p.query, (SELECT t.query FROM pgvigil.statement_text t WHERE t.instance_id = p.instance_id AND t.queryid = p.queryid LIMIT 1)) AS query,
        p.duration_ms, p.calls, p.total_ms, p.analyzed, p.format, p.plan_text, p.plan_note, p.shape_key,
-       (p.plan->>'Planning Time')::float8 AS planning_ms, (p.plan->>'Execution Time')::float8 AS execution_ms
+       (p.plan->>'Planning Time')::float8 AS planning_ms, (p.plan->>'Execution Time')::float8 AS execution_ms,
+       CASE WHEN p.plan_text = '<masked>' THEN p.plan::text END AS plan_json
   FROM pgvigil.plans p JOIN pgvigil.instances i USING (instance_id)
  WHERE p.plan_id = $1`
 
@@ -238,22 +241,61 @@ func (a *Actions) planRequest(w http.ResponseWriter, r *http.Request) (in explai
 	return in, name, user, true
 }
 
-// storePlan writes a plan row through the door's repository login, after the instance's query-text policy, and
-// returns its plan_id (0 when the policy keeps no plan).
+// settingsMaskOn is the instance's mask_settings as the store records it (pgvigil.instance_text_settings): off only
+// where a row says off; an instance with no row is masked, the safe side.
+func (a *Actions) settingsMaskOn(ctx context.Context, instanceID int) bool {
+	var ms *string
+	_ = a.s.pool.QueryRow(ctx, `SELECT mask_settings FROM pgvigil.instance_text_settings WHERE instance_id = $1`, instanceID).Scan(&ms)
+	return ms == nil || *ms != "off"
+}
+
+// storePlan writes a plan row through the door's repository login, after the stored texts' masks (collect.PlanToStore:
+// the instance's query-text policy, the settings mask), and returns its plan_id (0 when the policy keeps no plan).
 func (a *Actions) storePlan(ctx context.Context, instanceID int, name string, row plans.Row) (int64, string, error) {
-	if !collect.MaskPlan(&row, a.s.plansConfig().QueryText[name]) {
+	if !collect.PlanToStore(&row, a.s.plansConfig().QueryText[name], a.settingsMaskOn(ctx, instanceID)) {
 		return 0, "the instance's query_text policy is none: the plan was not stored", nil
 	}
 	payload, err := json.Marshal([]plans.Row{row})
 	if err != nil {
 		return 0, "", err
 	}
-	if _, err := a.audit.Exec(ctx, `SELECT pgvigil.import_plans($1, $2, $3::jsonb)`, instanceID, row.CapturedAt, string(payload)); err != nil {
-		return 0, "", fmt.Errorf("the plan could not be stored: %w", err)
+	if _, err := a.audit.Exec(ctx, `SELECT pgvigil.import_plans($1, $2, $3::jsonb, $4::text)`, instanceID, row.CapturedAt, string(payload), a.writer); err != nil {
+		// logged here, in the words the page shows, for both callers (EXPLAIN and EXPLAIN ANALYZE)
+		err = fmt.Errorf("the plan could not be stored: %w", err)
+		a.s.log.Error("plans: "+err.Error(), "instance", name, "plan_key", row.PlanKey)
+		return 0, "", err
 	}
 	var id int64
 	err = a.s.pool.QueryRow(ctx, `SELECT plan_id FROM pgvigil.plans WHERE instance_id = $1 AND plan_key = $2`, instanceID, row.PlanKey).Scan(&id)
 	return id, "", err
+}
+
+// explainAudited is an EXPLAIN ANALYZE attempt's audit row and the result serve's log line prints, from one call of
+// each mask: the statement under the stored texts' masks (collect.AuditStatement: the password mask, the query-text
+// policy, the settings mask) and the detail as collect.AuditDetail keeps it, the same value in the row and the line.
+func explainAudited(at time.Time, req actions.ExplainRequest, res actions.Result, mode string, settingsMask bool) (actions.ExplainLogRow, actions.Result) {
+	audited, logged := req, res
+	audited.Statement = collect.AuditStatement(req.Statement, mode, settingsMask)
+	logged.Detail = collect.AuditDetail(req.Statement, res.Detail)
+	return actions.ExplainRow(at, audited, logged), logged
+}
+
+// logExplainAnalyze is serve's log line of an EXPLAIN ANALYZE attempt; res is explainAudited's logged result.
+func logExplainAnalyze(log *slog.Logger, name, datname, user string, res actions.Result) {
+	log.Info("plans: explain analyze", "instance", name, "datname", datname, "user", user, "outcome", res.Outcome, "detail", res.Detail)
+}
+
+// logExplain is serve's log line of an on-demand EXPLAIN (no ANALYZE): the error plans.Explain gave as
+// collect.AuditDetail keeps it beside the statement the operator typed - '<masked>' whole beside a statement or a
+// message the password pass picks, since the server's message can quote any literal the parser coerced while planning
+// ('invalid input syntax for type integer: "host=h password=..."'), as the EXPLAIN ANALYZE line's detail is; nil when
+// the plan was made. The reply still carries the message as the server gave it, to the operator who typed it.
+func logExplain(log *slog.Logger, name, datname, user, statement string, err error) {
+	var printed any
+	if err != nil {
+		printed = collect.AuditDetail(statement, err.Error())
+	}
+	log.Info("plans: explain", "instance", name, "datname", datname, "user", user, "err", printed)
 }
 
 // Explain is POST /api/plans/explain: the plan without execution, through the monitoring login.
@@ -269,7 +311,7 @@ func (a *Actions) Explain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), plans.ExplainTimeout+20*time.Second)
 	defer cancel()
 	row, err := plans.Explain(ctx, a.doors[name].Monitor, in.Datname, in.Statement)
-	a.s.log.Info("plans: explain", "instance", name, "datname", in.Datname, "user", user, "err", err)
+	logExplain(a.s.log, name, in.Datname, user, in.Statement, err)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -294,6 +336,12 @@ func (a *Actions) ExplainAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("the actions log cannot be written (%v): nothing was run", err))
 		return
 	}
+	// the repository's writer check, as the cancel and terminate door makes it (actions.go writerCheck)
+	checkNote, refused := a.writerCheck(ctx, in.InstanceID, name, string(actions.ExplainAnalyzeKind))
+	if refused != nil {
+		writeErr(w, http.StatusConflict, fmt.Errorf("nothing was run: %v", refused))
+		return
+	}
 	req := actions.ExplainRequest{InstanceID: in.InstanceID, Instance: name, Datname: in.Datname, Statement: in.Statement,
 		Reason: in.Reason, User: user, Client: clientIP(r)}
 	var res actions.Result
@@ -304,19 +352,22 @@ func (a *Actions) ExplainAnalyze(w http.ResponseWriter, r *http.Request) {
 		res, row = actions.ExplainAnalyze(ctx, a.doors[name], a.s.plansConfig().Gates[name], req)
 	}
 	at := time.Now()
-	audited := req
-	audited.Statement = collect.PolicyText(req.Statement, a.s.plansConfig().QueryText[name]) // the audit follows the query-text policy
-	payload, err := json.Marshal([]actions.ExplainLogRow{actions.ExplainRow(at, audited, res)})
+	auditRow, logged := explainAudited(at, req, res, a.s.plansConfig().QueryText[name], a.settingsMaskOn(ctx, in.InstanceID))
+	payload, err := json.Marshal([]actions.ExplainLogRow{auditRow})
 	if err == nil {
-		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload))
+		_, err = a.audit.Exec(context.WithoutCancel(ctx), actions.ImportSQL, in.InstanceID, at, string(payload), a.writer)
 	}
 	if err != nil {
-		a.s.log.Error("plans: the EXPLAIN ANALYZE audit row was not written", "instance", name, "user", user, "outcome", res.Outcome, "detail", res.Detail, "err", err)
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v", res.Outcome, res.Detail, err))
+		a.s.log.Error("plans: the EXPLAIN ANALYZE audit row was not written", "instance", name, "user", user, "outcome", logged.Outcome, "detail", logged.Detail, "err", err)
+		// the reply goes to the operator who typed the statement: the detail as the server gave it
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %s; the audit row could not be written: %v%s", res.Outcome, res.Detail, err, checkSuffix(checkNote)))
 		return
 	}
-	a.s.log.Info("plans: explain analyze", "instance", name, "datname", in.Datname, "user", user, "outcome", res.Outcome, "detail", res.Detail)
+	logExplainAnalyze(a.s.log, name, in.Datname, user, logged)
 	out := map[string]any{"outcome": string(res.Outcome), "detail": res.Detail}
+	if checkNote != "" {
+		out["writer_check"] = checkNote
+	}
 	code := http.StatusOK
 	switch res.Outcome {
 	case actions.Refused:

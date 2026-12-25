@@ -18,6 +18,7 @@
 # Every row carries postmaster_start 2026-01-01 except risefail after its failover.
 # Expected: exactly those 7 case rows, every bulk database 2 deadlocks (N*D rows), under the budget.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 N=${SCALE_N:-20}; D=${SCALE_D:-20}; BUDGET=${BUDGET_MS:-5000}
@@ -29,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN" -XAtq -c "create database $DB"; CREATED=1
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances:\n  - name: scale\n    dsn: "dbname=none"\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null 2>&1 || fail "migrate"
 P() { psql "$PGVIGIL_REPO_DSN" -XAtq -v ON_ERROR_STOP=1 "$@"; }

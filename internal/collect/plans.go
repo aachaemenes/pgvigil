@@ -100,11 +100,21 @@ func (plansCollector) read(ctx context.Context, conn *pgx.Conn, mode string) ([]
 			return nil, err
 		}
 		r := plansRow(now, dbid, userid, queryid, planid, plan, calls, total, plansDeref(datname), plansDeref(role))
-		if plans.Mask(&r, mode, normalizeSQL) {
+		if storePlanRow(&r, mode) {
 			out = append(out, r.Map())
 		}
 	}
 	return out, rs.Err()
+}
+
+// storePlanRow is a pg_store_plans plan as the read stores it: the password mask the upgrade's pass gives a stored plan
+// (maskPlanPasswords: a plan whose text or JSON the mask changes keeps no value - its JSON what plans.KeepOnly keeps),
+// as the web's plan doors give theirs (PlanToStore), then the instance's query-text policy (plans.Mask). A plan's
+// Filter line, and with pg_store_plans.verbose on its Output line, quote the statement's literals, which the policy
+// keeps under full. False = the policy keeps no plan.
+func storePlanRow(r *plans.Row, mode string) bool {
+	maskPlanPasswords(r)
+	return plans.Mask(r, mode, normalizeSQL)
 }
 
 // plansQuery builds the read from the columns the installed pg_store_plans has: the queryid that matches

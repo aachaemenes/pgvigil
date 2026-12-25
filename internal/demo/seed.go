@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
 // Options shape a seed.
@@ -131,11 +133,22 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, o Options) (*Fleet, Stats, er
 	if len(taken) > 0 {
 		return nil, st, fmt.Errorf("instance(s) %s exist without the demo tag: nothing seeded; pick another -prefix", strings.Join(taken, ", "))
 	}
+	// the demo writes as this binary's collector does: its newest migration named (the repository refuses an older one)
+	latest, err := repo.LatestMigration()
+	if err != nil {
+		return nil, st, err
+	}
 	for i, s := range specs {
 		var id int
-		if err := pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6)`,
-			s.Name, s.Platform, s.Version, s.VersionNum, s.Replica, s.Tags).Scan(&id); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT pgvigil.ensure_instance($1, $2, $3, $4, $5, $6, 'postgres', $7::text)`,
+			s.Name, s.Platform, s.Version, s.VersionNum, s.Replica, s.Tags, latest).Scan(&id); err != nil {
 			return nil, st, fmt.Errorf("ensure_instance %s: %w", s.Name, err)
+		}
+		// the settings the demo's text is in (query_text full, mask_settings on), through the collector's door, so the
+		// pages state them as a collector's run would record them
+		if _, err := pool.Exec(ctx, `SELECT count(*) FROM pgvigil.import_text_settings(jsonb_build_array(jsonb_build_object(
+		         'name', $1::text, 'query_text', 'full', 'mask_settings', 'on')))`, s.Name); err != nil {
+			return nil, st, fmt.Errorf("the text settings of %s: %w", s.Name, err)
 		}
 		f.gens = append(f.gens, NewGen(s, i, o.Seed, grid[0], o.End))
 		f.ids = append(f.ids, id)
@@ -250,7 +263,11 @@ func (m *importer) steps(ctx context.Context, id int, batches []Batch) error {
 			return fmt.Errorf("marshal %s: %w", b.Collection, err)
 		}
 		// the collection names are this package's own constants: a fixed set, never input
-		if _, err := m.pool.Exec(ctx, `SELECT pgvigil.import_`+b.Collection+`($1, $2, $3::jsonb)`, id, b.At, string(payload)); err != nil {
+		q, args, err := repo.ImportCall(b.Collection, id, b.At, string(payload))
+		if err != nil {
+			return err
+		}
+		if _, err := m.pool.Exec(ctx, q, args...); err != nil {
 			return fmt.Errorf("import_%s at %s: %w", b.Collection, b.At.Format(time.RFC3339), err)
 		}
 		m.imports++

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -129,7 +130,7 @@ func refused(format string, a ...any) Result {
 
 // connect opens a short-lived connection that cannot hang on a busy server.
 func connect(ctx context.Context, dsn, app string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdsn.Parse(dsn, "its dsn")
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +142,8 @@ func connect(ctx context.Context, dsn, app string) (*pgx.Conn, error) {
 	rp["statement_timeout"] = "5000"
 	rp["lock_timeout"] = "1000"
 	rp["default_transaction_read_only"] = "on" // pg_cancel_backend / pg_terminate_backend run in a read-only transaction
-	return pgx.ConnectConfig(ctx, cfg)
+	// its search_path is pgdsn.InstancePath: the signal functions it calls are pg_catalog's
+	return pgdsn.ConnectInstance(ctx, cfg)
 }
 
 // Execute runs the checks and, when they pass, sends the signal. It never returns an error: every
@@ -291,8 +293,9 @@ func Row(at time.Time, r Request, res Result) LogRow {
 // Payload is the jsonb argument of pgvigil.import_actions_log.
 func Payload(rows ...LogRow) ([]byte, error) { return json.Marshal(rows) }
 
-// ImportSQL is the audit write; $1 instance_id, $2 the attempt's time, $3 the payload.
-const ImportSQL = `SELECT pgvigil.import_actions_log($1, $2, $3::jsonb)`
+// ImportSQL is the audit write; $1 instance_id, $2 the attempt's time, $3 the payload, $4 the writer's newest embedded
+// migration (repo.LatestMigration): the repository refuses a web process older than it (0062).
+const ImportSQL = `SELECT pgvigil.import_actions_log($1, $2, $3::jsonb, $4::text)`
 
 func deref(p *string) string {
 	if p == nil {

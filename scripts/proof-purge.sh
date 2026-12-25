@@ -11,6 +11,7 @@
 # and leaves 6; `purge -days 30` prints "3 partitions and rows removed" (no row-level series holds a row
 # older than 30 days here) and leaves the three current-month partitions; a second run removes 0.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_ADMIN_DSN:?}"
 DB=pgvigil_proof_purge_$RANDOM
@@ -19,11 +20,11 @@ cleanup() { rm -f "$CFG"; psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "dr
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -c "create database $DB" >/dev/null
-export PGVIGIL_REPO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB"
+export PGVIGIL_REPO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -c "$1"; }
 printf 'repository:\n  dsn: env:PGVIGIL_REPO_DSN\ninstances: []\n' > "$CFG"
 "$BIN" migrate -config "$CFG" >/dev/null
-iid=$(q "select pgvigil.ensure_instance('proof-purge', 'onprem', '18.0', 180000, false, '{}'::text[])")
+iid=$(q "select pgvigil.ensure_instance('proof-purge', 'onprem', '18.0', 180000, false, '{}'::text[], 'postgres', pgvigil.schema_latest())")
 old=$(q "select to_char((now() - interval '100 days') at time zone 'utc', 'YYYYMM')")
 cur=$(q "select to_char(now() at time zone 'utc', 'YYYYMM')")
 [ "$old" != "$cur" ] || fail "setup: the old month equals the current one"

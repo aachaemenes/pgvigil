@@ -52,6 +52,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/aachaemenes/pgvigil/internal/config"
+	"github.com/aachaemenes/pgvigil/internal/pgdsn"
 )
 
 // Channel is one entry of the alerts: list.
@@ -138,7 +139,7 @@ func LoadFile(path string) (*Settings, error) {
 func Parse(b []byte) (*Settings, error) {
 	var s Settings
 	if err := yaml.Unmarshal(b, &s); err != nil {
-		return nil, fmt.Errorf("alerts: %w", err)
+		return nil, fmt.Errorf("alerts: %w", config.StarError(b, err))
 	}
 	if err := Validate(s.Channels); err != nil {
 		return nil, err
@@ -757,21 +758,17 @@ func Run(ctx context.Context, log *slog.Logger, dsn string, chs []Channel) error
 }
 
 func pxpool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdsn.ParsePool(dsn, "the repository dsn")
 	if err != nil {
-		return nil, fmt.Errorf("alerts: repository dsn: %w", err)
+		return nil, fmt.Errorf("alerts: %w", err)
 	}
 	cfg.MaxConns = 2
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "pgvigil alerts"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgdsn.NewPool(ctx, cfg)
 	if err != nil {
-		return nil, err
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
 		return nil, err
 	}
 	return pool, nil

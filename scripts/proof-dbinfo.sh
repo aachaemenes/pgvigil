@@ -34,6 +34,7 @@
 #  D. GET /api/dbinfo?instance=<a's>: 200 with the five parts and both databases; ?db=0 400 "db must be";
 #     GET /api/dbinfo/fleet: 200 with grow in databases.
 set -euo pipefail
+. "$(dirname "$0")/dsn.sh"
 BIN=${PGVIGIL_BIN:-bin/pgvigil}
 : "${PGVIGIL_REPO_DSN:?}"
 ADMIN_DSN=$PGVIGIL_REPO_DSN
@@ -57,9 +58,9 @@ adm -c "create database $DBB owner $OWN encoding 'SQL_ASCII' lc_collate 'C' lc_c
 adm -c "comment on database $DBA is 'proof database a'"
 psql "$ADMIN_DSN dbname=$DBA" -XAtq -v ON_ERROR_STOP=1 -c "create extension pg_trgm" \
   -c "create table proof_fill as select g, repeat('x', 1000) as pad from generate_series(1, 10000) g" -c "analyze proof_fill"
-export PGVIGIL_REPO_DSN="$ADMIN_DSN dbname=$REPO_DB"   # a later keyword wins, in libpq and in pgx
+export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export MON_DSN="$ADMIN_DSN user=$MON password=$MONPW"
+export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
 
 echo "--- A. two databases with known facts (pg_monitor login)"
 cat > "$CFG" <<EOF
@@ -105,7 +106,7 @@ echo "B: OK"
 
 echo "--- C. seeded growth"
 G=1073741824; M=1048576
-g=$(q "select pgvigil.ensure_instance('dbinfo-grow-$SUF', 'onprem', 'proof', 180000, false, '{proof}')")
+g=$(q "select pgvigil.ensure_instance('dbinfo-grow-$SUF', 'onprem', 'proof', 180000, false, '{proof}', 'postgres', pgvigil.schema_latest())")
 dbrow() { echo "{\"dbid\":$1,\"datname\":\"$2\",\"is_template\":false,\"allow_conn\":true,\"conn_limit\":-1,\"tablespace\":\"pg_default\",\"size_bytes\":$3}"; }
 q "select pgvigil.import_databases($g, now(), '[$(dbrow 1001 grow $((10*G))), $(dbrow 1002 flat $((5*G))), $(dbrow 1003 young $((3*G)))]'::jsonb)" >/dev/null
 q "select pgvigil.import_tables($g, now(), '[{\"kind\":\"db\",\"dbid\":1001,\"datname\":\"grow\"},
