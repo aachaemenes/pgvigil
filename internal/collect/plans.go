@@ -222,6 +222,18 @@ func planRowsFromLog(collection string, rows []Row, mode string) []Row {
 	return out
 }
 
+// maskStoredPlan is maskPlanPasswords on a stored plan, for migrate: true when a column changed.
+func maskStoredPlan(r *plans.Row) bool {
+	q, pt, p := r.Query, r.PlanText, string(r.Plan)
+	key := r.PlanKey
+	maskPlanPasswords(r)
+	same := r.Query == q && r.PlanText == pt && string(r.Plan) == p
+	if same || !digestShaped(key, string(r.Source)) {
+		r.PlanKey = key // a server's own plan id, or a row nothing changed in
+	}
+	return !same
+}
+
 // jsonPlain is v as JSON with <, > and & as they are.
 func jsonPlain(v any) ([]byte, error) {
 	var b bytes.Buffer
@@ -232,8 +244,9 @@ func jsonPlain(v any) ([]byte, error) {
 }
 
 // maskPlanPasswords is the credential mask over a plan under full: its query as a statement of the log (maskLogText), its
-// text and every string of its JSON form as a plan's (maskPlanText), each apart and only once the plan is read, so no
-// mask takes a quote the reader counts. The key is made again from what is stored.
+// text and every string of its JSON form as a definition's, since the server prints an expression the same way in both
+// (maskDefinitionPasswords: each literal read as the text it holds, then a plan's own rules, maskPlanText), each apart and
+// only once the plan is read, so no mask takes a quote the reader counts. The key is made again from what is stored.
 func maskPlanPasswords(r *plans.Row) {
 	r.Query = maskLogText(r.Query)
 	changed := false
@@ -243,7 +256,7 @@ func maskPlanPasswords(r *plans.Row) {
 		d.UseNumber() // a query identifier keeps its last digits
 		if err := d.Decode(&v); err == nil {
 			masked := maskAnyWith(v, func(s string) string {
-				m := maskPlanText(s)
+				m := maskDefinitionPasswords(s)
 				changed = changed || m != s
 				return m
 			})
@@ -254,11 +267,13 @@ func maskPlanPasswords(r *plans.Row) {
 	}
 	switch {
 	case r.Format != "json":
-		r.PlanText = maskPlanText(r.PlanText)
+		r.PlanText = maskDefinitionPasswords(r.PlanText)
 	case changed:
 		r.PlanText = string(r.Plan) // the text stays JSON
 	case r.Plan == nil:
-		r.PlanText = maskPlanText(r.PlanText)
+		// a JSON plan that does not read as JSON (cut): a condition stands inside a JSON string, where the definitions'
+		// mask passes it over as a name, so the statement mask reads the text whole first and cuts it at a password
+		r.PlanText = maskDefinitionPasswords(maskLogText(r.PlanText))
 	}
 	r.Rekey()
 }

@@ -59,7 +59,7 @@ SELECT l.jlgjobid::bigint AS job_id, sl.jsljlgid::bigint AS run_id, sl.jslid::bi
                          WHEN 'r' THEN 'running' ELSE sl.jslstatus::text END AS status,
        sl.jslresult AS result, sl.jslstart AS start_time,
        CASE WHEN sl.jslstatus = 'r' THEN NULL ELSE sl.jslstart + sl.jslduration END AS end_time,
-       extract(epoch FROM sl.jslduration) AS duration_secs, left(%s, 8000) AS output
+       extract(epoch FROM sl.jslduration) AS duration_secs, left(%s, 8000) AS output, ` + pgagentStepCodeSQL + `
   FROM pgagent.pga_joblog l
   JOIN pgagent.pga_jobsteplog sl ON sl.jsljlgid = l.jlgid
   LEFT JOIN pgagent.pga_jobstep st ON st.jstid = sl.jsljstid

@@ -571,7 +571,7 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 	key := maskPasswordsWhole(e.Key) // no stored key is a digest of a password
 	if a.plainKey {
 		// no hash of the entry's text: its session, time and place in the session name it
-		key = fmt.Sprintf("%d|%d|%d|%d|%s|%s", e.At.UnixMicro(), e.PID, e.StatementID, e.SubstatementID, class, e.Command)
+		key = auditPlainKey(e, class)
 	}
 	sum := md5.Sum([]byte(string(logparse.Audit) + "\x00" + part + "\x00" + key))
 	row := Row{
@@ -584,6 +584,14 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 	if e.Rows >= 0 {
 		row["row_count"] = e.Rows
 	}
+	// under mask_settings on an entry that sets a covered setting is keyed by its session, time and place alone, so no
+	// stored key is a digest of the value; applySettingsMask takes that key and drops it in every mode
+	if !a.plainKey {
+		if settingsTouch(e.Parameters) || settingsTouch(e.Statement) || settingsTouch(e.Key) {
+			k := md5.Sum([]byte(string(logparse.Audit) + "\x00" + part + "\x00" + auditPlainKey(e, class)))
+			row[logEventMaskedKey] = hex.EncodeToString(k[:])
+		}
+	}
 	if a.keepText {
 		row["statement"] = nilIfEmpty(capStatement(maskLogText(e.Statement)))
 	}
@@ -591,6 +599,11 @@ func (a *auditAgg) add(source, part string, e logparse.AuditEntry) {
 		row["parameters"] = nilIfEmpty(capStatement(maskLogText(e.Parameters)))
 	}
 	a.events = append(a.events, row)
+}
+
+// auditPlainKey is an entry's key with none of its text.
+func auditPlainKey(e logparse.AuditEntry, class string) string {
+	return fmt.Sprintf("%d|%d|%d|%d|%s|%s", e.At.UnixMicro(), e.PID, e.StatementID, e.SubstatementID, class, e.Command)
 }
 
 // rows returns the event rows and the count rows, the counts in a fixed order.

@@ -8,13 +8,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aachaemenes/pgvigil/internal/logparse"
 	"github.com/aachaemenes/pgvigil/internal/plans"
 )
 
 // settingsMaskKeys are the row columns that hold statement text a covered setting's value can stand in: activity's and
 // the statements' text and its shape, a log event's statement and detail, a pg_cron command and its run's message, a
-// plan's text. A log event's message and a job's definition and script take the mask beside them (applySettingsMask).
-var settingsMaskKeys = []string{"query", "statement", "shape", "detail", "command", "return_message", "plan_text", "plan"}
+// plan's text, a pgaudit entry's parameters. A log event's message and a job's definition and script take the mask beside
+// them (applySettingsMask), and the server's words beside a statement the mask cut take maskBeside.
+var settingsMaskKeys = []string{"query", "statement", "shape", "detail", "command", "return_message", "plan_text", "plan", "parameters"}
+
+// rowStepCode carries a pgAgent step's code beside its output, as read, to applySettingsMask alone, which drops it in
+// every mode: an SQL step's output is the server's own message, and under on it is withheld beside a code the mask cuts.
+const rowStepCode = "step_code"
 
 // applySettingsMask runs maskCoveredSettings over every statement text of rows under mask_settings on (anything but
 // off) - the text keys and every string of a plan's JSON - and computes again, from the text as it will be stored, each
@@ -23,7 +29,12 @@ var settingsMaskKeys = []string{"query", "statement", "shape", "detail", "comman
 // over the masked line beside the plain one, and under on that one is taken. A server's own id (queryid, planid) is the
 // server's and stays. Under off nothing changes: the output is v0.3.0's.
 func applySettingsMask(rows []Row, maskSettings string) {
-	for _, r := range rows {
+	codes := map[int]string{}
+	for i, r := range rows {
+		if c, ok := r[rowStepCode].(string); ok {
+			codes[i] = c
+		}
+		delete(r, rowStepCode)
 		if k, ok := r[logEventMaskedKey].(string); ok {
 			delete(r, logEventMaskedKey)
 			if maskSettings != "off" {
@@ -34,12 +45,15 @@ func applySettingsMask(rows []Row, maskSettings string) {
 	if maskSettings == "off" {
 		return
 	}
-	for _, r := range rows {
+	for i, r := range rows {
 		changed := false
 		jsonPlan := r["format"] == "json"
+		raw, _ := r["statement"].(string)
+		// the row's statement or command sets a covered setting: the server's words beside it can quote the value
+		beside := settingsTouch(codes[i])
 		// a statement that bound a set_config's name and value as parameters: read before any mask runs
 		params := false
-		for _, k := range []string{"query", "statement", "plan_text"} {
+		for _, k := range []string{"query", "statement", "plan_text", "parameters"} {
 			if s, ok := r[k].(string); ok && setConfigParams(s) {
 				params = true
 			}
@@ -53,6 +67,7 @@ func applySettingsMask(rows []Row, maskSettings string) {
 				if m, did := mask(s); did {
 					r[k] = m
 					changed = true
+					beside = beside || k == "statement" || k == "command"
 				}
 			}
 		}
@@ -64,6 +79,9 @@ func applySettingsMask(rows []Row, maskSettings string) {
 			if m, did := maskCoveredSettings(s); did {
 				r["message"], changed = m, true
 			}
+		}
+		if (beside || params) && maskBeside(r, raw) {
+			changed = true
 		}
 		// a job's definition (a pgAgent step's command stands in it), and its script made again from the masked row
 		if r["kind"] == "job" {
@@ -99,6 +117,102 @@ func applySettingsMask(rows []Row, maskSettings string) {
 			}
 		}
 	}
+}
+
+// settingsTouch is true when the settings mask cuts the statement s, or s binds a set_config's name and value as
+// parameters (setConfigParams).
+func settingsTouch(s string) bool {
+	_, did := maskCoveredSettings(s)
+	return did || setConfigParams(s)
+}
+
+// maskBeside masks the server's own words in a row whose statement or command sets a covered setting: the message can
+// quote the value ('invalid input syntax for type integer: "<value>"'), and the row's statement no longer shows it. A
+// job run's message and a pgAgent step's output are withheld whole, as they are beside a password (cronMessageSQL). A log
+// event's message keeps its words but for the ones maskMessageWords takes; so does its detail's first line, and the
+// lines after it are withheld, since a DETAIL line prints a row's values with no quotes ('Failing row contains (1,
+// <value>)'). A lock wait's detail names processes alone, a deadlock's its statements, which the mask has read, and a
+// 'parameters:' detail is withholdParams'. A message stored in the road's form holds no word of the statement. raw is the
+// statement before the settings mask. True when a column changed.
+func maskBeside(r Row, raw string) bool {
+	changed := false
+	put := func(k, was, m string) {
+		if m != was {
+			r[k], changed = m, true
+		}
+	}
+	for _, k := range []string{"return_message", "output"} {
+		if s, ok := r[k].(string); ok && s != "" && (r["kind"] == "run" || k == "output") {
+			put(k, s, maskedSetting)
+		}
+	}
+	if road, _ := r["road_stored"].(bool); road || r["kind"] != "event" {
+		return changed
+	}
+	stmt, _ := r["statement"].(string)
+	if s, ok := r["message"].(string); ok {
+		put("message", s, maskMessageWords(s, raw, stmt))
+	}
+	kind, _ := r["kind_of"].(string)
+	d, ok := r["detail"].(string)
+	if !ok || kind == string(logparse.LockWait) || kind == string(logparse.Deadlock) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(d)), "parameters:") {
+		return changed
+	}
+	first, rest, more := strings.Cut(d, "\n")
+	first = maskMessageWords(first, raw, stmt)
+	if more && rest != "" {
+		first += "\n" + maskedSetting
+	}
+	put("detail", d, first)
+	return changed
+}
+
+// maskMessageWords is maskQuotedWords for a server's message beside a statement the settings mask cut, and stricter: a
+// word the message quotes stays only where the statement as stored (stmt) shows it, whatever its shape, since the value
+// may never have stood in the statement (a bound parameter) or stood there in another spelling; and a literal of the
+// statement as read (raw) that stmt no longer holds goes wherever the message prints it, in quotes or not (a RAISE).
+func maskMessageWords(msg, raw, stmt string) string {
+	lits := literalsOf(raw)
+	if len(lits)*len(msg) > 1<<26 {
+		return maskedSetting // too many to look for one by one: none of its words is kept
+	}
+	for _, l := range lits {
+		if len(l) > 2 && strings.Contains(msg, l) && !strings.Contains(stmt, l) {
+			msg = strings.ReplaceAll(msg, l, maskedSetting)
+		}
+	}
+	return maskQuotedWords(msg, `\`, stmt) // a raw text with an escape: no word stays for its shape alone
+}
+
+// literalsOf is the text of each '...' literal of s, a doubled quote in it read as one, and of each dollar quote, each
+// text once.
+func literalsOf(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(l string) {
+		if !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] == '\'':
+			n := pastQuote(s, i+1, '\'', false)
+			add(strings.ReplaceAll(strings.TrimSuffix(s[i+1:n], "'"), "''", "'"))
+			i = n
+			continue
+		case s[i] == '$' && (i == 0 || !pgIdentByte(s[i-1])):
+			if n := dollarTag(s[i:]); n > 0 {
+				body, _, _ := strings.Cut(s[i+n:], s[i:i+n])
+				add(body)
+				i += n // what stands inside it is read too: a statement's own literals
+				continue
+			}
+		}
+		i++
+	}
+	return out
 }
 
 // maskJSONText is the settings mask over a JSON plan's text (a JSON-format plan_text): maskCoveredSettings on each

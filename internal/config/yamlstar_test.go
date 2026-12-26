@@ -20,6 +20,8 @@ func TestStarErrorHoldsNoNameAndGivesTheLine(t *testing.T) {
 		{"with - and _", "repository:\n  dsn: \"x\"\ninstances:\n  - name: a\n    dsn: *W0st-ar_mk9\n", "W0st-ar_mk9", "line 5:"},
 		{"after a defined anchor", "a: &ok 1\nb: *ok\nrepository:\n  dsn: *W0starmk\n", "W0starmk", "line 4:"},
 		{"a '*' inside a plain value first", "note: a *W0plain value\nrepository:\n  dsn: *W0starmk\n", "W0starmk", "line 3:"},
+		{"after a double-quoted value that holds an escaped quote", "note: \"a\\\"b\"\nx: [\"c\\\" *W0no\", *W0starmk]\n", "W0starmk", "line 2:"},
+		{"a '*' inside a double-quoted value after an escaped quote", "note: \"a\\\": *W0quoted\"\nrepository:\n  dsn: *W0starmk\n", "W0starmk", "line 3:"},
 		{"in a list", "tags: [prod, *W0starmk]\n", "W0starmk", "line 1:"},
 	} {
 		var c Config

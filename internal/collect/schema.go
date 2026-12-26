@@ -273,7 +273,7 @@ SELECT 'ddl' AS kind, (SELECT oid::bigint FROM pg_database WHERE datname = curre
 // lock_timeout). The statement kept is the client's query text (every statement sent together, cut at 10,000
 // characters), except where it may carry a password: the rows of CREATE and ALTER of a SERVER, USER MAPPING or
 // SUBSCRIPTION, and every row whose kept text holds a word of ddlCaptureWordsRE (a word of the password pass's pick,
-// secret, or such a CREATE or ALTER: a batch's other rows carry the same text), are kept as '(statement not kept: it
+// secret, a covered setting's name set, or such a CREATE or ALTER: a batch's other rows carry the same text), are kept as '(statement not kept: it
 // may carry a password)'. The match runs on the kept 10,000 characters only (a batch of thousands of statements is
 // matched once per command, so its length must not multiply the cost). The function is created OR REPLACE, so a site
 // that installed an earlier block takes a later rule by running that one statement again; the rows that earlier block
@@ -287,7 +287,36 @@ var SchemaDDLLogSQL = strings.ReplaceAll(schemaDDLLogBlock, "<words>", sqlLit(dd
 // the one list of the pass, the pg_cron run message's rule and this capture) and the capture's own - secret, and a
 // CREATE or ALTER of a server, a user mapping or a subscription.
 var ddlCaptureWordsRE = `(` + strings.TrimSuffix(strings.TrimPrefix(pwPickWordsSQL, `(`), `)`) +
-	`|secret|(create|alter)[[:space:]]+(server|user[[:space:]]+mapping|subscription))`
+	`|secret|(create|alter)[[:space:]]+(server|user[[:space:]]+mapping|subscription)|` + ddlCaptureSetsRE + `)`
+
+// ddlCaptureSetsRE is a covered setting's name (settingCovered) set in the kept text: SET and the name, then '=' or TO -
+// the name with a part, plain or in double quotes, that holds a covered word, or whose last part ends in 'command', its
+// parts with array subscripts or none; SET and a list of columns that holds such a word, then '='; the same two after a
+// comma of an UPDATE's SET; SET and a name with a U&"..." part, or a function so named, which the capture cannot read; and
+// a set_config whose first argument is no single plain literal, or is one that holds such a word (its own signature,
+// set_config(text, text, ...), calls nothing). A comment counts as white space. A word elsewhere (a PRIMARY KEY, a view's
+// WHERE key = 1) withholds nothing.
+var ddlCaptureSetsRE = func() string {
+	const (
+		ws   = `([[:space:]]|/[*]([^*]|[*]+[^*/])*[*]+/|--[^\n\r]*[\n\r])*`
+		char = `[^][:space:]=;,()'".[]`
+		word = `(pass|pwd|secret|token|key|primary_conninfo)`
+		sub  = `(` + ws + `[[][^;]*[]])?`
+		part = `(` + char + `+|"([^"]|"")*")` + sub
+		dot  = ws + `[.]` + ws
+		held = `(` + char + `*` + word + char + `*|"([^"]|"")*` + word + `([^"]|"")*")` + sub + `(` + dot + part + `)*`
+		last = `(` + char + `*command\M|"([^"]|"")*command")` + sub
+		name = `(` + part + dot + `)*(` + held + `|` + last + `)` + ws + `(=|to\M)`
+		list = `[(]([^()]|[(][^()]*[)])*(` + word + `|command\M)([^()]|[(][^()]*[)])*[)]` + ws + `=`
+		set  = `\mset\M` + ws + `((session|local)\M` + ws + `)?`
+		call = `\mset_config"?` + ws + `[(]` + ws
+	)
+	return set + `(` + name + `|` + list + `|(` + part + dot + `)*u&")` +
+		`|\mupdate\M.*\mset\M.*,` + ws + `(` + name + `|` + list + `)` +
+		`|\mu&"([^"]|"")*"` + ws + `(uescape` + ws + `'[^']*'` + ws + `)?[(]` +
+		`|` + call + `'([^']|'')*(` + word + `|command')` +
+		`|` + call + `(?!'([^']|'')*'` + ws + `,|text` + ws + `,` + ws + `text\M)`
+}()
 
 const schemaDDLLogBlock = `BEGIN;   -- pgvigil_ddl_log: one transaction (the guard's error stops the whole block)
 -- SELECT set_config('pgvigil.publication_ok', 'on', true);   -- only after public.pgvigil_ddl_log exists on every subscriber

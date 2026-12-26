@@ -34,7 +34,9 @@ var partitionOfRE = regexp.MustCompile(`(?s)(?:^| )partition of .+ (?:FOR VALUES
 // functionSettingsRE: a function's or a procedure's settings clause comes last in its definition, after its
 // volatility and the optional strict, security definer, leakproof, parallel, cost and rows words, as
 // array_to_string prints proconfig: 'set name=value, ...' with no quotes, so normalizeSQL would keep its values. A
-// definition can hold a line break (an argument's default, a setting's value): '.' matches it here ((?s)).
+// definition can hold a line break (an argument's default, a setting's value): '.' matches it here ((?s)). It is read
+// over the text with its literals and quoted names blank (blankQuoted), so the same words inside an argument's default
+// are none.
 var functionSettingsRE = regexp.MustCompile(`(?s)^(.*? (?:immutable|stable|volatile)(?: strict)?(?: security definer)?(?: leakproof)?(?: parallel (?:safe|restricted))?(?: cost [^ ]+)?(?: rows [^ ]+)?) set .*$`)
 
 // applyDefinitionPolicy masks a schema object's or an index row's definitions in place under none and normalized.
@@ -93,6 +95,24 @@ func maskUndoScript(s string) string {
 	return s
 }
 
+// blankQuoted is s with what stands inside its literals and its double-quoted names written as blanks, every offset kept.
+func blankQuoted(s string) string {
+	b := []byte(s)
+	for i := 0; i < len(b); {
+		if b[i] != '\'' && b[i] != '"' {
+			i++
+			continue
+		}
+		esc := b[i] == '\'' && i > 0 && (b[i-1] == 'E' || b[i-1] == 'e') && (i < 2 || !pgIdentByte(b[i-2]))
+		end := pastQuote(b, i+1, b[i], esc)
+		for k := i + 1; k < end-1; k++ {
+			b[k] = ' '
+		}
+		i = end
+	}
+	return string(b)
+}
+
 // definitionUnderPolicy is one schema object's stored definition under mode (none or normalized).
 func definitionUnderPolicy(def string, kind any, mode string) string {
 	if mode == "none" {
@@ -104,8 +124,8 @@ func definitionUnderPolicy(def string, kind any, mode string) string {
 	loc := definitionTailRE.FindStringIndex(def)
 	head, tail := def[:loc[0]], def[loc[0]:]
 	if kind == "function" || kind == "procedure" {
-		if m := functionSettingsRE.FindStringSubmatch(head); m != nil {
-			return normalizeSQL(m[1]) + " set " + settingsNotKept + tail
+		if m := functionSettingsRE.FindStringSubmatchIndex(blankQuoted(head)); m != nil {
+			return normalizeSQL(head[:m[3]]) + " set " + settingsNotKept + tail
 		}
 	}
 	return normalizeSQL(head) + tail

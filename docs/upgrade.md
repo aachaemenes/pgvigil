@@ -115,6 +115,13 @@ what happens in the other order, and what the project's own proof showed (`scrip
   pgAgent's step output under both. A statement an earlier version read from the server's log or from a live session under
   `normalized`, which this one does not keep, stays until the retention removes it, or until
   `scripts/clear-stored-definitions.sql` clears it ([schema.md](schema.md)).
+- **The mask reads more forms.** `migrate` runs this version's mask over the statement text, the log events and the plans
+  already stored, so a value in a form an earlier version missed goes from them too (an `UPDATE` that sets a second list of
+  columns, a password inside a plan's literal). The DDL capture's new words need its function made again on each monitored
+  database that has it ([schema.md](schema.md)).
+- **An instance added in Admin > Instances** has its `query_text` recorded as a file's instance has. Where its setting was
+  changed while it was collected, it is not collected until `migrate` has rewritten its stored text; the collector's log
+  names it and the command.
 - **Files and stored rows.** The config file and the env file are kept byte for byte. On the demo's rows no migration
   from v0.3.0 to this version changes a stored row: the proof compares, table by table, the row count and a hash of the
   rows before and after. Two migrations rewrite text that can hold a password, where they find it: a connection error

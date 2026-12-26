@@ -46,7 +46,10 @@ func starLine(s string) int {
 		for j := 0; j < len(ln); j++ {
 			c := ln[j]
 			if quote != 0 {
-				if c == quote {
+				switch {
+				case quote == '"' && c == '\\':
+					j++ // an escaped character, a quote among them
+				case c == quote:
 					quote = 0
 				}
 				continue
