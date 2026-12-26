@@ -119,6 +119,14 @@ what happens in the other order, and what the project's own proof showed (`scrip
   already stored, so a value in a form an earlier version missed goes from them too (an `UPDATE` that sets a second list of
   columns, a password inside a plan's literal). The DDL capture's new words need its function made again on each monitored
   database that has it ([schema.md](schema.md)).
+- **SCRAM keys in a connection string or a user mapping.** libpq takes `scram_client_key` and `scram_server_key` from PostgreSQL 18, and every
+  release before this one stored them as written. `migrate` reads the stored text once more for them, for every instance,
+  and prints a `secret keys` line for each whose passwords an earlier version had masked; `run`, `collect` and `serve`
+  are refused for an instance until it has. If such a key was in a statement, a log line or a job, change that role's
+  password: a mask takes nothing back from a copy or a backup.
+- **`standard_conforming_strings`.** The collector's session on a monitored server now sets it on, a custom check's SQL
+  too ([custom.md](custom.md)). Only a server, a database or a login that turns it off sees a change: a check that wrote
+  a backslash escape in a plain literal writes `E'...'`.
 - **An instance added in Admin > Instances** has its `query_text` recorded as a file's instance has. Where its setting was
   changed while it was collected, it is not collected until `migrate` has rewritten its stored text; the collector's log
   names it and the command.

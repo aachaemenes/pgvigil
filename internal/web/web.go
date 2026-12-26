@@ -632,17 +632,31 @@ func (s *Server) query(ctx context.Context, sql string, args ...any) (*table, er
 	return t, rows.Err()
 }
 
+// ownErr is err as an answer may carry it: a failed connection to pgvigil's own repository names serve's login, its
+// database, its address and its host in the driver's words, so it is answered in fixed ones; the caller logs the cause.
+// Every other error is itself.
+func (s *Server) ownErr(err error) error {
+	var ce *pgconn.ConnectError
+	if s.pool == nil || !errors.As(err, &ce) || ce.Config == nil {
+		return err
+	}
+	if own := s.pool.Config().ConnConfig; own.Host == ce.Config.Host && own.Port == ce.Config.Port && own.Database == ce.Config.Database {
+		return errors.New("pgvigil's own database did not answer (the cause is in serve's log)")
+	}
+	return err
+}
+
 func (s *Server) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	if err != nil {
 		s.log.Warn("api query failed", "path", r.URL.Path, "err", err)
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 		return
 	}
 	// TEXT-NOW: stored statement text follows the instance's query_text policy as this request's doors hold it now
 	// (textread.go); a tagged column gets its name back here
 	if err := s.applyTextNow(r, v); err != nil {
 		s.log.Warn("api text policy read failed", "path", r.URL.Path, "err", err)
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

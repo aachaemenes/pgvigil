@@ -28,7 +28,8 @@ import (
 //     stays), LiteSpeed's tools' --Key, --TgtKey, --JobP / -jobp and -BackupKey, and -K on a line naming one of
 //     them (sqllitespeed, slssqlmaint, slsfastcompression, extractor: sqlcmd's -K ReadOnly stays); PostgreSQL's
 //     role password ([ ENCRYPTED ] PASSWORD and a string constant: '..', E'..', U&'..', $tag$..$tag$; PASSWORD NULL
-//     stays) and a user mapping's password option; the string
+//     stays) and a user mapping's password option or one of libpq's other secrets named the same way
+//     (scram_client_key, scram_server_key, oauth_client_secret); the string
 //     given to ConvertTo-SecureString (each value bare, in quotes, or
 //     inside another string with its quotes doubled, as in xp_cmdshell's string); the password of
 //     'net use \\host\share <password>'; dtexec's /DE and /Decrypt.
@@ -40,7 +41,7 @@ import (
 var (
 	maskTSQLRE = regexp.MustCompile(`(?i)(\bPASSWORD|\bMEDIAPASSWORD|\bSECRET|@\w*(?:password|passwd|pwd|secret)\w*|@(?:EncryptionKey|jobp)\b)\s*=\s*`)
 	maskSqbRE  = regexp.MustCompile(`(?i)\bsqbutility\s+1032(?:\s*,\s*(?:N?''(?:[^']|'''')*''|N?'(?:[^']|'')*'|[^,']*)){4}\s*,\s*`)
-	maskKVRE   = regexp.MustCompile(`(?i)\b\w*(?:password|passwd|pwd|secret)\w*\s*[=:]\s*`)
+	maskKVRE   = regexp.MustCompile(`(?i)\b\w*(?:password|passwd|pwd|secret|scram_client_key|scram_server_key)\w*\s*[=:]\s*`)
 	maskURIRE  = regexp.MustCompile(`(://[^:/@\s]+:)([^@\s/]+)(@)`)
 	maskArgRE  = regexp.MustCompile(`(?:^|\s)(?i:-Password|-pwd|-pw|-BackupKey|-jobp|--JobP|--Key|--TgtKey)\b\s*`)
 	maskArgPRE = regexp.MustCompile(`(?:^|\s)-P\s*`)
@@ -52,12 +53,16 @@ var (
 	// -P's rule never reads -Password, -Pwd or -Pw (names maskArgRE masks the value of): its value would be the name's rest
 	notArgP = regexp.MustCompile(`^-(?i:Password|pwd|pw)\b`)
 	// PostgreSQL's role password, [ ENCRYPTED ] PASSWORD and a string constant with no '=' (CREATE / ALTER ROLE and
-	// USER), and a user mapping's password option (OPTIONS (password '...'), ALTER's SET password '...')
-	maskPGRE     = regexp.MustCompile(`(?i)(?:\b(?:ssl)?password|"(?:ssl)?password")\s+(?:/\*[^*]*\*/\s*)*`)
+	// USER), and a user mapping's password option (OPTIONS (password '...'), ALTER's SET password '...'), or its other
+	// secrets (PostgreSQL 18's SCRAM keys, the OAuth client's)
+	maskPGRE     = regexp.MustCompile(`(?i)(?:\b(?:ssl)?password|\bscram_(?:client|server)_key|\boauth_client_secret|"(?:(?:ssl)?password|scram_(?:client|server)_key|oauth_client_secret)")\s+(?:/\*[^*]*\*/\s*)*`)
 	maskSecureRE = regexp.MustCompile(`(?i)ConvertTo-SecureString\s+(?:-String\s+)?`)
 	maskNetUseRE = regexp.MustCompile(`(?i)(\bnet\s+use\s+\S+\s+)([^/\s]\S*)`)
 	maskDtsRE    = regexp.MustCompile(`(?i)(/(?:DE|Decrypt)\s+)("[^"]*"|\S+)`)
 
+	// a value masked already opens with the mark, its quotes aside. A mark further on is another's (a URI's key before
+	// '&password=<masked>'): such a value is masked with it
+	valMasked = regexp.MustCompile(`^(?:[EeNn]|[Uu]&)?[\\'"\[]*<masked>`)
 	// a value's forms, each read at the value's start
 	valDQ         = regexp.MustCompile(`^"[^"]*"`)
 	valSingle     = regexp.MustCompile(`^(?i:N)?'(?:[^']|'')+'`)
@@ -170,7 +175,7 @@ func (r maskRule) apply(s string) string {
 			continue
 		}
 		skip = m[1] + n
-		if strings.Contains(s[m[1]:skip], "<masked>") {
+		if valMasked.MatchString(s[m[1]:skip]) {
 			continue
 		}
 		b.WriteString(s[last:m[1]])

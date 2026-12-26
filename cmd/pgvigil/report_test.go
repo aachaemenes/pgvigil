@@ -446,6 +446,10 @@ func TestReportScrubShapes(t *testing.T) {
 		// an IPv6 address, a credential whose name carries a prefix
 		{"dial tcp [fd12:3456::5]:5432: connect: connection refused (fe80::1 and 2001:db8:0:1:2:3:4:5)", "dial tcp [<ip>]:5432: connect: connection refused (<ip> and <ip>)"},
 		{"PGPASSWORD=hunter2x aws_secret_access_key=AKIAxyz12345 db_password: s3cretpw client_secret=abc.def", "PGPASSWORD=<masked> aws_secret_access_key=<masked> db_password: <masked> client_secret=<masked>"},
+		// a quoted value is read whole, its quotes doubled or escaped inside a statement's literal too
+		{`near "dblink('password=''two words'' dbname=d')"`, `near "dblink('password=<masked> dbname=<masked>)"`},
+		{`near "E'scram_client_key=\'two words\' port=1'"`, `near "E'scram_client_key=<masked> port=1'"`},
+		{`password='it\'s two words' port=1`, `password=<masked> port=1`},
 		// a cast and a clock time are no address
 		{`ERROR: invalid input at 1::int, now()::date, 'f'::bool at 12:30:45`, `ERROR: invalid input at 1::int, now()::date, 'f'::bool at 12:30:45`},
 	} {

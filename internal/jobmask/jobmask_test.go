@@ -168,6 +168,8 @@ func TestMaskJobTextExact(t *testing.T) {
 		// a user mapping's sslpassword, its option name in double quotes, a comment before the value, a cut after a
 		// backslash (4, 5)
 		{`CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', sslpassword 'pgr17')`, `CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', sslpassword '<masked>')`},
+		{`ALTER USER MAPPING FOR app SERVER s OPTIONS (ADD scram_client_key 'pgr21', ADD "scram_server_key" E'pgr22')`, `ALTER USER MAPPING FOR app SERVER s OPTIONS (ADD scram_client_key '<masked>', ADD "scram_server_key" '<masked>')`},
+		{`SELECT dblink_exec('c', 'ALTER SERVER s OPTIONS (SET oauth_client_secret ''pgr23'')')`, `SELECT dblink_exec('c', 'ALTER SERVER s OPTIONS (SET oauth_client_secret ''<masked>'')')`},
 		{`CREATE USER MAPPING FOR app SERVER s OPTIONS ("password" 'pgr18')`, `CREATE USER MAPPING FOR app SERVER s OPTIONS ("password" '<masked>')`},
 		{`ALTER ROLE app PASSWORD /* new */ 'pgr19'`, `ALTER ROLE app PASSWORD /* new */ '<masked>'`},
 		{`ALTER ROLE app PASSWORD E'pgr20\`, `ALTER ROLE app PASSWORD '<masked>`},

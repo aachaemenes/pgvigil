@@ -482,7 +482,8 @@ func (*customCollector) Run(context.Context, *pgx.Conn, platform.Info) ([]Row, e
 const customUnderInstancePath = true
 
 // customConnect opens the checks' own connection to the instance, used only while customUnderInstancePath is false:
-// the string's settings, no search_path sent, and the collector's session settings (sessionSetup).
+// the string's settings, no search_path and no standard_conforming_strings sent (the SQL is the site's own), and the
+// collector's session settings (sessionSetup).
 func customConnect(ctx context.Context, in config.Instance) (*pgx.Conn, error) {
 	dsn := in.DSN()
 	if dsn == "" {

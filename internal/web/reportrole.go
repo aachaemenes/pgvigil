@@ -75,7 +75,7 @@ const storeCheckSQL = `SELECT session_user::text, r.rolsuper OR r.rolbypassrls,
        coalesce(has_table_privilege(session_user, (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                                                     WHERE n.nspname = 'pgvigil' AND c.relname = 'ui_users'), 'SELECT'), false)
          OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                     WHERE n.nspname = 'pgvigil' AND p.proname LIKE 'ui\_%'
+                     WHERE n.nspname = 'pgvigil' AND p.proname LIKE E'ui\\_%'
                        AND has_function_privilege(session_user, p.oid, 'EXECUTE')),
        pg_postmaster_start_time(),
        (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())

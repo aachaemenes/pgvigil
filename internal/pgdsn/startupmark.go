@@ -23,11 +23,12 @@ const (
 )
 
 // pgvigilSettings are the startup parameters pgvigil's own code sets on a connection's config (ConnectInstance's
-// search_path, a connect's application_name, the advisor's and the doors' limits, the export's TimeZone on its
+// search_path and standard_conforming_strings, a connect's application_name, the advisor's and the doors' limits, the export's TimeZone on its
 // repository sessions; TestPgvigilSettingsListed holds the list to the code): a refusal names one of these alone, in
 // this list's spelling.
 var pgvigilSettings = []string{"application_name", "default_transaction_read_only", "idle_in_transaction_session_timeout",
-	"jit", "lock_timeout", "max_parallel_workers_per_gather", "plan_cache_mode", "search_path", "statement_timeout",
+	"jit", "lock_timeout", "max_parallel_workers_per_gather", "plan_cache_mode", "search_path", "standard_conforming_strings",
+	"statement_timeout",
 	"TimeZone", "work_mem"}
 
 // startupMark is what the guard keeps of a pooler's refusal of a startup parameter at a connect: the setting's name

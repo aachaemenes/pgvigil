@@ -19,7 +19,7 @@ import (
 
 // pwPickWords are the words one of which every text the password mask changes holds (maskPasswords: PASSWORD or
 // IDENTIFIED BY before a literal, a $n or a dollar quote, a password=, passfile=, sslkey=, sslpassword= or pwd= pair,
-// a URL's '://', the bare PASSWORD after CREATE or ALTER and a role, a user or a group, and the T-SQL forms' words:
+// libpq's scram_client_key and scram_server_key, a URL's '://', the bare PASSWORD after CREATE or ALTER and a role, a user or a group, and the T-SQL forms' words:
 // secret, sp_addlogin, sp_password, sp_addlinkedsrvlogin, sp_addapprole, sp_setapprole, sp_approlepassword, passphrase,
 // decryptbycert, decryptbyasymkey, decryptbykeyautoasymkey, decryptbykeyautocert, signbyasymkey, signbycert,
 // certprivatekey, sp_change_users_login, sp_xp_cmdshell_proxy_account, the client tools sqlcmd, bcp and osql (a
@@ -30,11 +30,11 @@ import (
 // (the Kelvin sign); whether the server's ~* does so depends on the database's collation, so each such letter of a
 // word is spelt with its partner. The constant holds the two partners as letters; every statement carries
 // pwPickWordsSQL, where they are the server's regular expression escapes, so no byte outside ASCII enters it.
-const pwPickWords = `(pa[sſ][sſ]word|identified|pa[sſ][sſ]file|[sſ][sſ]l[kK]ey|pwd|://|[sſ]ecret|[sſ]p_addlogin|[sſ]p_addlin[k` + "K" + `]ed[sſ]rvlogin|[sſ]p_addapprole|[sſ]p_[sſ]etapprole|pa[sſ][sſ]phra[sſ]e|decryptbycert|decryptbya[sſ]ym[k` + "K" + `]ey|decryptby[k` + "K" + `]eyautoa[sſ]ym[k` + "K" + `]ey|decryptby[k` + "K" + `]eyautocert|[sſ]ignbya[sſ]ym[k` + "K" + `]ey|[sſ]ignbycert|certprivate[k` + "K" + `]ey|[sſ]p_change_u[sſ]er[sſ]_login|[sſ]p_xp_cmd[sſ]hell_proxy_account|[sſ]qlcmd|bcp|o[sſ]ql|openrow[sſ]et|opendata[sſ]ource|` +
+const pwPickWords = `(pa[sſ][sſ]word|identified|[sſ]cram_client_[k` + "K" + `]ey|[sſ]cram_[sſ]erver_[k` + "K" + `]ey|pa[sſ][sſ]file|[sſ][sſ]l[kK]ey|pwd|://|[sſ]ecret|[sſ]p_addlogin|[sſ]p_addlin[k` + "K" + `]ed[sſ]rvlogin|[sſ]p_addapprole|[sſ]p_[sſ]etapprole|pa[sſ][sſ]phra[sſ]e|decryptbycert|decryptbya[sſ]ym[k` + "K" + `]ey|decryptby[k` + "K" + `]eyautoa[sſ]ym[k` + "K" + `]ey|decryptby[k` + "K" + `]eyautocert|[sſ]ignbya[sſ]ym[k` + "K" + `]ey|[sſ]ignbycert|certprivate[k` + "K" + `]ey|[sſ]p_change_u[sſ]er[sſ]_login|[sſ]p_xp_cmd[sſ]hell_proxy_account|[sſ]qlcmd|bcp|o[sſ]ql|openrow[sſ]et|opendata[sſ]ource|` +
 	`crypt[a-z_ſ` + "K" + `]*"?[ \t\n\r\f\v]*[(/<-]|hmac"?[ \t\n\r\f\v]*[(/<-]|[sſ]ignby|private [k` + "K" + `]ey)`
 
 // pwPickWordsGo is pwPickWords in Go's syntax (TestPasswordPickIsASuperset reads the two as one).
-const pwPickWordsGo = `(pa[s\x{17f}][s\x{17f}]word|identified|pa[s\x{17f}][s\x{17f}]file|[s\x{17f}][s\x{17f}]l[k\x{212a}]ey|pwd|://|[s\x{17f}]ecret|[s\x{17f}]p_addlogin|[s\x{17f}]p_addlin[k\x{212a}]ed[s\x{17f}]rvlogin|[s\x{17f}]p_addapprole|[s\x{17f}]p_[s\x{17f}]etapprole|pa[s\x{17f}][s\x{17f}]phra[s\x{17f}]e|decryptbycert|decryptbya[s\x{17f}]ym[k\x{212a}]ey|decryptby[k\x{212a}]eyautoa[s\x{17f}]ym[k\x{212a}]ey|decryptby[k\x{212a}]eyautocert|[s\x{17f}]ignbya[s\x{17f}]ym[k\x{212a}]ey|[s\x{17f}]ignbycert|certprivate[k\x{212a}]ey|[s\x{17f}]p_change_u[s\x{17f}]er[s\x{17f}]_login|[s\x{17f}]p_xp_cmd[s\x{17f}]hell_proxy_account|[s\x{17f}]qlcmd|bcp|o[s\x{17f}]ql|openrow[s\x{17f}]et|opendata[s\x{17f}]ource|` +
+const pwPickWordsGo = `(pa[s\x{17f}][s\x{17f}]word|identified|[s\x{17f}]cram_client_[k\x{212a}]ey|[s\x{17f}]cram_[s\x{17f}]erver_[k\x{212a}]ey|pa[s\x{17f}][s\x{17f}]file|[s\x{17f}][s\x{17f}]l[k\x{212a}]ey|pwd|://|[s\x{17f}]ecret|[s\x{17f}]p_addlogin|[s\x{17f}]p_addlin[k\x{212a}]ed[s\x{17f}]rvlogin|[s\x{17f}]p_addapprole|[s\x{17f}]p_[s\x{17f}]etapprole|pa[s\x{17f}][s\x{17f}]phra[s\x{17f}]e|decryptbycert|decryptbya[s\x{17f}]ym[k\x{212a}]ey|decryptby[k\x{212a}]eyautoa[s\x{17f}]ym[k\x{212a}]ey|decryptby[k\x{212a}]eyautocert|[s\x{17f}]ignbya[s\x{17f}]ym[k\x{212a}]ey|[s\x{17f}]ignbycert|certprivate[k\x{212a}]ey|[s\x{17f}]p_change_u[s\x{17f}]er[s\x{17f}]_login|[s\x{17f}]p_xp_cmd[s\x{17f}]hell_proxy_account|[s\x{17f}]qlcmd|bcp|o[s\x{17f}]ql|openrow[s\x{17f}]et|opendata[s\x{17f}]ource|` +
 	`crypt[a-z_\x{17f}\x{212a}]*"?[ \t\n\r\f\v]*[(/<-]|hmac"?[ \t\n\r\f\v]*[(/<-]|[s\x{17f}]ignby|private [k\x{212a}]ey)`
 
 // pwPickRE is pwPickSQL's Go twin, read over a text whose ASCII letters are lowered (asciiLower).
@@ -53,6 +53,27 @@ var pwPickWordsSQL = strings.NewReplacer(string(rune(0x017f)), regexEscape(0x017
 
 // pwPickSQL is pwPick as it ships.
 func pwPickSQL(col string) string { return `(` + col + ` ~* ` + sqlLit(pwPickWordsSQL) + `)` }
+
+// secretKeysOnly says the ranges read only the texts that name one of libpq's secrets (SecretKeysPass). migrate is one
+// process and runs one pass at a time.
+var secretKeysOnly bool
+
+// secretKeysPick is SecretKeysPass's test: pwPickWords' own spelling of the three names, as the server's escapes.
+func secretKeysPick(col string) string {
+	sf, kelvin := regexEscape(0x017f), regexEscape(0x212a)
+	return `(` + col + ` ~* ` + sqlLit(`([s`+sf+`]cram_(client|[s`+sf+`]erver)_[k`+kelvin+`]ey|oauth_client_[s`+sf+`]ecret)`) + `)`
+}
+
+// SecretKeysPass is PasswordPass over the texts that name libpq's SCRAM keys or its OAuth client's secret alone, for a
+// store whose password pass an earlier release made. A second whole pass would judge again, by the rules for a store no
+// release had masked, what that release left whole on purpose: a plan whose filter names a column password, a failed
+// EXPLAIN ANALYZE's message.
+func SecretKeysPass(ctx context.Context, db TxConn, id int, stats *RangeStats) (Rewritten, error) {
+	pick := PasswordPick
+	PasswordPick, secretKeysOnly = secretKeysPick, true
+	defer func() { PasswordPick, secretKeysOnly = pick, false }()
+	return PasswordPass(ctx, db, id, stats)
+}
 
 // pwPicked is pwPickSQL in Go, as the server can be relied on to read it: ~* matches an ASCII letter in either case;
 // whether it matches a non-ASCII rune to an ASCII letter depends on the database's collation, so the twin assumes it
@@ -322,6 +343,9 @@ func pwActionsLogRange(id int) rangeFn {
 	return func(ctx context.Context, tx pgx.Tx, rel, lo, hi string) (int64, error) {
 		blind := `(outcome = 'failed' AND coalesce(detail, '') <> '' AND (coalesce(statement, '') = '' OR strpos(statement, '?') > 0 OR
 		  EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = $1 AND s.query_text IN ('normalized', 'none'))))`
+		if secretKeysOnly {
+			blind = `false` // an earlier release judged those messages
+		}
 		rows, err := tx.Query(ctx, `SELECT ctid::text, statement, detail, `+blind+` FROM `+rel+`
 		  WHERE `+rangeCond+` AND action = 'explain_analyze' AND (`+PasswordPick("statement")+` OR `+PasswordPick("detail")+` OR `+blind+`)`, id, lo, hi)
 		if err != nil {

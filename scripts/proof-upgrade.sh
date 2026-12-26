@@ -421,8 +421,8 @@ docker exec "$REPO" psql -U postgres -XAtq -v ON_ERROR_STOP=1 -c "create databas
 insys sh -c "PGVIGIL_REPO_DSN='postgres://pgvigil_owner:$OPW@$REPO:5432/pgvigil_seedcount?sslmode=disable' /root/pgvigil migrate -config /etc/pgvigil/pgvigil.yaml" >"$WORK/m0.out" 2>&1 || fail "this build's migrate of an empty repository: $(tail -n 3 "$WORK/m0.out")"
 RDB=pgvigil_seedcount counts "$WORK/seed.all" 0 || fail "the row counts of the empty repository after its migrate"
 docker exec "$REPO" psql -U postgres -XAtq -c "drop database pgvigil_seedcount with (force)" >/dev/null || fail "dropping the empty repository of the seeded counts"
-REC=$(rq "select string_agg(concat_ws(' ', query_text, mask_settings, set_by, passwords_masked, definitions_masked), ', ') from pgvigil.instance_text_settings where instance_id = $TID")
-[[ "$REC" == "full on migrate t t" ]] || fail "migrate's record of the live instance's settings: '$REC', wanted full, on, by migrate, both passes done"
+REC=$(rq "select string_agg(concat_ws(' ', query_text, mask_settings, set_by, passwords_masked, definitions_masked, secret_keys_masked), ', ') from pgvigil.instance_text_settings where instance_id = $TID")
+[[ "$REC" == "full on migrate t t t" ]] || fail "migrate's record of the live instance's settings: '$REC', wanted full, on, by migrate, every pass done"
 for f in before.all after.all seed.all; do grep -v '^instance_text_settings|' "$WORK/$f" >"$WORK/$f.rest" || true; done
 got=$(compare "$WORK/before.all.rest" "$WORK/after.all.rest" strict "$APPLIED" "$WORK/seed.all.rest" "$WORK/derived.all" 2>&1) || fail "row counts changed over the migrate: $got"
 ok "migrate applied $APPLIED files in $MIGMS ms (the store's $OLDFILES to this tree's $NFILES), a second one 0; this build refused to run before it (exit 1); row counts kept: $got; the rows themselves, in the columns $OLD had: the same md5 per table in all $NHASH tables that hold rows ($NEMPTY hold none)"
@@ -432,7 +432,7 @@ mapfile -t OWED < <(rq "select i.name from pgvigil.instances i where not exists 
 for i in "${OWED[@]}"; do
   insys sh -c "PGVIGIL_REPO_DSN='$OWNER_DSN' /root/pgvigil migrate -config /etc/pgvigil/pgvigil.yaml -rewrite '$i' -query-text full -mask-settings on" >"$WORK/rw.out" 2>&1 || fail "the rewrite of $i: $(tail -n 3 "$WORK/rw.out")"
 done
-[[ "$(rq "select count(*) filter (where passwords_masked and definitions_masked) || ' of ' || (select count(*) from pgvigil.instances) from pgvigil.instance_text_settings")" == "13 of 13" ]] || fail "an instance's stored text still waits after the rewrites"
+[[ "$(rq "select count(*) filter (where passwords_masked and definitions_masked and secret_keys_masked) || ' of ' || (select count(*) from pgvigil.instances) from pgvigil.instance_text_settings")" == "13 of 13" ]] || fail "an instance's stored text still waits after the rewrites"
 ok "the settings recorded for the live instance by migrate, and for the ${#OWED[@]} instance(s) no file names by 'migrate -rewrite <name>'"
 # the stamp BEFORE the install restarts the unit (stopped since the start of E, so nothing else writes in between): each
 # collection first runs at a random moment in min(its interval, 5 min) after the start, and 'install' returns half a
