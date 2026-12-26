@@ -10,18 +10,9 @@ import (
 	"github.com/aachaemenes/pgvigil/internal/repo"
 )
 
-// effective is an instance's query_text and mask_settings as the file states them, the defaults where it is silent
-// (config.Validate fills both; a configuration built in code may not).
-func effective(in config.Instance) repo.TextSettings {
-	ts := repo.TextSettings{Name: in.Name, QueryText: in.QueryText, MaskSettings: in.MaskSettings}
-	if ts.QueryText == "" {
-		ts.QueryText = "full"
-	}
-	if ts.MaskSettings == "" {
-		ts.MaskSettings = "on"
-	}
-	return ts
-}
+// effective is an instance's query_text and mask_settings as its configuration states them, the defaults where it is
+// silent.
+func effective(in config.Instance) repo.TextSettings { return repo.TextSettingsOf(in) }
 
 // storeReady is the check 'pgvigil run' and 'pgvigil collect' make before they collect: the repository's schema is this
 // binary's, and for each instance of their own file the stored text is in the file's settings - its rewrite since the
@@ -51,14 +42,17 @@ func storeReady(ctx context.Context, r *repo.Repo, ins []config.Instance) error 
 }
 
 // serveOwedSQL lists the stored instances whose rewrite since the upgrade is owed: no settings row, first seen before
-// v0.3.2's file was applied, or a row that says the password pass has not finished. serve reads it with its own login
-// (SELECT on the pgvigil tables).
+// v0.3.2's file was applied, or a row that says the password pass has not finished, or one that says normalized beside a
+// text-format plan, which normalized does not keep (migrate removes it). serve reads it with its own login (SELECT on the
+// pgvigil tables).
 const serveOwedSQL = `
 SELECT i.name FROM pgvigil.instances i
  WHERE EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = i.instance_id AND NOT s.passwords_masked)
     OR (NOT EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = i.instance_id)
         AND i.first_seen <= coalesce((SELECT v.applied_at FROM pgvigil.schema_version v WHERE v.version = '0062_rewrite_stored_text.sql'),
                                      '-infinity'))
+    OR EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s JOIN pgvigil.plans p ON p.instance_id = s.instance_id AND p.format = 'text'
+                WHERE s.instance_id = i.instance_id AND s.query_text = 'normalized')
  ORDER BY i.name`
 
 // serveReady is the check 'pgvigil serve' makes before it opens its port: no stored instance owes its rewrite, so no

@@ -61,7 +61,9 @@ const rewriteLockKey int64 = 7265471133002
 // names every failed one, and none of them is marked, so run stays refused for it. An instance the configuration does
 // not name is never rewritten under settings guessed from this file: its line says whether it owes its rewrite and, if
 // so, the one command that rewrites it under settings the operator names (cfg.Flags.Rewrite, which then rewrites that
-// instance alone).
+// instance alone). An instance of Admin > Instances is rewritten as a file's is where its own Settings state its
+// query_text; one that takes its collector's file's is left with that command, since this file may be another's
+// (pageInstances).
 func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.Config) error {
 	pc, err := pgdsn.Parse(dsn, "the repository dsn")
 	if err != nil {
@@ -104,6 +106,11 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 	for _, in := range cfg.Instances {
 		named[in.Name] = in
 	}
+	page, err := pageInstances(ctx, conn, cfg)
+	if err != nil {
+		// each is then left as an instance no file names; the collector keeps one that owes a rewrite out by itself
+		_, _ = fmt.Fprintf(out, "the instances of Admin > Instances were not read, so none of them is rewritten: %v\n", err)
+	}
 	only := cfg.Flags.Rewrite
 	if only.Name != "" {
 		if !validRewrite(only) {
@@ -126,6 +133,11 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			}
 			in, ok, found = only, true, true
 		}
+		if !ok {
+			if p, held := page[s.name]; held && (p.own || s.qt != nil && s.ms != nil && repo.TextSettingsOf(p.in) == (repo.TextSettings{Name: s.name, QueryText: *s.qt, MaskSettings: *s.ms})) {
+				in, ok = p.in, true
+			}
+		}
 		if !s.dfDone && (s.pwDone || !ok) {
 			// for one no file names too, and one with no record (first seen after v0.3.2's upgrade: its record waits for its
 			// collector's next start): the pass needs none of its settings, and a second one changes nothing
@@ -142,7 +154,13 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			}
 		}
 		if !ok {
+			p, held := page[s.name]
 			switch {
+			case held && s.qt != nil && s.pwDone:
+				e := repo.TextSettingsOf(p.in)
+				_, _ = fmt.Fprintf(out, "kept %s: an instance of Admin > Instances whose query_text is its collector's file's; its stored text is under query_text %s and mask_settings %s. "+
+					"If this is that file: pgvigil migrate -config <this file> -rewrite %s -query-text %s -mask-settings %s\n",
+					s.name, *s.qt, *s.ms, s.name, e.QueryText, e.MaskSettings)
 			case s.qt != nil && !s.pwDone:
 				_, _ = fmt.Fprintf(out, "not rewritten %s: not in this file, and its stored text has not had its password pass since the upgrade (run, collect and serve stay refused until it has): "+
 					"run migrate on the host whose file names it, or pgvigil migrate -config <this file> -rewrite %s -query-text %s -mask-settings %s\n",
@@ -224,6 +242,37 @@ func rewriteOne(ctx context.Context, conn *pgx.Conn, id int, in config.Instance)
 	}
 	_, err = conn.Exec(ctx, markSQL, id, in.QueryText, in.MaskSettings)
 	return w, err
+}
+
+// pageInstance is an enabled instance of Admin > Instances as a collector with this file would collect it. own says its own
+// Settings state its query_text; otherwise its collector's file gives it, and this file may be another's.
+type pageInstance struct {
+	in  config.Instance
+	own bool
+}
+
+// pageInstances reads the page's instances with the settings run gives them (config.Merge).
+func pageInstances(ctx context.Context, conn *pgx.Conn, cfg *config.Config) (map[string]pageInstance, error) {
+	rows, err := conn.Query(ctx, config.InventorySQL)
+	if err != nil {
+		return nil, err
+	}
+	list, _, err := config.ScanInventory(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	own := map[string]bool{}
+	for _, p := range list {
+		ps, err := config.ParsePageSettings(p.SettingsRaw)
+		own[p.Name] = err == nil && ps.QueryText != ""
+	}
+	out := map[string]pageInstance{}
+	all, _ := config.Merge(nil, list, cfg.QueryText, cfg.MSSQLCounters)
+	for _, in := range all {
+		out[in.Name] = pageInstance{in: in, own: own[in.Name]}
+	}
+	return out, nil
 }
 
 // validRewrite is -rewrite's settings: both stated and each one of its values.

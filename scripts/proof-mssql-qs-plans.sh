@@ -541,7 +541,10 @@ DURQ=$(req pgvc-dur); stopbg
 bg cpu 60 "SELECT COUNT_BIG(*) FROM dbo.t a CROSS JOIN dbo.t b CROSS JOIN (SELECT TOP 8 1 x FROM dbo.t) c WHERE a.pad <> b.pad OR a.a > b.a OPTION (MAXDOP 1) /* pgvc-cpu */"
 waitreq pgvc-cpu >/dev/null; sleep 3; echo "cpu|$(req pgvc-cpu)" >>"$TMPD/cases.txt"; col rpon mssql_running_plans; stopbg
 # C1 count: two sessions on one plan, blocked 3 s
-hold 6 100; bg cnt1 100 "$(victim cnt 6) /* pgvc-cnt */"; bg cnt2 100 "$(victim cnt 6) /* pgvc-cnt */"; waitreq pgvc-cnt >/dev/null
+hold 6 100; bg cnt1 100 "$(victim cnt 6) /* pgvc-cnt */"; waitreq pgvc-cnt >/dev/null
+# the second starts once the first runs, so it takes the first's cached plan: two started together can each compile their
+# own, two plan handles, and the collector counts requests by handle
+bg cnt2 100 "$(victim cnt 6) /* pgvc-cnt */"
 # both sessions' requests must have started before the 3 s count: under a loaded box the second sqlcmd login can start
 # its request seconds after the first, and 'collect -once' then sees one session on the plan (j15h 11-15: 'DIFF C1 count')
 waitn pgvc-cnt 2 || fail "C1 count: the second session's request never started"; sleep 3
