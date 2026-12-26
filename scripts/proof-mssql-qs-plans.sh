@@ -894,6 +894,9 @@ export PGV_Q_MON2="sqlserver://$MON:$(urlq "$MON_PW")@127.0.0.1:$PORT2?database=
 printf '  - name: f2\n    engine: sqlserver\n    dsn: env:PGV_Q_MON2\n    query_text: full\n' >> "$TMPD/m.yaml"
 col sqlfull mssql_plancache; col f2 mssql_instance mssql_plancache
 STF="SELECT COUNT(*) FROM dbo.t t1 JOIN dbo.t t2 ON t2.id = t1.id WHERE t1.a > 4990 AND t1.pad <> 'pgvf_marker%_x';"
+# a run reads the text of 200 statements, the most CPU first, and each 'collect -once' starts from the top: the statements
+# of the parts before leave the cache, so this cheap one is among them
+sqok "F: the cache emptied" "DBCC FREEPROCCACHE WITH NO_INFOMSGS;"
 sqok "F: three runs" "$STF $STF $STF" pgvqs; STL="SELECT $(printf 't1.a AS c, %.0s' {1..50})t1.id AS pgvf_tail_col FROM dbo.t t1 JOIN dbo.t t2 ON t2.id = t1.id WHERE t1.a > 4995 AND t2.pad <> 'pgvf_long_x';"; sqok "F7: the long statement, three runs" "$STL $STL $STL" pgvqs; sqok "F: two runs under Query Store" "$STF $STF EXEC sys.sp_query_store_flush_db;" pgvqs2
 sq2 "$STF $STF $STF $STF $STF" pgvqs >/dev/null || fail "F: five runs on f2"
 col sqlfull mssql_plancache mssql_querystore; col f2 mssql_plancache
