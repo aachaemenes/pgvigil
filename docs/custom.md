@@ -12,8 +12,9 @@ report** (every check of the fleet, the worst first).
 
 A check runs as the instance's own monitoring login (the `dsn` of the instance: the `pg_monitor` login) on the
 collector's connection, which is read only (`default_transaction_read_only = on`) with a 30 s
-statement timeout and a 2 s lock timeout. Each check runs inside its own `BEGIN TRANSACTION READ ONLY` that is always
-rolled back:
+statement timeout and a 2 s lock timeout, and starts with `standard_conforming_strings = on` whatever the role or the
+database sets, so a backslash in a check's plain literal is one character (write `E'...'` for an escape). Each check
+runs inside its own `BEGIN TRANSACTION READ ONLY` that is always rolled back:
 
 - a write to a table (`INSERT`, `UPDATE`, `DELETE`, a function that writes to a table), DDL, `nextval` and whatever
   else PostgreSQL refuses in a read-only transaction fails with "cannot execute ... in a read-only transaction"; the

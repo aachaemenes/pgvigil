@@ -648,7 +648,7 @@ func (m *masker) learnSecret(val string) {
 }
 
 var (
-	dsnPassKeys  = map[string]bool{"password": true, "pwd": true, "passwd": true, "sslpassword": true, "access token": true, "accesstoken": true}
+	dsnPassKeys  = map[string]bool{"password": true, "pwd": true, "passwd": true, "sslpassword": true, "scram_client_key": true, "scram_server_key": true, "oauth_client_secret": true, "access token": true, "accesstoken": true}
 	dsnIdentKeys = map[string]bool{"host": true, "hostaddr": true, "server": true, "data source": true, "addr": true, "address": true,
 		"network address": true, "user": true, "user id": true, "uid": true, "username": true, "dbname": true, "database": true,
 		"initial catalog": true, "passfile": true, "sslcert": true, "sslkey": true, "sslrootcert": true, "service": true}
@@ -863,8 +863,9 @@ func (m *masker) swaps() ([]swap, []string) {
 var (
 	reURLUser = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*://)[^/\\s@\"'`]*@")
 	reURLPath = regexp.MustCompile("(https?://[^/\\s\"'`?#]+)[/?#][^\\s\"'`]*")
-	// a credential's name may carry a prefix (PGPASSWORD, db_password, aws_secret_access_key, client_secret)
-	reCred    = regexp.MustCompile(`(?i)([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|routing[_-]?key|signature)|\bsig)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\{[^}]*\}|[^\s;&,]+)`)
+	// a credential's name may carry a prefix (PGPASSWORD, db_password, aws_secret_access_key, client_secret); its quoted
+	// value is read whole, inside a statement's own literal too (''a b'', \'a b\')
+	reCred    = regexp.MustCompile(`(?i)([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|routing[_-]?key|scram_(?:client|server)_key|signature)|\bsig)(["']?\s*[=:]\s*)("[^"]*"|''(?:[^']|'''')*''|'(?:[^'\\]|\\.)*'|\\'(?:[^'\\]|\\[^'])*\\'|\{[^}]*\}|[^\s;&,]+)`)
 	reConnKey = regexp.MustCompile(`(?i)\b(host|hostaddr|server|data source|user|user id|uid|username|dbname|database|initial catalog)(\s*=\s*)('[^']*'|[^\s;,)` + "`" + `]+)`)
 	// the quoted name a server or a driver puts after these words: user "x", database "y", role "x", host 'h:1433'
 	reQuoted = regexp.MustCompile(`(?i)\b(user|role|database|host|server|login)(\s+)("[^"\n]*"|'[^'\n]*')`)

@@ -282,7 +282,7 @@ var (
 	// statement's text: note = 'ALTER ROLE r PASSWORD ''x'''): it is read first (group 3), to its own doubled close
 	planPasswordRE    = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(?:(E''(?:[^'\\]|''''|\\+(?:''|[^']))+''|''(?:[^']|'''')+'')|'(?:[^']|'')*'|E'(?:[^'\\]|''|\\(?s:.))*'|\$[0-9]+)`)
 	planPasswordCutRE = regexp.MustCompile(`(?i)((PASSWORD|IDENTIFIED\s+BY)\s+)(?:(E''(?:[^'\\]|''''|\\+(?:''|[^']))+(?:''|\z)|''(?:[^']|'''')+(?:''|\z))|E'(?:[^'\\]|''|\\(?s:.))*(?:'|\z)|'(?:[^']|'')*(?:'|\z)|\$[0-9]+)`)
-	planConnRE        = regexp.MustCompile(`(?i)(password|passfile|sslkey|sslpassword|pwd)=(?:[^\s'"]|''|"")+`)
+	planConnRE        = regexp.MustCompile(`(?i)(` + pwPairNames + `)=(?:[^\s'"]|''|"")+`)
 )
 
 // maskText applies maskSQL's rules to text the collector reads (a log's, a check's cell), in maskSQL's order
@@ -309,7 +309,7 @@ func maskPasswordRules(s string) string {
 	s = maskURLHostRE.ReplaceAllString(s, "${1}<masked>")
 	s = maskURLTailRE.ReplaceAllString(s, "${1}<masked>")
 	s = maskURLUserRE.ReplaceAllString(s, "${1}<masked>")
-	s = maskTSQLRE.ReplaceAllString(s, "${1}${2}${3}${4}<masked>")
+	s = maskTSQLRE.ReplaceAllString(s, "${1}${2}${3}${4}${5}<masked>")
 	s = maskCmdLineRE.ReplaceAllString(s, "${1}<masked>")
 	s = pwKeyBlockRegexp.ReplaceAllString(s, "${1}<masked>${2}")
 	s = pwKeyBlockOpenRegexp.ReplaceAllString(s, "${1}<masked>")

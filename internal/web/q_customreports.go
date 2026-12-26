@@ -1045,7 +1045,7 @@ func (s *Server) CustomReportWrite(w http.ResponseWriter, r *http.Request) {
 	var out []byte
 	if err := s.actions.audit.QueryRow(wctx, `SELECT pgvigil.import_custom_report($1, $2::jsonb)::text`, time.Now(), string(b)).Scan(&out); err != nil {
 		s.log.Error("custom report: not written", "op", in.Op, "user", user, "err", err)
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("not written: %v", err))
+		writeErr(w, http.StatusInternalServerError, errors.New("not written: the audit login's write failed (the cause is in serve's log)"))
 		return
 	}
 	var res struct {
@@ -1147,11 +1147,14 @@ func (s *Server) loadReport(ctx context.Context, id int64) (*reportDef, error) {
 	return &d, nil
 }
 
-// mayAudit says whether the audit login may write a run's row (0106 migrated, the grant there).
+// mayAudit says whether the audit login may write a run's row (0106 migrated, the grant there). Its words reach every
+// signed-in user of the pages that run something, so a failed read answers in fixed words: the driver's error names the
+// audit login, the repository's database, its address and its host, and goes to serve's log alone.
 func (s *Server) mayAudit(ctx context.Context) error {
 	var may bool
 	if err := s.actions.audit.QueryRow(ctx, `SELECT coalesce(has_function_privilege(to_regprocedure('pgvigil.import_custom_report_run(timestamptz, jsonb)'), 'EXECUTE'), false)`).Scan(&may); err != nil {
-		return fmt.Errorf("the run's audit cannot be written (%v): nothing was run", err)
+		s.log.Warn("the audit login's read for a run's audit failed", "err", err)
+		return errors.New("the run's audit cannot be written: the audit login's read failed (the cause is in serve's log); nothing was run")
 	}
 	if !may {
 		return errors.New("the run's audit cannot be written: the repository has no pgvigil.import_custom_report_run the audit login may call (run 'pgvigil migrate': 0106); nothing was run")
@@ -1166,15 +1169,20 @@ const (
 )
 
 // auditRun writes one run's row; the run's rows are withheld when it fails. ctx bounds it: the caller's audit budget,
-// never the run's own context (it may be spent).
+// never the run's own context (it may be spent). Every caller puts its error into its answer, so a failed write answers
+// in fixed words, and its cause goes to serve's log alone (mayAudit's rule).
 func (s *Server) auditRun(ctx context.Context, row map[string]any) error {
 	maskAudit(row) // CQ-LIVEMASK: its detail and statement masked before the write (the run log shows them)
 	b, err := json.Marshal(row)
-	if err != nil {
-		return err
+	if err == nil {
+		var id int64
+		err = s.actions.audit.QueryRow(ctx, `SELECT pgvigil.import_custom_report_run($1, $2::jsonb)`, time.Now(), string(b)).Scan(&id)
 	}
-	var id int64
-	return s.actions.audit.QueryRow(ctx, `SELECT pgvigil.import_custom_report_run($1, $2::jsonb)`, time.Now(), string(b)).Scan(&id)
+	if err != nil {
+		s.log.Warn("a run's audit row was not written", "op", row["op"], "err", err)
+		return errors.New("the audit login's write failed (the cause is in serve's log)")
+	}
+	return nil
 }
 
 // refuseRun answers a run refused before anything was sent (a parameter value, the target, a parameter that writes),
@@ -1217,7 +1225,8 @@ func (s *Server) CustomReportRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("no report %d", in.ReportID))
 		return
 	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		s.log.Warn("custom report: its definition was not read", "report", in.ReportID, "err", err)
+		writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 		return
 	}
 	refuse := func(err error) {
@@ -1253,7 +1262,8 @@ func (s *Server) CustomReportRun(w http.ResponseWriter, r *http.Request) {
 	ds := s.doorsNow() // one door set for every target of the run (an inactive instance's words come from it too)
 	trows, err := s.pool.Query(ctx, sqlRunTargets, in.Target, in.InstanceID, in.Tag)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		s.log.Warn("custom report: its targets were not read", "report", in.ReportID, "err", err)
+		writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 		return
 	}
 	targets, err := pgx.CollectRows(trows, func(row pgx.CollectableRow) (runTarget, error) {
@@ -1261,7 +1271,8 @@ func (s *Server) CustomReportRun(w http.ResponseWriter, r *http.Request) {
 		return t, row.Scan(&t.id, &t.name, &t.engine)
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		s.log.Warn("custom report: its targets were not read", "report", in.ReportID, "err", err)
+		writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 		return
 	}
 	var runs []instanceRun
@@ -1271,7 +1282,8 @@ func (s *Server) CustomReportRun(w http.ResponseWriter, r *http.Request) {
 		gone, ok, err := s.inactiveTarget(ctx, ds, d, in)
 		switch {
 		case err != nil:
-			writeErr(w, http.StatusInternalServerError, err)
+			s.log.Warn("custom report: its target was not read", "report", in.ReportID, "err", err)
+			writeErr(w, http.StatusInternalServerError, s.ownErr(err))
 			return
 		case !ok:
 			refuse(errors.New("the target names no active instance"))

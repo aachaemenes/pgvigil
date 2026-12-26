@@ -81,7 +81,7 @@ func maskSQLBound(expr string, bound int) string {
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwURLHostTailRE) + `, ` + sqlLit(`\1<masked>`) + `, 'i')`
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwURLTailRE) + `, ` + sqlLit(`\1<masked>`) + `, 'i')`
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwURLUserTailRE) + `, ` + sqlLit(`\1<masked>`) + `, 'i')`
-	e = `regexp_replace(` + e + `, ` + sqlLit(pwTSQLRE) + `, ` + sqlLit(`\1\2\3\4<masked>`) + `, 'i')`
+	e = `regexp_replace(` + e + `, ` + sqlLit(pwTSQLRE) + `, ` + sqlLit(`\1\2\3\4\5<masked>`) + `, 'i')`
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwCmdLineRE) + `, ` + sqlLit(`\1<masked>`) + `, 'i')`
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwKeyBlockRE) + `, ` + sqlLit(`\1<masked>\2`) + `, 'g')`
 	e = `regexp_replace(` + e + `, ` + sqlLit(pwKeyBlockOpenRE) + `, ` + sqlLit(`\1<masked>`) + `)`
@@ -131,7 +131,8 @@ const (
 )
 
 // pwWordRE is the word before a value: PASSWORD, the option name "password" in double quotes (a user mapping's or a
-// server's OPTIONS; the patterns read every case, the server's folded and its kept one alike), or IDENTIFIED BY.
+// server's OPTIONS; the patterns read every case, the server's folded and its kept one alike), or IDENTIFIED BY. The
+// token read finds these words alone; libpq's other secrets named as such an option are pwOptionKeyRE's.
 const pwWordRE = `(PASSWORD|` + pwQuotedNameRE + `|IDENTIFIED[ \t\n\r\f\v]+BY)`
 
 // pwContinueRE is what scan.l reads between two pieces of one literal (its quotecontinue, whitespace_with_newline:
@@ -169,7 +170,13 @@ const pwCommentRE = `((PASSWORD|` + pwQuotedNameRE + `|U&"PASSWORD"` + pwSepRE +
 // pwPairWordsRE is the names of a connection pair that hold a password or a secret's path: the pair the mask reads
 // (pwPairRE) opens with it, and a role's or a database's entry under mask_settings on is masked whole when one of them
 // stands before its '=' (roleEntryPassword).
-const pwPairWordsRE = `(password|passfile|sslkey|sslpassword|pwd)`
+//
+// scram_client_key and scram_server_key are libpq's from PostgreSQL 18: the keys a role signs in with in place of its
+// password. oauth_client_secret is its OAuth client's.
+const pwPairWordsRE = `(` + pwPairNames + `)`
+
+// pwPairNames is that list, for the patterns that read a pair to its blank alone.
+const pwPairNames = `password|passfile|sslkey|sslpassword|pwd|scram_client_key|scram_server_key|oauth_client_secret`
 
 // pwPairRE is a connection pair as libpq reads it (fe-connect.c's conninfo_parse, REL_18_STABLE L6285 on: the name
 // ends at '=' or white space, blanks around '=' are skipped, a value in '...' takes a backslash as an escape and ends
@@ -322,12 +329,23 @@ const pwBareToQuote = `(?:[^ \t\n\r\f\v'\\]|\\(?:.|\n))*`
 // words lose the text's rest. A text that holds none of the words
 // is not touched. Each word is one the password pass picks (pwPickWords). The calls that take a key or a password
 // (pwKeyCallRE) are its fourth form, cut the same way, the boundary before the name kept with it; DECRYPTBYCERT and the
-// other certificate and key calls stand in both, so they are cut with no literal in them too.
+// other certificate and key calls stand in both, so they are cut with no literal in them too. Its fifth form is no
+// T-SQL: libpq's other secrets named as an option (pwOptionKeyRE), here so the mask compiles no pattern more.
 const pwTSQLRE = `(?:(SECRET)` + pwSepRE + `=|(sp_addlogin|sp_password|sp_addlinkedsrvlogin|sp_addapprole|sp_setapprole|` +
 	`sp_approlepassword|ENCRYPTBYPASSPHRASE|DECRYPTBYPASSPHRASE|DECRYPTBYCERT|PWDCOMPARE|DECRYPTBYASYMKEY|DECRYPTBYKEYAUTOASYMKEY|` +
 	`DECRYPTBYKEYAUTOCERT|SIGNBYASYMKEY|SIGNBYCERT|PWDENCRYPT|CERTPRIVATEKEY|sp_change_users_login|sp_control_dbmasterkey_password|` +
 	`sp_xp_cmdshell_proxy_account|OPENDATASOURCE)|(OPENROWSET)` + pwSepRE + `\((?:[^;)']|'[^';]*')*(?:'[^']*)?;|` +
-	pwKeyCallRE + `)(?:.|\n)*$`
+	pwKeyCallRE + `|` + pwOptionKeyRE + `)(?:.|\n)*$`
+
+// pwOptionKeyRE is one of libpq's secrets other than a password named as an option, with no '=': a user mapping's or a
+// server's OPTIONS (scram_client_key '...'), which postgres_fdw and dblink_fdw take from PostgreSQL 18. The name, the
+// double quote that closes it where it is quoted (escaped or doubled where the statement stands inside another text),
+// then what opens a value - a quote with or without its E, U& or N, a dollar quote, a comment, the UESCAPE of a U&
+// name - and the text is cut from there to its end. The cost: a text that names one of the three right before a quote
+// (keyword = 'scram_client_key') loses its rest. A pair's value is masked before this (pwPairRE), and its mark opens no
+// value, so a pair keeps the text after it.
+const pwOptionKeyRE = `((?:scram_client_key|scram_server_key|oauth_client_secret)(?:\\?")*)` + pwSepRE +
+	`(?:(?:E|U&|N)?\\?'|\$|/\*|--|UESCAPE)`
 
 // pwCmdLineRE is a password on a SQL Server client tool's command line: sqlcmd, bcp or osql (each takes its password
 // as -P; osql's /P too), then the text up to its first switch - a '-' or a '/' and a P, after a blank or a quote - kept

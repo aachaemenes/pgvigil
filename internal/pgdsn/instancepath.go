@@ -21,6 +21,16 @@ const readPathSQL = `SELECT pg_catalog.current_setting('search_path')`
 // pinLocalSQL sets the path for the rest of the transaction alone.
 const pinLocalSQL = `SELECT pg_catalog.set_config('search_path', $1, true)`
 
+// StandardStrings sends standard_conforming_strings on in the startup packet, so a statement's plain literals are read as
+// written - a backslash one character of a pattern - whatever a role, a database or the server sets. PgBouncer keeps this
+// parameter per client, where it would keep no SET in transaction pooling. From PostgreSQL 19 it is always on.
+func StandardStrings(cfg *pgx.ConnConfig) {
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	cfg.RuntimeParams["standard_conforming_strings"] = "on"
+}
+
 // ConnectInstance opens a connection to a monitored server for pgvigil's own reads. It sends InstancePath in the
 // startup packet, over any search_path the string names: the server sets a startup parameter at the client's level,
 // above the database's and the role's settings, and the packet's own key after an options switch, so it wins over
@@ -33,7 +43,10 @@ const pinLocalSQL = `SELECT pg_catalog.set_config('search_path', $1, true)`
 // 08P01 at the connect is a failed connect (protocolViolation). loggedIn, when given, is called once
 // the login has answered and before the read-back: a caller that times its connect stops its timer there, so the
 // connect's time is the login's and the read-back, a query, is not in it.
+//
+// It sends standard_conforming_strings on too (StandardStrings).
 func ConnectInstance(ctx context.Context, cfg *pgx.ConnConfig, loggedIn ...func()) (*pgx.Conn, error) {
+	StandardStrings(cfg)
 	cfg.RuntimeParams["search_path"] = InstancePath
 	conn, err := Connect(ctx, cfg)
 	if err != nil {

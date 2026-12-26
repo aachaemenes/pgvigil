@@ -25,15 +25,16 @@ type Writer struct {
 // repository connection, serve's read pool, serve's audit pool; v0.3.2's carry 0062), forced over the DSN by each; this release's own names differ, so
 // a session of an old name in the repository's database is an older release's.
 const (
-	ownRepoName = "pgvigil-repo 0764"
+	ownRepoName = "pgvigil-repo 0765"
 	// ServeName is serve's read pool, ServeAuditName its action door's audit pool, which writes plans and the actions log
-	ServeName      = "pgvigil-serve 0764"
-	ServeAuditName = "pgvigil-serve-audit 0764"
+	ServeName      = "pgvigil-serve 0765"
+	ServeAuditName = "pgvigil-serve-audit 0765"
 )
 
 var oldNames = []string{"pgvigil-repo", "pgvigil-serve", "pgvigil-serve-audit",
 	"pgvigil-repo 0062", "pgvigil-serve 0062", "pgvigil-serve-audit 0062", // v0.3.2
-	"pgvigil-repo 0062t", "pgvigil-serve 0062t", "pgvigil-serve-audit 0062t"} // v0.3.3
+	"pgvigil-repo 0062t", "pgvigil-serve 0062t", "pgvigil-serve-audit 0062t", // v0.3.3
+	"pgvigil-repo 0764", "pgvigil-serve 0764", "pgvigil-serve-audit 0764"} // a build of main before v0.4.0
 
 // olderWriterWords are in every refusal of a writer older than the repository (0062: ensure_instance, import_plans,
 // import_actions_log).

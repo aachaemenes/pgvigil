@@ -42,12 +42,12 @@ func storeReady(ctx context.Context, r *repo.Repo, ins []config.Instance) error 
 }
 
 // serveOwedSQL lists the stored instances whose rewrite since the upgrade is owed: no settings row, first seen before
-// v0.3.2's file was applied, or a row that says the password pass has not finished, or one that says normalized beside a
-// text-format plan, which normalized does not keep (migrate removes it). serve reads it with its own login (SELECT on the
+// v0.3.2's file was applied, or a row that says the password pass or the one for libpq's SCRAM keys (0765) has not
+// finished, or one that says normalized beside a text-format plan, which normalized does not keep (migrate removes it). serve reads it with its own login (SELECT on the
 // pgvigil tables).
 const serveOwedSQL = `
 SELECT i.name FROM pgvigil.instances i
- WHERE EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = i.instance_id AND NOT s.passwords_masked)
+ WHERE EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = i.instance_id AND NOT (s.passwords_masked AND s.secret_keys_masked))
     OR (NOT EXISTS (SELECT 1 FROM pgvigil.instance_text_settings s WHERE s.instance_id = i.instance_id)
         AND i.first_seen <= coalesce((SELECT v.applied_at FROM pgvigil.schema_version v WHERE v.version = '0062_rewrite_stored_text.sql'),
                                      '-infinity'))

@@ -12,7 +12,7 @@ to, it reads one row per object:
 | index                       | `pg_get_indexdef`, marked `(INVALID)` when invalid                                     |
 | constraint                  | `pg_get_constraintdef`, marked `NOT VALID` when not validated                          |
 | trigger                     | `pg_get_triggerdef`, marked when disabled, replica or always                           |
-| function, procedure         | the kind, its arguments with their names and defaults, result, language, volatility, strictness, `security definer`, leakproof, parallel safety, cost and rows, its `SET` settings, and `body sha256:<16 hex>` of its source; where the instance's `query_text` is `full` (the default) the source's text follows it, masked (since A26: the history shows what changed) - except a body that names a password or a secret (the DDL log's own test: `password`, `secret`, `pwd`, a `user:password@` address, `CREATE` / `ALTER SERVER`, `USER MAPPING`, `SUBSCRIPTION`), kept as its hash with the words "body text not kept", and a database whose bodies fell back to hashes (over 160 MB); a PostgreSQL 14+ SQL-standard body (`BEGIN ATOMIC ... END`, `RETURN expr`) is read with `pg_get_function_sqlbody`, the server's decompiled text (see SQL-standard bodies below) |
+| function, procedure         | the kind, its arguments with their names and defaults, result, language, volatility, strictness, `security definer`, leakproof, parallel safety, cost and rows, its `SET` settings, and `body sha256:<16 hex>` of its source; where the instance's `query_text` is `full` (the default) the source's text follows it, masked (since A26: the history shows what changed) - except a body that names a password or a secret (the DDL log's own test: `password`, `secret`, `pwd`, `scram_client_key`, `scram_server_key`, a `user:password@` address, `CREATE` / `ALTER SERVER`, `USER MAPPING`, `SUBSCRIPTION`), kept as its hash with the words "body text not kept", and a database whose bodies fell back to hashes (over 160 MB); a PostgreSQL 14+ SQL-standard body (`BEGIN ATOMIC ... END`, `RETURN expr`) is read with `pg_get_function_sqlbody`, the server's decompiled text (see SQL-standard bodies below) |
 | view, materialized view     | `pg_get_viewdef`                                                                       |
 | sequence                    | the type, start, increment, min, max, cache, cycle, and the column that owns it (an owned sequence belongs to that table) |
 
@@ -123,7 +123,7 @@ each database that should be covered:
   at most a second, then runs and is not logged.
   A statement that may carry a password is not kept: the rows of `CREATE` and `ALTER` of a `SERVER`, `USER MAPPING`
   or `SUBSCRIPTION`, and every row whose query text names a word of the password mask (`PASSWORD` in any case or with
-  a look-alike letter, `IDENTIFIED`, `passfile`, `sslkey` (a look-alike `k` too), `pwd`, or any URL's `://`), names
+  a look-alike letter, `IDENTIFIED`, `passfile`, `sslkey` (a look-alike `k` too), `scram_client_key`, `scram_server_key`, `pwd`, or any URL's `://`), names
   `secret`, holds such a `CREATE` or `ALTER` (the other statements of a batch carry the same text), or sets a setting
   whose name holds `pass`, `pwd`, `secret`, `token`, `key` or `command` (`SET app.api_token = ...`, `ALTER SYSTEM SET
   archive_command`, `set_config`; a `PRIMARY KEY` sets none), are stored as

@@ -161,13 +161,14 @@ func maskTree(v any) any {
 }
 
 // pgagentCodeSQL is a pgAgent step's code in SQL: an SQL step's through the password mask, a batch step's through the
-// two rules that end where the value ends (a password in a literal of its own, a connection pair up to its blank). A
+// two rules that end where the value ends (a password in a literal of its own, a connection pair up to its closing quote
+// or, unquoted, its blank: of the pair's forms the server takes the longest). A
 // batch step is a script of lines, and the mask's command line rule cuts a text from sqlcmd's -P to its end;
 // MaskJobText reads the switch's own value after it.
 func pgagentCodeSQL(kind, code string) string {
 	return `CASE WHEN ` + kind + ` = 'b' THEN regexp_replace(regexp_replace(` + code +
 		`, ` + sqlLit(`((PASSWORD|IDENTIFIED\s+BY)\s+)('(?:[^']|'')*'|E'(?:[^']|'')*'|\$[0-9]+)`) + `, ` + sqlLit(`\1'<masked>'`) + `, 'gi')` +
-		`, ` + sqlLit(`(password|passfile|sslkey|sslpassword|pwd)=\S+`) + `, ` + sqlLit(`\1=<masked>`) + `, 'gi')` +
+		`, ` + sqlLit(`(`+pwPairNames+`)=(''[^']*''|'(?:[^'\\]|\\.)*'|"[^"]*"|\S+)`) + `, ` + sqlLit(`\1=<masked>`) + `, 'gi')` +
 		` ELSE ` + jobTextSQL(code) + ` END`
 }
 

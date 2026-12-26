@@ -169,7 +169,7 @@ from where it stands - inside another string or not, comments and bracketed name
 never hides the text after it, and a value the text never closes (a step's command cut by the read, a run's output cut
 by msdb) is masked to the end of the text. Only these names: a parameter that names a key or a certificate
 (`@ServerCertificate`, `@KeyColumns`, `KEYSIZE`) stays readable. Also a `key = value` whose key holds password, passwd,
-pwd or secret (connection strings, libpq keywords; quoted or not, spaces or not); the `user:password@` of a URI;
+pwd or secret, or is libpq's `scram_client_key` or `scram_server_key` (connection strings, libpq keywords; quoted or not, spaces or not); the `user:password@` of a URI;
 `-Password`, `-pw`, `-pwd`, and `-P` on a line naming bcp, sqlcmd, osql or isql (a PowerShell `-Path` stays readable; the
 line is the logical one - a line ending in cmd's `^`, PowerShell's backtick or a shell's `\` goes on - and the tool may
 be named through a variable: `$sqlcmd`, `${sqlcmd}`, `%SQLCMD%`);
@@ -182,7 +182,7 @@ and `USER`: `'...'`, `E'...'`, `U&'...'`, `$$...$$` or `$tag$...$tag$`, each sto
 `format()` placeholder and a `$1` parameter stay readable; a comment may stand before the value; inside another string
 the value's quotes doubled, or `\'...\'` inside an escape string, while a quote right after the word that closes the
 string around it is never read as a value: `EXECUTE 'ALTER ROLE r PASSWORD ' || quote_literal(v)` stays as written)
-and a user mapping's `password` and `sslpassword` options (`OPTIONS (password '...')`, `OPTIONS (SET password '...')`,
+and a user mapping's `password`, `sslpassword`, `scram_client_key`, `scram_server_key` and `oauth_client_secret` options (`OPTIONS (password '...')`, `OPTIONS (SET password '...')`,
 the option's name quoted or not). A SQL Server job's description is masked the same way (a pgAgent job's already was,
 with its whole definition). pg_cron's commands and messages and a pgAgent SQL step's code, connection string and output
 take PostgreSQL's statement mask at the server first (README, *Credentials inside collected text*), so where it cannot

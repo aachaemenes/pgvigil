@@ -30,7 +30,8 @@ const storedInstancesSQL = `
 SELECT i.instance_id, i.name,
        i.first_seen <= coalesce((SELECT v.applied_at FROM pgvigil.schema_version v WHERE v.version = '0062_rewrite_stored_text.sql'),
                                 '-infinity') AS before_upgrade,
-       s.query_text, s.mask_settings, coalesce(s.passwords_masked, false), coalesce(s.definitions_masked, false)
+       s.query_text, s.mask_settings, coalesce(s.passwords_masked, false), coalesce(s.definitions_masked, false),
+       coalesce(s.secret_keys_masked, false)
   FROM pgvigil.instances i LEFT JOIN pgvigil.instance_text_settings s ON s.instance_id = i.instance_id
  ORDER BY i.name`
 
@@ -39,12 +40,12 @@ SELECT i.instance_id, i.name,
 // that keeps it (a query_text change alone) keeps since, so the role history's time rule (collect's roleHistoryMark)
 // still reads a line written under on after that time as the collector's own form.
 const markSQL = `
-INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, since, set_by, passwords_masked, definitions_masked)
-VALUES ($1, $2, $3, now(), 'migrate', true, true)
+INSERT INTO pgvigil.instance_text_settings (instance_id, query_text, mask_settings, since, set_by, passwords_masked, definitions_masked, secret_keys_masked)
+VALUES ($1, $2, $3, now(), 'migrate', true, true, true)
 ON CONFLICT (instance_id) DO UPDATE SET query_text = EXCLUDED.query_text, mask_settings = EXCLUDED.mask_settings,
        since = CASE WHEN instance_text_settings.mask_settings = EXCLUDED.mask_settings THEN instance_text_settings.since
                     ELSE EXCLUDED.since END,
-       set_by = EXCLUDED.set_by, passwords_masked = true, definitions_masked = true`
+       set_by = EXCLUDED.set_by, passwords_masked = true, definitions_masked = true, secret_keys_masked = true`
 
 // rewriteLockKey is the advisory lock that serialises the rewrites of migrates on several hosts: two that ran at once
 // would each see the other's samples still pointing at a shared activity text, and neither would remove it.
@@ -84,6 +85,7 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 		qt, ms *string
 		pwDone bool // the record says the password pass has finished
 		dfDone bool // and that the definitions' own pass has (0764)
+		kyDone bool // and that the pass has read libpq's SCRAM keys (0765)
 	}
 	rows, err := conn.Query(ctx, storedInstancesSQL)
 	if err != nil {
@@ -92,7 +94,7 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 	var all []stored
 	for rows.Next() {
 		var s stored
-		if err := rows.Scan(&s.id, &s.name, &s.before, &s.qt, &s.ms, &s.pwDone, &s.dfDone); err != nil {
+		if err := rows.Scan(&s.id, &s.name, &s.before, &s.qt, &s.ms, &s.pwDone, &s.dfDone, &s.kyDone); err != nil {
 			rows.Close()
 			return err
 		}
@@ -148,6 +150,15 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			}
 			_, _ = fmt.Fprintf(out, "definitions %s: %d rows masked; %s\n", s.name, n, st)
 			if err != nil {
+				failed = append(failed, s.name)
+				_, _ = fmt.Fprintf(out, "not rewritten %s: %v\n", s.name, err)
+				continue
+			}
+		}
+		if !s.kyDone && (s.pwDone || !ok) {
+			// the same for every instance: the texts that name one of libpq's secrets, once more by this release's words. One the
+			// file names with no finished password pass has that whole pass below
+			if err := secretKeysPass(ctx, conn, out, s.id, s.name); err != nil {
 				failed = append(failed, s.name)
 				_, _ = fmt.Fprintf(out, "not rewritten %s: %v\n", s.name, err)
 				continue
@@ -230,6 +241,22 @@ func rewriteStored(ctx context.Context, out io.Writer, dsn string, cfg *config.C
 			strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// secretKeysPass is the pass for libpq's SCRAM keys and its OAuth client's secret over an instance whose password pass an
+// earlier release made (collect.SecretKeysPass), and the record of it (0765), last. An instance with no record keeps
+// none: a second pass changes nothing.
+func secretKeysPass(ctx context.Context, conn *pgx.Conn, out io.Writer, id int, name string) error {
+	var st collect.RangeStats
+	pw, err := collect.SecretKeysPass(ctx, conn, id, &st)
+	if err == nil {
+		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return repo.RemaskCronText(ctx, tx, id) })
+	}
+	if err == nil {
+		_, err = conn.Exec(ctx, `UPDATE pgvigil.instance_text_settings SET secret_keys_masked = true WHERE instance_id = $1`, id)
+	}
+	_, _ = fmt.Fprintf(out, "secret keys %s: %d rows masked; %s\n", name, pw.Total(), st)
+	return err
 }
 
 // rewriteOne rewrites one instance, its large places in ranges each committed alone (collect.RewriteStored), and then

@@ -59,13 +59,15 @@ func Connect(ctx context.Context, dsn string, sec *secrets.Ref, datname, app str
 // the schema's owner (MEMBER, so a NOINHERIT member too: SET ROLE / set_config('role', ...) reaches the owner and every
 // table), a member of pg_read_all_data (it reads ui_users; the planner folds table_to_xml), and a direct read of the
 // UI's hashes (SELECT on ui_users, EXECUTE on a ui_* function). Every pgvigil object through the catalogs: a login
-// without USAGE on the schema answers, never errors. serve's pgRefusal and EXPLAIN ANALYZE's check select them.
+// without USAGE on the schema answers, never errors. serve's pgRefusal and EXPLAIN ANALYZE's check select them. The
+// pattern is an E'...' literal: Connect leaves standard_conforming_strings as the login has it, since the statement it
+// plans is the application's, and the pattern reads the same either way.
 const RepoSecretsCols = `coalesce((SELECT pg_has_role(session_user, n.nspowner, 'MEMBER') FROM pg_namespace n WHERE n.nspname = 'pgvigil'), false),
        (EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgvigil') AND coalesce(pg_has_role(session_user, to_regrole('pg_read_all_data')::oid, 'MEMBER'), false)),
        coalesce((SELECT has_table_privilege(session_user, c.oid, 'SELECT') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                   WHERE n.nspname = 'pgvigil' AND c.relname = 'ui_users'), false)
          OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                     WHERE n.nspname = 'pgvigil' AND p.proname LIKE 'ui\_%' AND has_function_privilege(session_user, p.oid, 'EXECUTE'))`
+                     WHERE n.nspname = 'pgvigil' AND p.proname LIKE E'ui\\_%' AND has_function_privilege(session_user, p.oid, 'EXECUTE'))`
 
 // SuperMemberCol is one column on the SESSION user: a member of a superuser role other than itself (MEMBER, so a
 // NOINHERIT member too): SET ROLE / set_config('role', ..., true) inside the DBA's one statement reaches that role, and

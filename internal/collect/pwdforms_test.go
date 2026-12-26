@@ -473,6 +473,25 @@ func pwdForms() []pwdForm {
 		{"the pair, a named over-mask: a libpq value that opens with a double quote, read to its close", `host=h password="Pw20 lq9" dbname=d`, "",
 			`host=h password=<masked> dbname=d`},
 
+		// libpq's other secrets named as an option (pwOptionKeyRE), each cut from its name to the text's end; a pair keeps
+		// the text after its value
+		{"an option: scram_client_key", `ALTER USER MAPPING FOR u SERVER s OPTIONS (ADD scram_client_key 'Sk60a')`, "Sk60a",
+			`ALTER USER MAPPING FOR u SERVER s OPTIONS (ADD scram_client_key<masked>`},
+		{"an option: scram_server_key in double quotes, another case, an E'...' literal", `ALTER USER MAPPING FOR u SERVER s OPTIONS (SET "Scram_Server_Key" E'Sk60\'b')`, "Sk60",
+			`ALTER USER MAPPING FOR u SERVER s OPTIONS (SET "Scram_Server_Key"<masked>`},
+		{"an option: oauth_client_secret, no blank before the literal", `CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (oauth_client_secret'Sk60c')`, "Sk60c",
+			`CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (oauth_client_secret<masked>`},
+		{"an option: a dollar-quoted value", `ALTER SERVER s OPTIONS (ADD scram_client_key $k$Sk60d$k$)`, "Sk60d", `ALTER SERVER s OPTIONS (ADD scram_client_key<masked>`},
+		{"an option: a comment before the value", "ALTER SERVER s OPTIONS (ADD scram_client_key -- c\n 'Sk60e')", "Sk60e", `ALTER SERVER s OPTIONS (ADD scram_client_key<masked>`},
+		{"an option: a U& identifier with UESCAPE", `ALTER SERVER s OPTIONS (ADD U&"scram_client_key" UESCAPE '!' 'Sk60f')`, "Sk60f",
+			`ALTER SERVER s OPTIONS (ADD U&"scram_client_key"<masked>`},
+		{"an option in pg_cron's command, its quotes doubled", `SELECT cron.schedule('j', '0 0 * * *', 'ALTER SERVER s OPTIONS (ADD scram_client_key ''Sk60g'')')`, "Sk60g",
+			`SELECT cron.schedule('j', '0 0 * * *', 'ALTER SERVER s OPTIONS (ADD scram_client_key<masked>`},
+		{"an option inside an E'...' literal, its quotes escaped", `SELECT dblink_exec('c', E'ALTER SERVER s OPTIONS (ADD \"scram_client_key\" \'Sk60h\')')`, "Sk60h",
+			`SELECT dblink_exec('c', E'ALTER SERVER s OPTIONS (ADD \"scram_client_key\"<masked>`},
+		{"an option's name in a pair keeps the text after it, a guard", `host=h scram_client_key=Sk60i dbname=d`, "Sk60i", `host=h scram_client_key=<masked> dbname=d`},
+		{"an option dropped, a guard", `ALTER USER MAPPING FOR u SERVER s OPTIONS (DROP scram_client_key)`, "", `ALTER USER MAPPING FOR u SERVER s OPTIONS (DROP scram_client_key)`},
+
 		// the T-SQL forms whose password no word rule reads, each cut from its word to the text's end: SECRET =, sp_addlogin,
 		// sp_password (both passwords, in either quote, positional or named), OPENROWSET's positional form, OPENDATASOURCE
 		{"T-SQL: a credential's SECRET", `CREATE CREDENTIAL c WITH IDENTITY = 'u', SECRET = 'Sc20 x'`, "Sc20", `CREATE CREDENTIAL c WITH IDENTITY = 'u', SECRET<masked>`},
