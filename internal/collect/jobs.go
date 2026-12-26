@@ -97,6 +97,10 @@ func pgagentOutputSQL(kind, code, out string) string {
 	return `(CASE WHEN ` + out + ` IS NOT NULL AND ` + kind + ` = 's' AND ` + code + ` ~* ` + sqlLit(pwPickWordsSQL) + ` THEN '<masked>' ELSE ` + jobTextSQL(out) + ` END)`
 }
 
+// pgagentStepCodeSQL is an SQL step's code where it may set a setting (rowStepCode): the settings mask decides, in Go, and
+// the code goes no further.
+const pgagentStepCodeSQL = `CASE WHEN st.jstkind = 's' AND (strpos(lower(st.jstcode), 'set') > 0 OR strpos(lower(st.jstcode), 'u&') > 0) THEN st.jstcode END AS ` + rowStepCode
+
 const pgagentJobsSQL = `
 SELECT 'job' AS kind, 'pgagent' AS scheduler, j.jobid::bigint AS job_id, j.jobname AS job_name,
        NULL::text AS schedule, NULL::text AS command, NULL::text AS datname, NULL::text AS run_as,
@@ -187,9 +191,9 @@ SELECT 'run' AS kind, 'pgagent' AS scheduler, l.jlgjobid::bigint AS job_id, l.jl
                         WHEN 'd' THEN 'aborted' WHEN 'r' THEN 'running' ELSE l.jlgstatus END AS status,
        left(fs.jsloutput, 4000) AS return_message, fs.jstname AS failed_step, fs.jslresult AS step_result, l.jlgstart AS start_time,
        CASE WHEN l.jlgstatus = 'r' THEN NULL ELSE l.jlgstart + l.jlgduration END AS end_time,
-       extract(epoch FROM l.jlgduration) AS duration_secs
+       extract(epoch FROM l.jlgduration) AS duration_secs, fs.` + rowStepCode + `
   FROM pgagent.pga_joblog l
-  LEFT JOIN LATERAL (SELECT st.jstname, sl.jslresult, %s AS jsloutput
+  LEFT JOIN LATERAL (SELECT st.jstname, sl.jslresult, %s AS jsloutput, ` + pgagentStepCodeSQL + `
                        FROM pgagent.pga_jobsteplog sl
                        LEFT JOIN pgagent.pga_jobstep st ON st.jstid = sl.jsljstid
                       WHERE sl.jsljlgid = l.jlgid

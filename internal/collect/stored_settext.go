@@ -16,9 +16,11 @@ import (
 )
 
 // setTextPrefilter is the SQL test that selects the stored texts the settings mask may change: every head it finds
-// (SET, a list entry after one, set_config) holds 'set' in any case, so the test is a superset of what the mask changes
+// (SET, a list entry after one, set_config) holds 'set' in any case, or names its function U&"...", so the test is a superset of what the mask changes
 // (TestSettingTextPrefilterIsASuperset); the Go function decides.
-func setTextPrefilter(col string) string { return `strpos(lower(` + col + `), 'set') > 0` }
+func setTextPrefilter(col string) string {
+	return `(strpos(lower(` + col + `), 'set') > 0 OR strpos(lower(` + col + `), 'u&') > 0)`
+}
 
 // settingTextPlaces are the stored texts the rewrite reads row by row with no key of their own to keep: each table's
 // text columns, a counter, and a condition beyond the instance.

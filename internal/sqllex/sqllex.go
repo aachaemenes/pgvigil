@@ -103,6 +103,12 @@ func normalize(s string, pg, twoWays bool) (text, closer string, line bool) {
 	// in[i] is a name's end, a number's or a parameter's: after 1 or $1 the lexer starts anew (scan.l), so 1$$a$$ and
 	// 1E'a' hold a literal.
 	inName := func(i int) bool { return !pg && isIdent(prev(i)) }
+	// operator: in[i], a '?', stands right after an operand (a name, a closed bracket, a quoted name or a literal), where no
+	// literal can: it is jsonb's operator, never the '?' of a text normalized before. T-SQL has no such operator.
+	operator := func(i int) bool {
+		p := prev(i)
+		return pg && i > 0 && (isIdent(p) || p >= 0x80 || strings.ContainsRune(`)]"'`, p))
+	}
 	quoted := func(i int, backslash bool) int { // the index after the literal whose quote is at i
 		end, closed := skipQuoted(in, i, backslash)
 		if !closed {
@@ -130,8 +136,9 @@ func normalize(s string, pg, twoWays bool) (text, closer string, line bool) {
 	for i := 0; i < n; {
 		c := in[i]
 		// afterMark: a literal (or a '?' of a text normalized before) ends right before in[i]. A token starts there,
-		// whatever the literal's last rune was, so a decimal written right after one is cut too ($$a$$.5), and what the
-		// '?' of a second pass would take (the '?x' case below) goes with the first: a text normalized twice is itself
+		// whatever the literal's last rune was, so a decimal written right after one is cut too ($$a$$.5), and a name the
+		// '?' of a second pass would take for its digits (the '?x' case below: 'a'_1, an alias) is written after a blank: a
+		// text normalized twice is itself
 		afterMark := mark && !space
 		switch {
 		case unicode.IsSpace(c) && (!pg || c < 0x80): // past ASCII a blank is a name's character to PostgreSQL
@@ -235,7 +242,7 @@ func normalize(s string, pg, twoWays bool) (text, closer string, line bool) {
 			// a binary literal (T-SQL 0x..., an empty 0x too) or PostgreSQL 16's 0x / 0o / 0b integers, '_' between digits
 			emit('?')
 			i = radixRun(in, i+1)
-		case c == '?' && i+1 < n && !inName(i) && (strings.ContainsRune("xXoObB", in[i+1]) && radixAt(in, i) || in[i+1] == '_' && i+2 < n && unicode.IsDigit(in[i+2])):
+		case c == '?' && i+1 < n && !inName(i) && !operator(i) && (strings.ContainsRune("xXoObB", in[i+1]) && radixAt(in, i) || in[i+1] == '_' && i+2 < n && unicode.IsDigit(in[i+2])):
 			// read-repair: a text the normalizer stored before 0x / 0o / 0b and '_' were literals
 			// ('0xDEADBEEF' -> '?xDEADBEEF', '1_000' -> '?_000') is read again under normalized: the '?' takes the digits
 			// it left behind
@@ -249,13 +256,9 @@ func normalize(s string, pg, twoWays bool) (text, closer string, line bool) {
 			} else {
 				i = radixRun(in, i+1)
 			}
-		case pg && afterMark && strings.ContainsRune("xXoObB", c) && radixAt(in, i-1):
-			i = radixRun(in, i)
-		case pg && afterMark && c == '_' && i+1 < n && unicode.IsDigit(in[i+1]):
-			for i < n && (unicode.IsDigit(in[i]) || in[i] == '_' && i+1 < n && unicode.IsDigit(in[i+1])) {
-				i++
-			}
-		case (digit(c) || !pg && unicode.IsDigit(c) || (c == '.' && i+1 < n && unicode.IsDigit(in[i+1]) && (afterMark || !isIdent(prev(i))))) && !inName(i) && prev(i) != '.':
+		case pg && afterMark && (strings.ContainsRune("xXoObB", c) && radixAt(in, i-1) || c == '_' && i+1 < n && unicode.IsDigit(in[i+1])):
+			space = true // the name itself is the next turn's
+		case (digit(c) || !pg && unicode.IsDigit(c) || (c == '.' && i+1 < n && (digit(in[i+1]) || !pg && unicode.IsDigit(in[i+1])) && (afterMark || !isIdent(prev(i))))) && !inName(i) && prev(i) != '.':
 			j := i
 			for j < n && (unicode.IsDigit(in[j]) || in[j] == '.' || in[j] == '_' && j+1 < n && unicode.IsDigit(in[j+1])) {
 				j++

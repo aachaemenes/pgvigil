@@ -441,7 +441,10 @@ func withholdStoredPlan(r *plans.Row) bool {
 
 // pwPlansRange masks a range's stored plans (withholdStoredPlan); a plan whose new key another stored plan of the
 // instance already holds is the same masked plan, and this row goes.
-func pwPlansRange(id int) rangeFn {
+func pwPlansRange(id int) rangeFn { return plansRangeBy(id, withholdStoredPlan) }
+
+// plansRangeBy is pwPlansRange with the mask given: true when it changed the row.
+func plansRangeBy(id int, mask func(*plans.Row) bool) rangeFn {
 	return func(ctx context.Context, tx pgx.Tx, rel, lo, hi string) (int64, error) {
 		rows, err := tx.Query(ctx, `SELECT plan_id, source, coalesce(datname, ''), captured_at, plan_key, coalesce(query, ''), plan_text, plan::text,
 		       coalesce(format, '')
@@ -468,7 +471,7 @@ func pwPlansRange(id int) rangeFn {
 			if plan != nil {
 				r.Plan = []byte(*plan)
 			}
-			if !withholdStoredPlan(&r) {
+			if !mask(&r) {
 				continue
 			}
 			c := change{id: pid, key: r.PlanKey, q: r.Query, pt: r.PlanText}

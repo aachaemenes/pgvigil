@@ -145,6 +145,12 @@ func TestDefinitionsWithALineBreak(t *testing.T) {
 			t.Errorf("%s: normalized kept the setting's value: %q", c.name, d)
 		}
 	}
+	// the settings clause's own words inside an argument's default are none: the signature after them stays
+	words := []Row{defObj("function", "function (x text DEFAULT 'a volatile set b'::text) returns void language sql volatile set app.tag="+defMark)}
+	applyTextPolicy(words, "normalized")
+	if d := words[0]["definition"]; d != "function (x text DEFAULT ?::text) returns void language sql volatile set "+settingsNotKept {
+		t.Errorf("a default that holds the clause's words: normalized gave %q", d)
+	}
 	rows := []Row{defObj("table", "table partition of public.\"p\nq\" FOR VALUES IN ('"+defMark+"')")}
 	applyTextPolicy(rows, "none")
 	if d := rows[0]["definition"]; d != "a partition of a table (not kept under query_text none)" {

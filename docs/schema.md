@@ -124,9 +124,12 @@ each database that should be covered:
   A statement that may carry a password is not kept: the rows of `CREATE` and `ALTER` of a `SERVER`, `USER MAPPING`
   or `SUBSCRIPTION`, and every row whose query text names a word of the password mask (`PASSWORD` in any case or with
   a look-alike letter, `IDENTIFIED`, `passfile`, `sslkey` (a look-alike `k` too), `pwd`, or any URL's `://`), names
-  `secret`, or holds such a `CREATE` or `ALTER` (the other statements of a batch carry the same text), are stored as
+  `secret`, holds such a `CREATE` or `ALTER` (the other statements of a batch carry the same text), or sets a setting
+  whose name holds `pass`, `pwd`, `secret`, `token`, `key` or `command` (`SET app.api_token = ...`, `ALTER SYSTEM SET
+  archive_command`, `set_config`; a `PRIMARY KEY` sets none), are stored as
   `(statement not kept: it may carry a password)`. The rule errs wide: `ADD COLUMN password_hash` and a statement
-  that names any URL lose their text too. From v0.3.2 the words are the password pass's own list; a database that has
+  that names any URL lose their text too. From v0.3.2 the words are the password pass's own list, and v0.4.0 adds the
+  settings' names; a database that has
   the block from an earlier release takes them when the block's `CREATE OR REPLACE FUNCTION
   public.pgvigil_ddl_capture()` statement, printed by `pgvigil roles`, is run there again as a superuser (the rest of
   the block is for a first install). The rows the earlier block kept stay in the table as it kept them, a statement

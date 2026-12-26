@@ -243,7 +243,13 @@ func LogEventRow(p logparse.Event, source, stream string) Row {
 	// where the settings mask changes that line further, the key over it rides beside it (a key, never text):
 	// applySettingsMask takes it under mask_settings on and drops it in every mode, and the road, which keys an event
 	// over its stored columns under normalized and none, drops it first (roadText)
-	if m, did := maskCoveredSettings(line); did {
+	m, _ := maskCoveredSettings(line)
+	if settingsTouch(p.Statement) { // the line can quote the value of the statement below it (maskMessageWords)
+		stmt := maskLogText(p.Statement)
+		cut, _ := maskCoveredSettings(stmt)
+		m = maskMessageWords(m, stmt, cut)
+	}
+	if m != line {
 		r[logEventMaskedKey] = logEventKey(string(p.Kind), stream, m)
 	}
 	// the session span when it holds more than one '@', and a doubt about where the prefix ends: the session-columns

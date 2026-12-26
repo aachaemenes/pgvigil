@@ -59,6 +59,13 @@ func RewriteStoredRanges(ctx context.Context, db TxConn, instanceID int, in conf
 	if err := rewriteCronText(ctx, db, instanceID, in.QueryText, in.MaskSettings != "off", &w, st); err != nil {
 		return w, err
 	}
+	// a stored plan through the mask the read runs now, at every migrate: a release before this one read a plan's literal
+	// as printed and could keep a password in it, whatever its password pass recorded
+	n, err := eachRange(ctx, db, "settings", "plans", st, plansRangeBy(instanceID, maskStoredPlan))
+	w.Plans += n
+	if err != nil {
+		return w, fmt.Errorf("the stored plans: %w", err)
+	}
 	if in.QueryText == "normalized" || in.QueryText == "none" { // a pgAgent step's output, which the read drops (jobText)
 		n, err := eachRange(ctx, db, "settings", "job_runs", st, func(ctx context.Context, tx pgx.Tx, rel, lo, hi string) (int64, error) {
 			tag, err := tx.Exec(ctx, `UPDATE `+rel+` SET return_message = NULL WHERE `+rangeCond+` AND scheduler = 'pgagent' AND return_message IS NOT NULL`, instanceID, lo, hi)
@@ -175,15 +182,18 @@ func rewriteCronText(ctx context.Context, db TxConn, id int, mode string, mask b
 			return err
 		}
 		if !normalized {
+			// beside a command this pass masks, too: the command as stored holds no mark yet
+			withheld := `(` + cronMessageWithheld + ` OR (r.return_message IS NOT NULL AND r.return_message <> '<masked>' AND EXISTS (SELECT 1 FROM pgv_rewrite_pairs m
+			      WHERE m.h = hashtextextended(r.command, 0) AND m.raw = r.command AND strpos(m.norm, '<masked>') > 0)))`
 			return exec(&w.Runs, "runs", "job_runs", func(rel string) string {
 				return `UPDATE ` + rel + ` r SET
 			    command = coalesce((SELECT m.norm FROM pgv_rewrite_pairs m WHERE m.h = hashtextextended(r.command, 0) AND m.raw = r.command), r.command),
-			    return_message = CASE WHEN ` + cronMessageWithheld + ` THEN '<masked>'
+			    return_message = CASE WHEN ` + withheld + ` THEN '<masked>'
 			      ELSE coalesce((SELECT m.norm FROM pgv_rewrite_pairs m WHERE m.h = hashtextextended(r.return_message, 0) AND m.raw = r.return_message), r.return_message) END
 			  WHERE r.instance_id = $1 AND r.scheduler = 'pg_cron'
 			    AND (EXISTS (SELECT 1 FROM pgv_rewrite_pairs m WHERE m.h = hashtextextended(r.command, 0) AND m.raw = r.command)
 			         OR EXISTS (SELECT 1 FROM pgv_rewrite_pairs m WHERE m.h = hashtextextended(r.return_message, 0) AND m.raw = r.return_message)
-			         OR ` + cronMessageWithheld + `)` + rr
+			         OR ` + withheld + `)` + rr
 			})
 		}
 		return exec(&w.Runs, "runs", "job_runs", func(rel string) string {
