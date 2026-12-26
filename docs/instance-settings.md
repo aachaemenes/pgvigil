@@ -20,6 +20,10 @@ repository keeps for it. **Settings** on the instance's row opens them below the
 - **Statement text kept** (`query_text`): `full`, `normalized` or `none` for this instance, or the file's.
   It holds for what the collector stores and for what the pages show of it, whether or not the instance's read
   door is open on this server.
+  A change makes the text already stored owe a rewrite: until `pgvigil migrate` has rewritten it, run as the
+  repository's owner, the instance is not collected, and the collector's log names it with the command that rewrites it
+  alone (a plain `migrate` rewrites it too where its own Settings state the value; where it takes the file's, use the
+  command). It is collected again by itself after that.
 
 The collector takes a change within 15 seconds and restarts that instance's collections alone; the other instances
 run on. The stale and failing checks (Collection Dates, the Summary, the daily checks) judge the instance by its own

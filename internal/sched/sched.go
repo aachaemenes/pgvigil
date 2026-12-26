@@ -294,6 +294,7 @@ func startInstance(ctx context.Context, log *slog.Logger, r *repo.Repo, cfg *con
 		log.Warn("tag not taken: an application is set on Admin > Applications", "instance", in.Name, "tag", t)
 	}
 	started := 0
+	gate := newTextGate(log, in, r.TextSettingsOwed)
 	for _, c := range engines.Specs(in.Engine) {
 		iv := cfg.Interval(in, c.Name, c.Default)
 		if iv <= 0 {
@@ -307,7 +308,7 @@ func startInstance(ctx context.Context, log *slog.Logger, r *repo.Repo, cfg *con
 		wg.Add(1)
 		go func(in config.Instance, name string, iv time.Duration) {
 			defer wg.Done()
-			loop(ctx, log, r, in, name, iv)
+			loop(ctx, log, r, gate, in, name, iv)
 		}(in, c.Name, iv)
 	}
 	return started
@@ -329,7 +330,7 @@ func firstStart(iv time.Duration) time.Duration {
 	return 0
 }
 
-func loop(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Instance, name string, iv time.Duration) {
+func loop(ctx context.Context, log *slog.Logger, r *repo.Repo, gate *textGate, in config.Instance, name string, iv time.Duration) {
 	jitter := firstStart(iv)
 	select {
 	case <-ctx.Done():
@@ -339,12 +340,24 @@ func loop(ctx context.Context, log *slog.Logger, r *repo.Repo, in config.Instanc
 	run := func() {
 		// the run's imports taken again after a deadlock (repo.Import counts them) go to its heartbeat row (N4)
 		var retries atomic.Int64
-		res := engines.RunOnce(repo.WithRetryCounter(ctx, &retries), log, r, in, name)
+		var res collect.Result
+		why, err := gate.before(ctx)
+		switch {
+		case err != nil:
+			res.Err = err
+		case why != "": // said once by the gate
+			res.Err = fmt.Errorf("not collected until migrate has rewritten its stored text: %s", why)
+		default:
+			res = engines.RunOnce(repo.WithRetryCounter(ctx, &retries), log, r, in, name)
+		}
 		res.Retries = int(retries.Load())
 		if res.Err == nil || ctx.Err() == nil { // task 201: the heartbeat counts the run, never one the stop cut short
 			collect.RecordRunEvery(in.Name, in.Engine, name, res, iv) // task 201 DONE-2 N3: the span's interval
 		}
-		if res.Err != nil && ctx.Err() == nil {
+		if res.Err == nil {
+			gate.after(ctx)
+		}
+		if res.Err != nil && why == "" && ctx.Err() == nil {
 			log.Warn("collection failed", "instance", in.Name, "collection", name, "err", res.Err)
 		}
 	}

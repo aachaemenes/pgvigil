@@ -481,6 +481,19 @@ type TextSettings struct {
 	MaskSettings string `json:"mask_settings"`
 }
 
+// TextSettingsOf is an instance's query_text and mask_settings as its configuration states them, the defaults where it is
+// silent (config.Validate fills both for a file's instance; a page's, or one built in code, may not say them).
+func TextSettingsOf(in config.Instance) TextSettings {
+	ts := TextSettings{Name: in.Name, QueryText: in.QueryText, MaskSettings: in.MaskSettings}
+	if ts.QueryText == "" {
+		ts.QueryText = config.DefaultQueryText
+	}
+	if ts.MaskSettings == "" {
+		ts.MaskSettings = "on"
+	}
+	return ts
+}
+
 // TextSettingsOwed asks the store, through the collector's door pgvigil.import_text_settings (0062), which of the
 // file's instances may not be collected: one line per instance, its name and the reason in words. An instance first
 // seen after the upgrade and holding no settings row gets one from want.
