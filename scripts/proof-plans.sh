@@ -158,7 +158,7 @@ while IFS='|' read -r name sets stmt; do
     printf 'begin;\n%s;\nexplain (analyze, format %s) %s;\nrollback;\n' "$sets" "$fmt" "$stmt" \
       | psql "$SUDB" -XAtq -v ON_ERROR_STOP=1 > "$DIR/$name.$fmt" || fail "B: explain $name $fmt"
     dump "$DIR/$name.$fmt" "$fmt" explain_analyze "proof:$name:$fmt"
-    got=$(q "select coalesce(string_agg(r.rule, ',' order by r.rule), '-') from pgvigil.plans p cross join lateral pgvigil.plan_rules(p.plan) r
+    got=$(q "select coalesce(string_agg(r.rule, ',' order by r.rule collate \"C\"), '-') from pgvigil.plans p cross join lateral pgvigil.plan_rules(p.plan) r
               where p.instance_id = $P and p.plan_key = 'proof:$name:$fmt'")
     [[ "$got" == "${want[$name]}" ]] || fail "B: $name ($fmt): '$got', expected '${want[$name]}'"
   done

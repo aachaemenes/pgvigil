@@ -508,7 +508,7 @@ fi
 #     applied by a double click (one apply): the store holds the change and the ticked one, the unticked kept; focus on
 #     the import's result
 #  P3 (R23) axe-core 4.14.0 on the page with the preview shown, light and dark (dark set on the page): 0 nodes
-#  P4 a preview of over 200 items: a conflict ticked, the grid's Copy all (which draws every row again),
+#  P4 a preview of over 200 items: a conflict ticked, the grid's Copy > Grid (which draws every row again),
 #     the tick taken off on screen, applied: the conflict kept
 # Excel's own save of the workbook is NOT PROVEN (no Excel on the box), nor a LibreOffice re-save (no LibreOffice on
 # the box): F10 reads a workbook with shared strings the proof writes.
@@ -617,7 +617,8 @@ try {
   out('P4.tick', await press("Take line 2's change"));
   out('P4.copy', await ev(`(() => { const td = document.querySelector('main [data-part=import-preview] table.grid tbody td'); if (!td) return 'no grid';
     td.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 60 }));
-    const m = [...document.querySelectorAll('[role=menuitem]')].find(b => /^Copy all/.test(b.textContent.trim())); if (!m) return 'no menu'; m.click(); return 'ok'; })()`));
+    const item = w => [...document.querySelectorAll('[role=menuitem]')].find(b => b.textContent.replace(/▸$/, '').trim() === w);
+    const m = item('Copy'); if (!m) return 'no menu'; m.click(); const g = item('Grid'); if (!g) return 'no Copy > Grid'; g.click(); return 'ok'; })()`));
   await sleep(600);
   out('P4.untick', await press("Take line 2's change")); out('P4.onscreen', await ticked("Take line 2's change"));
   out('P4.apply', await applyBtn(1)); out('P4.applied', await settle());

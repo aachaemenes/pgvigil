@@ -336,7 +336,7 @@ P1=$(iid pv-pat1); P2=$(iid pv-pat2); P3=$(iid pv-pat3)
 [[ $(q "select concat_ws('|', ok, cluster_ok, configured, scope, members, leader, paused, system_identifier) from pgvigil.pg_patroni_read where instance_id = $P1") == "t|t|f|pvp|3|pat1|f|$SYSID" ]] \
   || fail "A: read $(q "select * from pgvigil.pg_patroni_read where instance_id = $P1")"
 [[ $(members "$P1") == "pat1:leader:running:true,pat2:replica:streaming:true,pat3:replica:streaming:true" ]] || fail "A: members $(members "$P1")"
-[[ $(q "select count(*) from pgvigil.pg_patroni_members where instance_id = $P1 and api_ok and version ~ '^4\.' and not pending_restart and not failsafe_active
+[[ $(q "select count(*) from pgvigil.pg_patroni_members where instance_id = $P1 and api_ok and version ~ '^[45]\.' and not pending_restart and not failsafe_active
         and dcs_last_seen > snapshot_at - interval '60 seconds' and (role = 'leader' or lag_bytes >= 0)") == 3 ]] \
   || fail "A: member states $(q "select member, api_ok, version, pending_restart, failsafe_active, dcs_last_seen, snapshot_at, lag_bytes from pgvigil.pg_patroni_members where instance_id = $P1")"
 [[ $(q "select concat_ws('|', instance_id, read_by) from pgvigil.pg_patroni_clusters where scope = 'pvp'") == "$P1|3" ]] || fail "A: clusters $(q "select * from pgvigil.pg_patroni_clusters")"

@@ -312,7 +312,7 @@ q "insert into pgvigil.drive_thresholds (level, tag, warn_pct, crit_pct, created
 # an acknowledgement and an alert rule on the tag are rewritten too; an expired acknowledgement is not live
 q "insert into pgvigil.acks (kind, tag, created_by, created_at) values ('mute', 'application:$pname', 'proof', now())" >/dev/null
 q "insert into pgvigil.acks (kind, tag, created_by, created_at, until) values ('mute', 'application:$pname', 'proof', now() - interval '2 days', now() - interval '1 day')" >/dev/null
-q "insert into pgvigil.alert_rules (metric, op, critical, scope, tag, created_by, created_at) values ((select min(key) from pgvigil.metric_catalog), 'above', 1, 'tag', 'application:$pname', 'proof', now())" >/dev/null
+q "insert into pgvigil.alert_rules (metric, op, critical, scope, tag, created_by, created_at) values ((select min(key) from pgvigil.metric_catalog where key not like 'collection.%'), 'above', 1, 'tag', 'application:$pname', 'proof', now())" >/dev/null
 ver=$(q "select version from pgvigil.app_applications where app_id = $PAY")
 nt=$(wr application "{\"op\": \"rename\", \"app_id\": $PAY, \"version\": $ver, \"name\": \"Payroll Two\"}")
 rt=$(wr application "{\"op\": \"rename\", \"app_id\": $PAY, \"version\": $ver, \"name\": \"Payroll Two\", \"retag\": true}")
@@ -931,7 +931,7 @@ LONGB=mailw-$(python3 -I -c 'print("w" * 57)')     # a base name of 63 character
 # the passes send as a login IN ROLE pgvigil_alerter (alerts_dsn); the repository dsn names a login that
 # does not exist, so a pass that fell back to it would fail
 psql "$PGVIGIL_ADMIN_DSN dbname=postgres" -XAtq -v ON_ERROR_STOP=1 -c "create role $ALR login in role pgvigil_alerter" > "$WORK/alr.out" 2>&1 || bad "O setup: the alerter's login ($(tail -1 "$WORK/alr.out"))"
-export PGVIGIL_ALERTS_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$ALR")" PGVIGIL_NO_DSN="$PGVIGIL_ADMIN_DSN dbname=$DB user=pgvigil_app_none_$SUF"
+export PGVIGIL_ALERTS_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=$ALR")" PGVIGIL_NO_DSN="$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$DB" "user=pgvigil_app_none_$SUF")"
 cat > "$WORK/o.yaml" <<EOF
 repository:
   dsn: env:PGVIGIL_NO_DSN

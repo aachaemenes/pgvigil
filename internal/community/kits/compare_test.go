@@ -200,6 +200,25 @@ func TestCompareRunAndForm(t *testing.T) {
 			t.Errorf("%s: %+v, want one %s '%s' line", c.what, Compare(want, got), c.class, c.kind)
 		}
 	}
+	// a parameter read and judged (judgedParams) is DRIFT on its own tool, and a new one on any other
+	for tool, class := range map[string]Class{"sp_QuickieStore": Drift, "sp_Blitz": Break} {
+		w, g := want, want
+		w.Tool, g.Tool = tool, tool
+		g.FormParams = append([]string{"@plan_parsing"}, want.FormParams...)
+		g.AllParams = append([]Param{{Name: "@plan_parsing", Type: "bit"}}, want.AllParams...)
+		var got []Class
+		for _, l := range Compare(w, g) {
+			if strings.Contains(l.What, "@plan_parsing") {
+				got = append(got, l.Class)
+			}
+		}
+		if len(got) != 1 || got[0] != class {
+			t.Errorf("@plan_parsing on %s: %v, want one line, %s", tool, got, class)
+		}
+	}
+	if c := CensusOf("sp_QuickieStore", "finding"); c != CensusFullOnly {
+		t.Errorf("sp_QuickieStore's finding column, which quotes a plan's predicate, is %q, want full only", c)
+	}
 	presetGone := want
 	presetGone.Presets = []string{"@database_name"}
 	got := presetGone
