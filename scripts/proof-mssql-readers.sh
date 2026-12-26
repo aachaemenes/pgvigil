@@ -156,7 +156,8 @@ else
   MPORT=$(freeport 22433 22499) || fail "no free port for the SQL Server container"
   ADDR=127.0.0.1:$MPORT
   MADE_CT=1
-  docker run -d --name "$CT" --memory "${PGVIGIL_S149_MEMORY:-4g}" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -e TZ=America/Los_Angeles \
+  # four CPUs at most: the lowest 'max worker threads' SQL Server takes grows with them (420 on 60), and H2 needs 128
+  docker run -d --name "$CT" --memory "${PGVIGIL_S149_MEMORY:-4g}" --cpuset-cpus "0-$(( $(nproc) < 4 ? $(nproc) - 1 : 3 ))" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -e TZ=America/Los_Angeles \
     -p "127.0.0.1:$MPORT:1433" "${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}" >/dev/null || fail "docker run of the SQL Server container"
   for _ in $(seq 1 90); do sq "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
   sq "SELECT 1" >/dev/null 2>&1 || fail "the SQL Server in $CT does not answer"

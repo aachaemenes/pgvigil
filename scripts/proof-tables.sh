@@ -217,7 +217,8 @@ GOOD="$(s checkpoint_timeout 1800),$(s max_wal_size 16384),$(s min_wal_size 4096
 F1=$(inst find-onprem onprem false "[$(s autovacuum off),$(s work_mem 200000),$(s seq_page_cost 2),$GOOD]")
 F2=$(inst find-aurora aurora false "[]")
 F3=$(inst find-replica onprem true "[$(s max_standby_streaming_delay -1),$(s max_standby_archive_delay 1000),$(s synchronous_standby_names '*'),$(s synchronous_commit remote_apply),$(s autovacuum_vacuum_cost_delay -1),$GOOD]")
-fs() { q "select setting || '|' || severity from pgvigil.findings where instance_id=$1 order by 1" | paste -sd' '; }
+# the poison wait's info row stands on every PostgreSQL instance (0156, 0300): it says what was looked for, not a finding here
+fs() { q "select setting || '|' || severity from pgvigil.findings where instance_id=$1 and setting <> 'poison wait' order by 1" | paste -sd' '; }
 [[ $(fs "$F1") == "autovacuum|critical seq_page_cost|warning work_mem|warning" ]] || fail "onprem findings: $(fs "$F1")"
 [[ $(fs "$F2") == "default_toast_compression|info idle_in_transaction_session_timeout|info jit|info log_lock_waits|info random_page_cost|info track_io_timing|info" ]] || fail "aurora findings: $(fs "$F2")"
 [[ $(fs "$F3") == "autovacuum_vacuum_cost_delay|warning max_standby_archive_delay|warning max_standby_streaming_delay|info synchronous_standby_names|warning" ]] || fail "replica findings: $(fs "$F3")"

@@ -316,6 +316,8 @@ serve_restart() { kill "$SRVPID" 2>/dev/null; wait "$SRVPID" 2>/dev/null || true
   for _ in $(seq 1 100); do curl -s -o /dev/null "$U/api/session" 2>/dev/null && break; sleep 0.1; done
   kill -0 "$SRVPID" 2>/dev/null || { cat "$TMPD/serve-$1.out" >&2; fail "$1: serve exited"; }
   [[ "$(curl -s -o /dev/null -w '%{http_code}' -c "$TMPD/cj" -H 'X-Pgvigil: 1' -H 'Content-Type: application/json' --data @"$TMPD/login.json" "$U/api/login")" == 200 ]] || fail "$1: the API login"; }
+# policy_migrate: migrate after a policy changed in m.yaml: collect refuses an instance whose stored text is in another form
+policy_migrate() { "$TMPD/pgvigil" migrate -config "$TMPD/m.yaml" >"$TMPD/migrate-qt.out" 2>&1 || { cat "$TMPD/migrate-qt.out" >&2; fail "migrate after a policy change"; }; }
 # set_qt <instance> <policy>: an instance's query_text in m.yaml
 set_qt() { python3 - "$TMPD/m.yaml" "$1" "$2" <<'PY'
 import sys
@@ -475,7 +477,7 @@ if [[ "$(pq "SELECT count(*) FROM pg_roles WHERE rolname IN ('pgvigil_reader', '
   for case in "b12b $ARO $ARO_PW" "b12c $AAU $AAU_PW"; do
     read -r tag who wpw <<<"$case"
     [[ $tag == b12c ]] && pq "REVOKE EXECUTE ON FUNCTION pgvigil.import_custom_report_run(timestamptz, jsonb) FROM pgvigil_collector" >/dev/null
-    sed "s|dsn: \"$PGDSN\"|dsn: \"$ADMIN_DSN user=$who password=$wpw dbname=$PGDB\"|" "$TMPD/m.yaml" > "$TMPD/m-$tag.yaml"
+    sed "s|dsn: \"$PGDSN\"|dsn: \"$(dsn_set "$ADMIN_DSN" "user=$who" "password=$wpw" "dbname=$PGDB")\"|" "$TMPD/m.yaml" > "$TMPD/m-$tag.yaml"
     NPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
     "$TMPD/pgvigil" serve -config "$TMPD/m-$tag.yaml" -listen "127.0.0.1:$NPORT" >"$TMPD/serve-$tag.out" 2>&1 & NLPID=$!
     for _ in $(seq 1 100); do curl -s -o /dev/null "http://127.0.0.1:$NPORT/api/session" 2>/dev/null && break; sleep 0.1; done
@@ -647,7 +649,7 @@ RK=$(pq "SELECT p.query_hash || ' ' || p.plan_hash || ' ' || p.stmt_start || ' '
 [[ -n "$RK" ]] || fail "C8: rpon keeps no plan before its policy changes"
 read -r KQ KP KS KE <<<"$RK"
 LID=$(pq "SELECT coalesce(max(l.live_id), 0) FROM pgvigil.mssql_live_plan l JOIN pgvigil.instances i USING (instance_id) WHERE i.name = 'rpon' AND l.live_xml IS NOT NULL")
-set_qt rpon none
+set_qt rpon none; policy_migrate
 col rpon mssql_running_plans
 KEPT=$(pq "SELECT count(*) FILTER (WHERE p.plan_xml IS NOT NULL) || '|' || count(*) FILTER (WHERE p.plan_state = 'policy') FROM pgvigil.mssql_running_plan p JOIN pgvigil.instances i USING (instance_id) WHERE i.name = 'rpon'")
 LKEPT=$(pq "SELECT count(*) FROM pgvigil.mssql_live_plan l JOIN pgvigil.instances i USING (instance_id) WHERE i.name = 'rpon' AND l.live_xml IS NOT NULL")
@@ -660,7 +662,7 @@ for q in "" "&live=$LID"; do
   [[ "$CODE" == 200 ]] && grep -q '"state":"none"' "$TMPD/c8.json" && grep -q 'policy is \\"none\\"' "$TMPD/c8.json" && ! grep -q ShowPlanXML "$TMPD/c8.json" \
     || fail "C8: the plan read$q under none: HTTP $CODE $(head -c 300 "$TMPD/c8.json")"
 done
-set_qt rpon full
+set_qt rpon full; policy_migrate
 echo "ok   C8: rpon's policy full -> none: its next read dropped every kept plan and live plan (plan_state policy); the plan and live reads answer none with the policy's words"
 
 # C6 the switch under pgvigil run: the running plans box of Admin > Instances is off for every
@@ -682,7 +684,7 @@ addpage() { python3 -c 'import json, os, sys; print(json.dumps({"op": "add", "na
 box() { admin "{\"op\":\"running_plans\",\"name\":\"$1\",\"on\":$2}"; }
 CODE=$(admin "$(addpage rppage)"); [[ "$CODE" == 200 ]] || fail "C6: adding rppage on Admin > Instances: HTTP $CODE $(head -c 300 "$TMPD/adm.out")"
 # the upgrade: rppage is in admin_instances before 0157 adds running_plans (the column dropped, 0157 run again by migrate)
-pq "ALTER TABLE pgvigil.admin_instances DROP COLUMN running_plans; DELETE FROM pgvigil.schema_version WHERE version LIKE '0157%'" >/dev/null
+pq "ALTER TABLE pgvigil.admin_instances DROP COLUMN running_plans; DELETE FROM pgvigil.schema_version WHERE version LIKE '0157%' OR version LIKE '0193%'" >/dev/null   # 0193 made admin_inventory() again after 0157
 "$TMPD/pgvigil" migrate -config "$TMPD/m.yaml" >"$TMPD/migrate2.out" 2>&1 || { cat "$TMPD/migrate2.out" >&2; fail "C6: 0157 again (the upgrade)"; }
 [[ "$(pq "SELECT running_plans FROM pgvigil.admin_instances WHERE name = 'rppage'")" == f ]] || fail "C6 R1: rppage after the upgrade: running_plans $(pq "SELECT running_plans FROM pgvigil.admin_instances WHERE name = 'rppage'")"
 for n in rppage2 rppage3; do CODE=$(admin "$(addpage $n)"); [[ "$CODE" == 200 ]] || fail "C6: adding $n: HTTP $CODE $(head -c 300 "$TMPD/adm.out")"; done

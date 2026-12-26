@@ -272,7 +272,7 @@ refused collector "$(dsn_of "$(L cola)")" pgvigil_collector
 refused auth "$(dsn_of "$(L autha)")" pgvigil_auth
 refused writer "$(dsn_of "$(L wra)")" "may change the repository's tables"
 refused superuser "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO")" superuser
-refused superuser_by_role "$PGVIGIL_ADMIN_DSN dbname=$REPO options='-c role=$(L rd)'" superuser
+refused superuser_by_role "$(dsn_set "$PGVIGIL_ADMIN_DSN" "dbname=$REPO") options='-c role=$(L rd)'" superuser
 if [[ $(qa "select count(*) from pg_roles where rolname = 'pg_read_all_data'") == 1 ]]; then refused read_all_data "$(dsn_of "$(L rada)")" pg_read_all_data
 else NOTPROVEN+=("R2 pg_read_all_data on this server: the role exists from PostgreSQL 14"); fi
 refused read_server_files "$(dsn_of "$(L rsfa)")" pg_read_server_files
@@ -648,7 +648,7 @@ left=$(q "select string_agg(id::text, ',' order by id) from pgvigil.investigatio
 echo "--- M. masks"
 reset_inv
 LIT="LIT$SUF"; P1="k3yP$SUF"
-psql "$TGT_DSN" -XAtq -c "select pg_sleep(25), pgp_sym_encrypt('d', '$P1') as e, '$LIT' as l" >/dev/null 2>&1 &
+psql "$TGT_DSN" -XAtq -c "select pg_sleep(25), '$LIT' as l, pgp_sym_encrypt('d', '$P1') as e" >/dev/null 2>&1 &
 pm=$!; sleep 2
 for i in full norm none; do "$BIN" collect -config "$CFG" -once activity -instance "agt-m-$i-$SUF" >"$WORK/collect-$i.log" 2>&1 || echo "note: collect -once activity agt-m-$i: $(tail -2 "$WORK/collect-$i.log")"; done
 M1=$(ask_q "masks")
@@ -658,7 +658,7 @@ mc AG1_DSN m_1; kill $pm 2>/dev/null
 jq -r 'select(.i == 1) | .body.rows[]? | @tsv' "$WORK/m_1.out" > "$WORK/m_rows" 2>/dev/null
 full=$(grep -F "agt-m-full-$SUF" "$WORK/m_rows" | grep 'pg_sleep(' | head -1); norm=$(grep -F "agt-m-norm-$SUF" "$WORK/m_rows" | grep 'pg_sleep(' | head -1)
 none=$(grep -F "agt-m-none-$SUF" "$WORK/m_rows" | grep -c 'pg_sleep('); nonerows=$(grep -c -F "agt-m-none-$SUF" "$WORK/m_rows")
-[[ $full == *"$LIT"* && $full == *"<masked>"* && $full != *"$P1"* ]] && ok "M1 full: the text with its literal and '<masked>', no key" || bad "M1 full: '${full:0:200}'"
+[[ $full == *"$LIT"* && $full == *"<masked>"* && $full != *"$P1"* ]] && ok "M1 full: the text with its literal, '<masked>' from the key-taking call on, no key" || bad "M1 full: '${full:0:200}'"
 [[ -z $norm && $(grep -c -F "agt-m-norm-$SUF" "$WORK/m_rows") -ge 1 ]] && ok "M2 normalized: the sampled row, no text of the live session" || bad "M2 normalized: '${norm:0:200}'"
 [[ $nonerows -ge 1 && $none == 0 ]] && ok "M3 none: $nonerows sampled row(s), no text" || bad "M3 none: $nonerows sampled row(s), $none with the text"
 if grep -l -F "$P1" "$WORK"/*.out >/dev/null 2>&1; then bad "M4 the key reached an agent client's output: $(grep -l -F "$P1" "$WORK"/*.out | head -3 | tr '\n' ' ')"; else ok "M4 no agent client's output holds the key"; fi

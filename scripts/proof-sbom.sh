@@ -34,6 +34,10 @@ echo "== generate (linux/amd64, CGO off, as release.yml does per target)"
 
 echo "== schema: CycloneDX 1.6 (spec tag 1.6.1)"
 for f in bom-1.6.schema.json spdx.schema.json jsf-0.82.schema.json; do curl -fsSL -o "$WORK/$f" "$SPEC/$f" || fail "could not fetch $f"; done
+# each schema names itself on cyclonedx.org, and a check resolves the others beside that name: named by this folder, the
+# copies just fetched are the ones read, whether or not that site answers
+sed -i "s#\"\$id\": *\"http://cyclonedx.org/schema/#\"\$id\": \"file://$WORK/#" "$WORK"/*.schema.json
+grep -q "\"\$id\": \"file://$WORK/bom-1.6" "$WORK/bom-1.6.schema.json" || fail "the schema's own name was not found"
 "${CHECK[@]}" --schemafile "$WORK/bom-1.6.schema.json" "$WORK/sbom.cdx.json" || fail "the SBOM does not validate against CycloneDX 1.6"
 
 echo "== content against go list"

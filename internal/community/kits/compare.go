@@ -218,8 +218,16 @@ func compareColumns(n int, w, g Set, add func(Class, string, string, ...any)) {
 	}
 }
 
+// judgedParams are parameters a kit newer than the pinned one added, each read in that kit's own source and found to
+// write nothing outside the session's temporary tables, so the form may offer it (writeParam in q_community.go leaves out
+// the ones that write). A judged one is a DRIFT line until the pinned kit holds it; any other new one is still BREAK.
+//   - sp_QuickieStore @plan_parsing, DarlingData 7.0 (abb1598b5e4d, L18672-23600): it shreds the plans the run already
+//     read into #plan_... tables and returns one more result set. That set's finding column quotes a plan's predicate,
+//     constants among it; the census does not name it, so it is kept under query_text full alone.
+var judgedParams = map[string][]string{"sp_QuickieStore": {"@plan_parsing"}}
+
 // compareParams: a preset's parameter gone (BREAK), a new parameter the page's form offers - the write filter did not
-// take it out (BREAK: decide whether it writes), a parameter added that the filter takes out, a parameter gone, a
+// take it out (BREAK: decide whether it writes; DRIFT for one of judgedParams), a parameter added that the filter takes out, a parameter gone, a
 // parameter's type (DRIFT); one line per kind.
 func compareParams(want, got Run, add func(Class, string, string, ...any)) {
 	in := func(ps []Param, n string) (Param, bool) {
@@ -230,7 +238,7 @@ func compareParams(want, got Run, add func(Class, string, string, ...any)) {
 		}
 		return Param{}, false
 	}
-	var presetGone, gone, added, offered, retyped []string
+	var presetGone, gone, added, offered, judged, retyped []string
 	for _, p := range want.AllParams {
 		h, ok := in(got.AllParams, p.Name)
 		switch {
@@ -251,13 +259,18 @@ func compareParams(want, got Run, add func(Class, string, string, ...any)) {
 	}
 	for _, n := range got.FormParams {
 		if !slices.ContainsFunc(want.FormParams, func(s string) bool { return strings.EqualFold(s, n) }) {
-			if _, had := in(want.AllParams, n); !had {
+			if _, had := in(want.AllParams, n); had {
+				continue
+			}
+			if slices.ContainsFunc(judgedParams[got.Tool], func(s string) bool { return strings.EqualFold(s, n) }) {
+				judged = append(judged, n)
+			} else {
 				offered = append(offered, n)
 			}
 		}
 	}
 	for _, p := range got.AllParams {
-		if _, ok := in(want.AllParams, p.Name); !ok && !slices.ContainsFunc(offered, func(s string) bool { return strings.EqualFold(s, p.Name) }) {
+		if _, ok := in(want.AllParams, p.Name); !ok && !slices.ContainsFunc(slices.Concat(offered, judged), func(s string) bool { return strings.EqualFold(s, p.Name) }) {
 			added = append(added, p.Name)
 		}
 	}
@@ -266,6 +279,9 @@ func compareParams(want, got Run, add func(Class, string, string, ...any)) {
 	}
 	if len(offered) > 0 {
 		add(Break, "new form parameter", "%s offered on the form: decide whether it writes (q_community.go's writeParam)", strings.Join(offered, ", "))
+	}
+	if len(judged) > 0 {
+		add(Drift, "judged form parameter", "%s offered on the form: read already, it writes nothing (judgedParams)", strings.Join(judged, ", "))
 	}
 	if len(added) > 0 {
 		add(Drift, "parameter added", "%s (the form's write filter takes it out)", strings.Join(added, ", "))

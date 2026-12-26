@@ -60,7 +60,7 @@ psql "$ADMIN_DSN dbname=$DBA" -XAtq -v ON_ERROR_STOP=1 -c "create extension pg_t
   -c "create table proof_fill as select g, repeat('x', 1000) as pad from generate_series(1, 10000) g" -c "analyze proof_fill"
 export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
+export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW" "dbname=postgres")"
 
 echo "--- A. two databases with known facts (pg_monitor login)"
 cat > "$CFG" <<EOF

@@ -146,14 +146,14 @@
 # standby whose link is down, 'sending server not read', a WAL receiver without a replay position (pg_receivewal),
 # 0006's standby-side 'replay lag' for a standby no monitored primary sends to.
 #   AF   task 374's Aurora reader fix (written after a real Aurora reader's lab run stored no standby state for it):
-#        hadr-s read as 'hadr-sa', platform aurora, through a login whose search_path puts raising stand-ins of
-#        pg_last_wal_receive_lsn, pg_last_wal_replay_lsn, pg_last_xact_replay_timestamp and pg_is_wal_replay_paused
-#        before pg_catalog (and a stand-in aurora_replica_status: the writer's row and one replica at 20 ms);
+#        hadr-s read as 'hadr-sa', platform aurora, through a login for which
+#        pg_last_wal_receive_lsn, pg_last_wal_replay_lsn, pg_last_xact_replay_timestamp, pg_is_wal_replay_paused and
+#        pg_stat_get_wal_receiver raise when called (and a stand-in aurora_replica_status: the writer's row and one replica at 20 ms);
 #        'standby_replay_lag' warning 0 on it, two reads: its standby state in recovery with no receiver, its read 'ok';
 #        no 'Aurora replica lag' and no 'receiver down' on it [red FAIL, 86c4079: the 'standby' read raises - no state,
 #        the read partial, 'Aurora replica lag' raised on the reader]. The reader is judged WITH its cluster's writer
 #        monitored (a stand-in instance hadr-af-w whose aurora_replica rows read hadr-af-r fresh:
-#        with no monitored writer the reader raises - AU2's case). pg_stat_wal_receiver raises through that login too (a stand-in view; its self-check beside the functions'); the wait is for the
+#        with no monitored writer the reader raises - AU2's case). pg_stat_wal_receiver raises through that login too (its self-check beside the functions'); the wait is for the
 #        login's last grant on hadr-s. AF runs before CC: once hadr-c streams from hadr-s, the senders read's position
 #        call reaches a stand-in and the read is partial
 #   AF2  (in AF; written before its runs, from the Aurora lab run's facts: on a real Aurora
@@ -854,31 +854,59 @@ fi
 
 # ---- AF: an Aurora reader whose WAL functions raise (task 374's Aurora reader fix; a stand-in: hadr-s read as platform aurora) --
 if want AF; then
-  pq "create schema aurora_fake" >/dev/null
-  for f in "pg_last_wal_receive_lsn|pg_lsn" "pg_last_wal_replay_lsn|pg_lsn" "pg_last_xact_replay_timestamp|timestamptz" "pg_is_wal_replay_paused|boolean"; do
-    pq "create function aurora_fake.${f%%|*}() returns ${f##*|} language plpgsql as \$\$ begin raise exception 'a stand-in Aurora reader: ${f%%|*}() is not available'; end \$\$" >/dev/null
-  done
-  pq "create function aurora_fake.aurora_replica_status() returns table (server_id text, session_id text, durable_lsn pg_lsn, highest_lsn_rcvd pg_lsn,
+  # pgvigil reads under its own search_path (pg_catalog, pg_temp), so a function of the same name in another schema is
+  # never reached: the catalog's own are made again to raise for this one login when they are called, as an Aurora reader's
+  # do (a refusal by EXECUTE would raise for a call no row reaches), and to answer every other login as before. A view that
+  # calls one raises with it.
+  pq "create role pgva login password '$MPW' in role pg_monitor" >/dev/null
+  # (the server runs a built-in function by its number whatever its row says, so each keeps its number under another name
+  # and a new function takes the name; pg_stat_wal_receiver is made again over the new one)
+  AFFN="array['pg_last_wal_receive_lsn','pg_last_wal_replay_lsn','pg_last_xact_replay_timestamp','pg_is_wal_replay_paused','pg_stat_get_wal_receiver']"
+  AFSTAND=$(cat <<'SQL'
+create function pg_catalog.af_guard(f text) returns boolean language plpgsql as $g$
+begin if current_user = 'pgva' then raise exception 'a stand-in Aurora reader: %() is not available', f; end if; return true; end $g$;
+do $do$ declare f text; d text; v text := pg_get_viewdef('pg_catalog.pg_stat_wal_receiver'::regclass); begin
+  foreach f in array AFFN loop
+    d := pg_get_functiondef(('pg_catalog.' || f || '()')::regprocedure);
+    execute format('alter function pg_catalog.%I() rename to %I', f, 'af_orig_' || f);
+    execute regexp_replace(replace(d, 'LANGUAGE internal', 'LANGUAGE sql'), 'AS [$]function[$].*[$]function[$]',
+      format('AS $x$ select o.* from pg_catalog.af_guard(%L) g, lateral (select i.* from pg_catalog.af_orig_%s() i where g) o $x$', f, f));
+  end loop;
+  perform set_config('allow_system_table_mods', 'on', true);
+  execute 'create or replace view pg_catalog.pg_stat_wal_receiver as ' || v;
+end $do$;
+SQL
+)
+  AFBACK=$(cat <<'SQL'
+do $do$ declare f text; v text := pg_get_viewdef('pg_catalog.pg_stat_wal_receiver'::regclass); begin
+  foreach f in array AFFN loop
+    execute format('alter function pg_catalog.%I() rename to %I', f, 'af_new_' || f);
+    execute format('alter function pg_catalog.%I() rename to %I', 'af_orig_' || f, f);
+  end loop;
+  perform set_config('allow_system_table_mods', 'on', true);
+  execute 'create or replace view pg_catalog.pg_stat_wal_receiver as ' || v;
+  foreach f in array AFFN loop execute format('drop function pg_catalog.%I()', 'af_new_' || f); end loop;
+end $do$;
+drop function pg_catalog.af_guard(text);
+SQL
+)
+  AFSTAND=${AFSTAND//AFFN/$AFFN}; AFBACK=${AFBACK//AFFN/$AFFN}
+  pq "$AFSTAND" >/dev/null || fail "AF the stand-ins were not made"
+  pq "create function pg_catalog.aurora_replica_status() returns table (server_id text, session_id text, durable_lsn pg_lsn, highest_lsn_rcvd pg_lsn,
         current_read_lsn pg_lsn, cpu real, iops real, replica_lag_in_msec real, log_stream_speed_in_kib_per_second real, log_buffer_sequence_number bigint,
         oldest_read_view_lsn pg_lsn, last_update_timestamp timestamptz) language sql as \$\$
         select 'hadr-af-w'::text, 'MASTER_SESSION_ID'::text, '0/1'::pg_lsn, null::pg_lsn, null::pg_lsn, 1::real, 1::real, null::real, 0::real, 0::bigint, null::pg_lsn, now()
         union all select 'hadr-af-r', 'af-session', '0/1', '0/1', '0/1', 1, 1, 20, 0, 0, '0/1', now() \$\$" >/dev/null
-  # pg_stat_wal_receiver too (the rejection a third-party report records): a view in the earlier
-  # schema hides pg_catalog's; its function scan runs first (the lateral reference) and raises
-  pq "create function aurora_fake.receiver_unavailable() returns int language plpgsql as \$\$ begin raise exception 'a stand-in Aurora reader: pg_stat_get_wal_receiver() is not available'; end \$\$" >/dev/null
-  pq "create view aurora_fake.pg_stat_wal_receiver as select w.* from aurora_fake.receiver_unavailable() u, lateral (select w0.* from pg_catalog.pg_stat_wal_receiver w0 where u is not null) w" >/dev/null
-  # USAGE on the schema: a schema the role may not use is skipped in its search_path, silently (the first red run's rig fault)
-  pq "create role pgva login password '$MPW' in role pg_monitor; alter role pgva set search_path = aurora_fake, pg_catalog, public; grant usage on schema aurora_fake to pgva; grant select on aurora_fake.pg_stat_wal_receiver to pgva" >/dev/null
-  # replayed on hadr-s: the role, its grants and the stand-ins (wait for the last of them, the grant)
-  for _ in $(seq 1 30); do [[ "$(sq "select has_table_privilege('pgva', 'aurora_fake.pg_stat_wal_receiver', 'select')")" == t ]] && break; sleep 1; done
+  # replayed on hadr-s: the role and the stand-ins (wait for the last of them, aurora_replica_status)
+  for _ in $(seq 1 30); do [[ "$(sq "select to_regprocedure('pg_catalog.aurora_replica_status()') is not null")" == t ]] && break; sleep 1; done
   OCFG=$CFG; { cat "$OCFG"; printf '  - name: hadr-sa\n    platform: aurora\n    dsn: "host=127.0.0.1 port=%s user=pgva password=%s dbname=postgres sslmode=disable"\n' "$SP" "$MPW"; } > "$WORK/pgvigil-af.yaml"
   CFG=$WORK/pgvigil-af.yaml
   "$BIN" collect -config "$CFG" -once instance -instance hadr-sa >>"$WORK/collect.out" 2>&1 || fail "AF instance read of hadr-sa: $(tail -1 "$WORK/collect.out")"
   AFID=$(q "select instance_id from pgvigil.instances where name = 'hadr-sa'")
   r=$(psql "host=127.0.0.1 port=$SP user=pgva password=$MPW sslmode=disable dbname=postgres" -XAtq -c "select pg_last_wal_replay_lsn()" 2>&1 | grep -m1 ERROR)   # the ERROR line (psql's last is CONTEXT)
-  [[ "$r" == *"stand-in Aurora reader"* ]] && ok "AF the stand-in raises through hadr-sa's login: $r" || fail "AF the stand-in does not raise: '$r'"
+  [[ "$r" == *"stand-in Aurora reader: pg_last_wal_replay_lsn"* ]] && ok "AF the function raises through hadr-sa's login: $r" || fail "AF the function does not raise: '$r'"
   r=$(psql "host=127.0.0.1 port=$SP user=pgva password=$MPW sslmode=disable dbname=postgres" -XAtq -c "select count(*) from pg_stat_wal_receiver" 2>&1 | grep -m1 ERROR)
-  [[ "$r" == *"stand-in Aurora reader"* ]] && ok "AF the receiver stand-in raises through hadr-sa's login: $r" || fail "AF the receiver stand-in does not raise: '$r'"
+  [[ "$r" == *"stand-in Aurora reader: pg_stat_get_wal_receiver"* ]] && ok "AF the receiver's view raises through hadr-sa's login: $r" || fail "AF the receiver's view does not raise: '$r'"
   q "select pgvigil.import_pg_threshold(now(), '{\"op\":\"set\",\"key\":\"standby_replay_lag\",\"level\":\"instance\",\"instance_id\":$AFID,\"warn\":0,\"crit\":300,\"ui_user\":\"proof\"}'::jsonb)" >/dev/null
   # the cluster's writer, monitored (a stand-in instance reading the replica fresh): a reader
   # raises 'Aurora replica lag' only when no monitored writer reads that replica (AU2) - AF judges the reader WITH one
@@ -902,7 +930,8 @@ if want AF; then
     && ok "AF2 the rolechange and backups reads of an Aurora reader succeed and say what they could not read ($r; role is_replica | archiver is_replica current_lsn: $r2)" \
     || fail "AF2 rolechange / backups on an Aurora reader: '$r', '$r2' (expected both 'ok: not read on Aurora: <function> is not supported', 'true|true null': the role stored, the archiver row stored without a position)"
   q "update pgvigil.instances set is_active = false where instance_id in ($AFID, $AFW)" >/dev/null   # it is hadr-s: the later rows read hadr-s itself
-  pq "drop schema aurora_fake cascade; drop role pgva" >/dev/null   # the schema first: its grants to pgva keep the role
+  pq "$AFBACK" >/dev/null || fail "AF the functions were not put back"
+  pq "drop function pg_catalog.aurora_replica_status(); drop role pgva" >/dev/null
   CFG=$OCFG
 fi
 

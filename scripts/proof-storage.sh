@@ -60,7 +60,7 @@ psql "$ADMIN_DSN" -XAtq -c "create database $REPO_DB" >/dev/null
 psql "$ADMIN_DSN" -XAtq -c "create role $MON login password '$MONPW' in role pg_monitor" >/dev/null
 export PGVIGIL_REPO_DSN="$(dsn_set "$ADMIN_DSN" "dbname=$REPO_DB")"
 q() { psql "$PGVIGIL_REPO_DSN" -XAt -v ON_ERROR_STOP=1 -c "$1"; }
-export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW")"
+export MON_DSN="$(dsn_set "$ADMIN_DSN" "user=$MON" "password=$MONPW" "dbname=postgres")"
 
 echo "--- A. the storage collection on the sandbox (pg_monitor login)"
 cat > "$CFG" <<EOF
